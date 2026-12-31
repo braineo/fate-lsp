@@ -46,6 +46,11 @@ as "not implemented in fate-lsp yet". See [docs/DESIGN.md](docs/DESIGN.md).
 Needs Emacs 31.1. posframe is installed with it. Documentation is rendered
 by the built-in `markdown-ts-mode`, which needs the `markdown` and
 `markdown-inline` tree-sitter grammars; without them it is shown as written.
+Snippets from servers (a call with its arguments as fields, a `for` loop)
+are expanded with [Tempel](https://github.com/minad/tempel) when it is
+installed; without it servers are asked for plain text. Tempel moves between
+fields with `M-}` and `M-{`; bind `TAB` in `tempel-map` to have it as in
+VS Code.
 
 The core is a Rust program. The first time the mode starts it offers to
 download the prebuilt one for your system from the GitHub release (Linux

@@ -156,14 +156,14 @@ LEVEL is 1 for an error, 2 for a warning; a server that is fine is absent.")
 (defvar fate-lsp-mode)
 (defvar fate-lsp-inlay-hints-mode)
 (defvar fate-lsp-semantic-tokens-mode)
+(defvar fate-lsp--tokens)
 (defvar fate-lsp-highlight-mode)
 (defvar imenu-create-index-function)
 (defvar markdown-ts-hide-markup)
 (declare-function markdown-ts-view-mode "markdown-ts-mode")
 (defvar flycheck-checker)
 (declare-function corfu-quit "ext:corfu")
-(declare-function yas-minor-mode "ext:yasnippet")
-(declare-function yas-expand-snippet "ext:yasnippet")
+(declare-function tempel-insert "ext:tempel")
 (declare-function modify-dir-local-variable "files-x")
 (declare-function flycheck-mode "ext:flycheck")
 (declare-function flycheck-buffer "ext:flycheck")
@@ -181,6 +181,8 @@ LEVEL is 1 for an error, 2 for a warning; a server that is fine is absent.")
 (defvar-local fate-lsp--diagnostics nil)
 (defvar-local fate-lsp--report-fn nil)
 (defvar-local fate-lsp--resolved nil "Label -> resolved completion details for the current candidates.")
+(defvar-local fate-lsp--resolving nil "Label -> callbacks waiting for its details.")
+(defvar fate-lsp--accepting nil "Non-nil while a candidate is about to be inserted.")
 (defvar-local fate-lsp--symbols nil
   "The server's document symbols, as last answered.")
 (defvar-local fate-lsp--symbols-tick nil
@@ -279,14 +281,14 @@ It is checked against the checksum published with it.  Return its file."
                       ,@(when fate-lsp-config-file
                           (list "--config" (expand-file-name fate-lsp-config-file)))
                       ;; Servers are only told we take snippets if we can expand them.
-                      ,@(when (or (featurep 'yasnippet) (locate-library "yasnippet"))
+                      ,@(when (or (featurep 'tempel) (locate-library "tempel"))
                           '("--snippets")))
            :stderr (get-buffer-create " *fate-lsp stderr*")
            :filter #'fate-lsp--filter
            :sentinel (lambda (_ event) (message "fate-lsp core: %s" (string-trim event)))))
     ;; Loaded while nothing is typed: the first snippet accepted would
     ;; otherwise wait for the library (some 70 ms).
-    (run-with-idle-timer 1 nil #'require 'yasnippet nil t)
+    (run-with-idle-timer 1 nil #'require 'tempel nil t)
     (maphash (lambda (_ buffer)
                (when (buffer-live-p buffer)
                  (with-current-buffer buffer (fate-lsp--open))))
@@ -488,6 +490,8 @@ Also the recovery path whenever an edit cannot be described incrementally."
        enum-member constant struct event operator type-parameter])
 
 (defun fate-lsp--post-command ()
+  ;; Another candidate may be highlighted now.
+  (when completion-in-region-mode (fate-lsp--prefetch-soon))
   (when fate-lsp--changed
     (setq fate-lsp--changed nil)
     (if (and (memq this-command fate-lsp-completion-commands)
@@ -540,11 +544,18 @@ for them briefly, giving up as soon as the user types."
      ((and cached callback) (funcall callback (cdr cached)))
      (cached (cdr cached))
      (t
-      (fate-lsp--request "resolve"
-                         (lambda (value _error)
-                           (push (cons label value) fate-lsp--resolved)
-                           (when callback (funcall callback value)))
-                         :args (list :label label))
+      ;; Asked once: whoever else wants the answer meanwhile waits for it.
+      (if-let* ((waiting (assoc label fate-lsp--resolving)))
+          (when callback (push callback (cdr waiting)))
+        (push (list label callback) fate-lsp--resolving)
+        (fate-lsp--request "resolve"
+                           (lambda (value _error)
+                             (push (cons label value) fate-lsp--resolved)
+                             (let ((waiting (assoc label fate-lsp--resolving)))
+                               (setq fate-lsp--resolving (delq waiting fate-lsp--resolving))
+                               (dolist (callback (cdr waiting))
+                                 (when callback (funcall callback value)))))
+                           :args (list :label label)))
       (unless callback
         (while-no-input
           (with-timeout (0.3)
@@ -559,6 +570,63 @@ for them briefly, giving up as soon as the user types."
       (erase-buffer)
       (insert (fate-lsp--render-markdown doc))
       (current-buffer))))
+
+(defun fate-lsp--snippet-template (snippet indent)
+  "Return the Tempel template of SNIPPET, which is in the syntax of LSP.
+Its lines after the first begin with INDENT, as the line it goes in does."
+  (let ((pos 0) (end (length snippet)) seen)
+    (cl-labels
+        ((at (regexp) (eq (string-match regexp snippet pos) pos))
+         (plain (elements)
+           (mapconcat (lambda (e) (cond ((stringp e) e) ((eq (car-safe e) 'p) (cadr e)) (t "")))
+                      elements ""))
+         (field (number default)
+           (let ((name (intern (format "fate-lsp-field-%s" number))))
+             (cond ((equal number "0") (list default 'q))
+                   ;; A stop met again shows what is typed at the first.
+                   ((member number seen) (list name))
+                   (t (push number seen) (list (list 'p default name))))))
+         (parse (closer)
+           (let (out)
+             (while (and (< pos end) (not (and closer (eq (aref snippet pos) ?}))))
+               (cond
+                ((at "\\\\[$}\\]")
+                 (push (string (aref snippet (1+ pos))) out)
+                 (setq pos (+ pos 2)))
+                ((or (at "\\$\\([0-9]+\\)") (at "\\${\\([0-9]+\\)}"))
+                 (setq pos (match-end 0))
+                 (setq out (nconc (reverse (field (match-string 1 snippet) "")) out)))
+                ;; shortcut: a choice is its first option and a stop inside a
+                ;; default is plain text; upgrade if servers rely on either.
+                ((at "\\${\\([0-9]+\\)|\\([^,|]*\\)[^|]*|}")
+                 (setq pos (match-end 0))
+                 (setq out (nconc (reverse (field (match-string 1 snippet) (match-string 2 snippet)))
+                                  out)))
+                ((at "\\${\\([0-9]+\\):")
+                 (let ((number (match-string 1 snippet)))
+                   (setq pos (match-end 0))
+                   (let ((default (plain (parse t))))
+                     (setq pos (min end (1+ pos)))
+                     (setq out (nconc (reverse (field number default)) out)))))
+                ;; Variables (the selected text, the file name) are not filled in.
+                ((at "\\${[A-Za-z_][A-Za-z_0-9]*:")
+                 (setq pos (match-end 0))
+                 (push (plain (parse t)) out)
+                 (setq pos (min end (1+ pos))))
+                ((or (at "\\${[A-Za-z_][A-Za-z_0-9]*}") (at "\\$[A-Za-z_][A-Za-z_0-9]*"))
+                 (setq pos (match-end 0)))
+                (t
+                 (push (if (eq (aref snippet pos) ?\n) (concat "\n" indent) (string (aref snippet pos)))
+                       out)
+                 (setq pos (1+ pos)))))
+             (nreverse out))))
+      ;; Runs of text as one string each.
+      (let (template)
+        (dolist (element (parse nil))
+          (if (and (stringp element) (stringp (car template)))
+              (setcar template (concat (car template) element))
+            (push element template)))
+        (nreverse (delete "" template))))))
 
 (defun fate-lsp--completion-exit (candidate status)
   (when (memq status '(finished exact))
@@ -575,9 +643,10 @@ for them briefly, giving up as soon as the user types."
         (delete-region (- (point) (length candidate)) (point))
         ;; The server's edit starts before the word the user typed.
         (when from (delete-region (fate-lsp--point from) (point)))
-        (if (and (plist-get item :snippet) (require 'yasnippet nil t))
-            (progn (unless (bound-and-true-p yas-minor-mode) (yas-minor-mode 1))
-                   (yas-expand-snippet (or insert candidate)))
+        (if (and (plist-get item :snippet) (require 'tempel nil t))
+            (tempel-insert (fate-lsp--snippet-template
+                            (or insert candidate)
+                            (buffer-substring (pos-bol) (save-excursion (back-to-indentation) (point)))))
           (insert (or insert candidate))))
       ;; Auto-imports and the like arrive after the fact, as in VS Code.
       ;; ponytail: only edits above the completion line are applied; they
@@ -629,13 +698,15 @@ for them briefly, giving up as soon as the user types."
 Only after a command that asks for candidates: once the user moves in
 the popup, it is left alone."
   (when (and (memq last-command fate-lsp-completion-commands)
+             (not fate-lsp--accepting)
              (bound-and-true-p corfu-mode) (bound-and-true-p corfu-auto))
     ;; What Corfu's own timer calls; it has no public name for it, and
     ;; the name changed between Corfu 1 and 2.
     (when-let* ((show (cl-find-if #'fboundp '(corfu-auto--complete-deferred
                                               corfu--auto-complete-deferred))))
       (when completion-in-region-mode (corfu-quit))
-      (funcall show))))
+      (funcall show)
+      (fate-lsp--prefetch-soon))))
 
 (defun fate-lsp--chosen-candidate ()
   "Return the candidate chosen in Corfu's popup, if any."
@@ -643,14 +714,52 @@ the popup, it is left alone."
        (>= corfu--index 0)
        (nth corfu--index corfu--candidates)))
 
+(defvar fate-lsp--prefetch-timer nil)
+
+(defun fate-lsp--prefetch (&optional buffer)
+  "Ask for the details of the candidate that accepting would insert.
+Before its text is there: a server works out the imports a candidate
+needs from the text as it was when it offered it, and VS Code asks when
+a candidate is highlighted."
+  (when-let* (((or (null buffer) (eq buffer (current-buffer))))
+              ((bound-and-true-p corfu-mode))
+              (completion-in-region-mode)
+              (candidate (nth (max 0 corfu--index) corfu--candidates))
+              ((get-text-property 0 'fate-lsp-item candidate)))
+    (fate-lsp--resolve candidate #'ignore)
+    candidate))
+
+(defun fate-lsp--before-accept ()
+  "Have the details of the candidate that is about to be inserted.
+A snippet makes the text unlike what the server offered the candidate
+for, and asked afterwards it no longer says what to import.  So the
+answer is waited for, briefly: it is usually here already.
+shortcut: a server slower than the wait loses the import, wait on the
+core's side instead if that shows."
+  (when-let* ((candidate (fate-lsp--prefetch))
+              ((plist-get (get-text-property 0 'fate-lsp-item candidate) :snippet))
+              (label (substring-no-properties candidate))
+              (fate-lsp--accepting t))
+    (with-timeout (0.15)
+      (while (not (assoc label fate-lsp--resolved))
+        (accept-process-output fate-lsp--process 0.01)))))
+
+(defun fate-lsp--prefetch-soon ()
+  "Call `fate-lsp--prefetch' once the popup has been still for a moment."
+  (when (timerp fate-lsp--prefetch-timer) (cancel-timer fate-lsp--prefetch-timer))
+  (setq fate-lsp--prefetch-timer
+        (run-with-timer 0.1 nil #'fate-lsp--prefetch (current-buffer))))
+
 (defun fate-lsp--commit ()
   "Accept the chosen candidate when one of its commit characters is typed."
+  (when (memq this-command '(corfu-insert corfu-complete)) (fate-lsp--before-accept))
   (when (and fate-lsp-commit-characters
              (eq this-command 'self-insert-command)
              (characterp last-command-event))
     (when-let* ((candidate (fate-lsp--chosen-candidate))
                 (commit (plist-get (get-text-property 0 'fate-lsp-item candidate) :commit))
                 ((seq-contains-p commit last-command-event)))
+      (fate-lsp--before-accept)
       (corfu-insert))))
 
 ;;;; Diagnostics
@@ -1394,7 +1503,8 @@ numbers, operators) keep the colours of the major mode."
   :type '(alist :key-type string :value-type face))
 
 (defvar-local fate-lsp--tokens nil
-  "The tokens of this buffer: (:data VECTOR :types LIST :modifiers LIST :tick N :faces TABLE).")
+  "The tokens of this buffer.
+A plist: :data VECTOR :types LIST :modifiers LIST :tick N :faces TABLE.")
 (defvar-local fate-lsp--tokens-state nil "What the tokens were asked for.")
 (defvar-local fate-lsp--tokens-asked nil "What tokens have been asked for and not answered.")
 (defvar-local fate-lsp--tokens-tries 0 "Answers without tokens in a row.")

@@ -375,17 +375,23 @@ def rust(work):
     type_("let side = first.")
     wait("the popup opens after a dot, before any letter", lambda: "area" in (string("(live-popup)") or ""))
     type_("ar")
-    wait("completion popup offers area", lambda: "area" in (string("(live-popup)") or "").split(" ")[:1])
+    wait("completion popup offers area", lambda: (string("(live-popup)") or "").split(" ")[0] in ("area", "area()"))
     keys("TAB")
     wait("TAB inserts it", lambda: "let side = first.area" in buffer())
     note("inserted: " + [l for l in buffer().split("\n") if "let side" in l][0].strip())
-    type_("();")
+    # With Tempel on LIVE_LOAD_PATH the server sends a snippet, parentheses included.
+    if "first.area()" in buffer():
+        keys("C-e")
+        type_(";")
+    else:
+        type_("();")
     keys("RET")
     type_("let map: HashMa")
     wait("popup offers a type that is not imported", lambda: "HashMap" in (string("(live-popup)") or ""))
     show("popup: " + (string("(live-popup)") or ""))
     keys("TAB")
-    wait("accepting it adds the import at the top", lambda: "use std::collections::HashMap;" in buffer() and "let map: HashMap" in buffer())
+    if not wait("accepting it adds the import at the top", lambda: "use std::collections::HashMap;" in buffer() and "let map: HashMap" in buffer()):
+        show("resolved: " + (ev("(live-in (mapcar (lambda (r) (list (car r) (plist-get (cdr r) :edits))) fate-lsp--resolved))") or "")[:400])
     keys("C-a C-k C-k")
     command("fate-lsp-verify")
     wait("core text equals the buffer after typing and completion", lambda: "in sync" in messages())

@@ -282,7 +282,8 @@ def rust(work):
     else:
         note("documentation popup: posframe is not on LIVE_LOAD_PATH, not tried")
     goto("= total(")
-    wait("signature help in ElDoc, above the hover", lambda: eldoc().lstrip().startswith("fn total(a: &") and "```" in eldoc())
+    if not wait("signature help in ElDoc, above the hover", lambda: eldoc().lstrip().startswith("fn total(a: &") and "```" in eldoc()):
+        show("ElDoc has: " + eldoc()[:300])
     note("ElDoc shows: " + eldoc()[:160].replace("\n", " "))
 
     # ---- navigation
@@ -342,6 +343,12 @@ def rust(work):
     goto("let first", 2)
     trail = lambda: ev("(live-in (mapcar (lambda (s) (list (plist-get s :name) (plist-get s :kind))) (fate-lsp-symbol-trail)))")
     wait("the symbols around point, for a breadcrumb", lambda: trail() == '(("main" "Function"))')
+
+    # ---- names coloured by what the server says they are
+    command("fate-lsp-semantic-tokens-mode")
+    wait("semantic tokens arrive with no key pressed", true("(live-in (and fate-lsp--tokens (> (length (plist-get fate-lsp--tokens :data)) 50)))"), 15)
+    goto("fn total(a", 0)
+    wait("a parameter has the face of its kind", lambda: "font-lock-variable-name-face" in (ev("(live-in (ensure-list (get-text-property (1- (point)) 'face)))") or ""))
 
     # ---- highlights and inlay hints
     command("fate-lsp-highlight-mode")

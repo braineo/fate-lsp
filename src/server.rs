@@ -216,6 +216,7 @@ impl Server {
                     "didChangeWatchedFiles": {"dynamicRegistration": true, "relativePatternSupport": true},
                     "diagnostics": {"refreshSupport": true},
                     "inlayHint": {"refreshSupport": true},
+                    "semanticTokens": {"refreshSupport": true},
                 },
                 "textDocument": {
                     "synchronization": {"dynamicRegistration": true, "didSave": true},
@@ -256,6 +257,14 @@ impl Server {
                     "rename": {"dynamicRegistration": true, "prepareSupport": true},
                     "documentHighlight": {"dynamicRegistration": true},
                     "inlayHint": {"dynamicRegistration": true},
+                    "semanticTokens": {
+                        "dynamicRegistration": true,
+                        "requests": {"full": true},
+                        "formats": ["relative"],
+                        "augmentsSyntaxTokens": true,
+                        "tokenTypes": ["namespace", "type", "class", "enum", "interface", "struct", "typeParameter", "parameter", "variable", "property", "enumMember", "event", "function", "method", "macro", "keyword", "modifier", "comment", "string", "number", "regexp", "operator", "decorator"],
+                        "tokenModifiers": ["declaration", "definition", "readonly", "static", "deprecated", "abstract", "async", "modification", "documentation", "defaultLibrary"],
+                    },
                     "publishDiagnostics": {"versionSupport": true},
                     "diagnostic": {"dynamicRegistration": true, "relatedDocumentSupport": false},
                 },

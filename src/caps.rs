@@ -129,7 +129,7 @@ pub const FEATURES: &[Feature] = &[
         "semantic-tokens",
         "textDocument/semanticTokens",
         "semanticTokensProvider",
-        false,
+        true,
     ),
     f(
         "code-lens",

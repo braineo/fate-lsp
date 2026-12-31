@@ -116,6 +116,9 @@ pub struct Diag {
     pub msg: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub src: Option<String>,
+    /// 1 unnecessary (drawn faded), 2 deprecated (struck out).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<u8>,
 }
 
 #[derive(Serialize, Debug, Clone, PartialEq)]

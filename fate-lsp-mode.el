@@ -155,6 +155,7 @@ LEVEL is 1 for an error, 2 for a warning; a server that is fine is absent.")
 (declare-function corfu-insert "ext:corfu")
 (defvar fate-lsp-mode)
 (defvar fate-lsp-inlay-hints-mode)
+(defvar fate-lsp-semantic-tokens-mode)
 (defvar fate-lsp-highlight-mode)
 (defvar imenu-create-index-function)
 (defvar markdown-fontify-code-blocks-natively)
@@ -401,6 +402,10 @@ For commands the user invoked and is waiting on; never for typing."
       ("buffer"
        (with-current-buffer buffer
          (setq fate-lsp--info msg)
+         ;; A server that has just started may have tokens to give.  Only
+         ;; then: this message also comes while typing, and after an edit
+         ;; the tokens are asked for when Emacs is idle.
+         (unless fate-lsp--tokens (fate-lsp--tokens-refresh))
          (fate-lsp--define-commands)
          (force-mode-line-update)))
       ("completion"
@@ -717,7 +722,24 @@ are not typing, diagnostics are shown as they arrive.  0 shows them at once."
                (with-current-buffer buffer (fate-lsp--report-diagnostics))))
            (current-buffer)))))
 
+(defface fate-lsp-unnecessary '((t :inherit shadow))
+  "Face for code a server calls unnecessary, such as a variable never used.")
+(defface fate-lsp-deprecated '((t :strike-through t))
+  "Face for code a server calls deprecated.")
+
+(defun fate-lsp--draw-tags ()
+  "Fade or strike out the text of diagnostics that servers tag so."
+  (remove-overlays nil nil 'fate-lsp-tag t)
+  (dolist (d fate-lsp--diagnostics)
+    (dolist (tag (plist-get d :tags))
+      (when-let* ((face (pcase tag (1 'fate-lsp-unnecessary) (2 'fate-lsp-deprecated))))
+        (let ((overlay (make-overlay (fate-lsp--point (plist-get d :start))
+                                     (fate-lsp--point (plist-get d :end)))))
+          (overlay-put overlay 'fate-lsp-tag t)
+          (overlay-put overlay 'face face))))))
+
 (defun fate-lsp--report-diagnostics ()
+  (fate-lsp--draw-tags)
   (cond
    ((and (fate-lsp--use-flycheck-p) (bound-and-true-p flycheck-mode))
     (flycheck-buffer))
@@ -1336,8 +1358,131 @@ and REFRESHED, if given, is called in this buffer once they are here."
                  (overlay-put overlay 'face 'fate-lsp-highlight)))))
          :start (fate-lsp--pos (point)))))))
 
+;;;; Semantic tokens
+
+(defcustom fate-lsp-semantic-token-faces
+  '(("namespace" . font-lock-constant-face)
+    ("type" . font-lock-type-face) ("class" . font-lock-type-face)
+    ("enum" . font-lock-type-face) ("interface" . font-lock-type-face)
+    ("struct" . font-lock-type-face) ("typeParameter" . font-lock-type-face)
+    ("parameter" . font-lock-variable-name-face)
+    ("variable" . font-lock-variable-use-face)
+    ("variable.declaration" . font-lock-variable-name-face)
+    ("property" . font-lock-property-use-face)
+    ("enumMember" . font-lock-constant-face)
+    ("function" . font-lock-function-call-face)
+    ("function.declaration" . font-lock-function-name-face)
+    ("function.definition" . font-lock-function-name-face)
+    ("method" . font-lock-function-call-face)
+    ("method.declaration" . font-lock-function-name-face)
+    ("method.definition" . font-lock-function-name-face)
+    ("macro" . font-lock-preprocessor-face)
+    ("decorator" . font-lock-preprocessor-face))
+  "Faces for the kinds of token servers name.
+A key is a token type, or TYPE.MODIFIER for a type that carries that
+modifier, which wins.  Types not listed (keywords, strings, comments,
+numbers, operators) keep the colours of the major mode."
+  :type '(alist :key-type string :value-type face))
+
+(defcustom fate-lsp-semantic-modifier-faces
+  '(("deprecated" . fate-lsp-deprecated))
+  "Faces added for the modifiers of a token, whatever its type."
+  :type '(alist :key-type string :value-type face))
+
+(defvar-local fate-lsp--tokens nil
+  "The tokens of this buffer: (:data VECTOR :types LIST :modifiers LIST :tick N :faces TABLE).")
+(defvar-local fate-lsp--tokens-state nil "What the tokens were asked for.")
+(defvar-local fate-lsp--tokens-asked nil "What tokens have been asked for and not answered.")
+(defvar-local fate-lsp--tokens-tries 0 "Answers without tokens in a row.")
+
+(defun fate-lsp--token-face (tokens type bits)
+  "Return the faces of a token with the TYPE index and modifier BITS of TOKENS."
+  (let* ((table (plist-get tokens :faces))
+         (key (+ (* type 65536) bits))
+         (known (gethash key table 'unknown)))
+    (if (not (eq known 'unknown))
+        known
+      (let* ((name (nth type (plist-get tokens :types)))
+             (modifiers (cl-loop for modifier in (plist-get tokens :modifiers)
+                                 for bit = 1 then (* 2 bit)
+                                 unless (zerop (logand bits bit)) collect modifier))
+             (base (or (cl-some (lambda (m) (alist-get (concat name "." m) fate-lsp-semantic-token-faces
+                                                       nil nil #'equal))
+                                modifiers)
+                       (alist-get name fate-lsp-semantic-token-faces nil nil #'equal)))
+             (extra (delq nil (mapcar (lambda (m) (alist-get m fate-lsp-semantic-modifier-faces
+                                                             nil nil #'equal))
+                                      modifiers))))
+        (puthash key (if base (cons base extra) extra) table)))))
+
+(defun fate-lsp--tokens-fontify (beg end)
+  "Colour the tokens between BEG and END.  Called by jit-lock after font-lock.
+Not while the text is newer than the tokens: they would be in the wrong
+places, and the new ones are on their way."
+  (when-let* ((tokens fate-lsp--tokens)
+              ((eql (plist-get tokens :tick) (buffer-chars-modified-tick))))
+    (save-excursion
+      (save-restriction
+        (widen)
+        (let* ((data (plist-get tokens :data))
+               (count (/ (length data) 5))
+               (line (progn (goto-char beg) (forward-line 0) (1- (line-number-at-pos))))
+               (last (1- (line-number-at-pos end)))
+               (bytes (position-bytes (point)))
+               (lo 0) (hi count))
+          ;; The first token on or after the first line.
+          (while (< lo hi)
+            (let ((mid (/ (+ lo hi) 2)))
+              (if (< (aref data (* 5 mid)) line) (setq lo (1+ mid)) (setq hi mid))))
+          (with-silent-modifications
+            (while (and (< lo count) (<= (aref data (* 5 lo)) last))
+              (let* ((i (* 5 lo)) (at (aref data i)))
+                (when (> at line)
+                  (forward-line (- at line))
+                  (setq line at bytes (position-bytes (point))))
+                (when-let* ((faces (fate-lsp--token-face tokens (aref data (+ i 3)) (aref data (+ i 4))))
+                            (from (byte-to-position (+ bytes (aref data (+ i 1)))))
+                            (to (byte-to-position (+ bytes (aref data (+ i 2))))))
+                  (dolist (face faces) (add-face-text-property from to face))))
+              (setq lo (1+ lo)))))))
+    nil))
+
+(defun fate-lsp--tokens-refresh ()
+  "Ask for the tokens of this buffer if its text or the servers' view changed."
+  (when (and (bound-and-true-p fate-lsp-semantic-tokens-mode)
+             (fate-lsp--feature-p "semantic-tokens"))
+    (let ((state (list (buffer-chars-modified-tick) fate-lsp--inlay-epoch)))
+      ;; Asked once for each state of the text, however often this is called.
+      (unless (or (equal state fate-lsp--tokens-state) (equal state fate-lsp--tokens-asked))
+        (setq fate-lsp--tokens-asked state)
+        (fate-lsp--request
+         "semantic-tokens"
+         (lambda (tokens failure)
+           (when (equal state fate-lsp--tokens-asked) (setq fate-lsp--tokens-asked nil))
+           (cond
+            ;; An answer about text that has changed since is of no use.
+            ((not (eql (car state) (buffer-chars-modified-tick))))
+            ;; A server still loading answers with nothing or an error, and
+            ;; an idle Emacs would never ask again.
+            ((or failure (null (plist-get tokens :data)))
+             (when (< (cl-incf fate-lsp--tokens-tries) 30)
+               (run-with-timer 1 nil (lambda (buffer)
+                                       (when (buffer-live-p buffer)
+                                         (with-current-buffer buffer (fate-lsp--tokens-refresh))))
+                               (current-buffer))))
+            (t
+             (setq fate-lsp--tokens-tries 0
+                   fate-lsp--tokens-state state
+                   fate-lsp--tokens (list :data (vconcat (plist-get tokens :data))
+                                          :types (plist-get tokens :types)
+                                          :modifiers (plist-get tokens :modifiers)
+                                          :tick (car state)
+                                          :faces (make-hash-table)))
+             (jit-lock-refontify)))))))))
+
 (defun fate-lsp--idle ()
   (when (bound-and-true-p fate-lsp-mode)
+    (fate-lsp--tokens-refresh)
     (fate-lsp--inlay-refresh)
     (fate-lsp--highlight-refresh)))
 
@@ -1351,6 +1496,21 @@ and REFRESHED, if given, is called in this buffer once they are here."
   (remove-overlays nil nil 'fate-lsp-inlay t)
   (setq fate-lsp--inlay-state nil)
   (when fate-lsp-inlay-hints-mode (fate-lsp--ensure-idle-timer)))
+
+(define-minor-mode fate-lsp-semantic-tokens-mode
+  "Colour names by what servers say they are, refreshed when Emacs is idle.
+The major mode goes on colouring keywords, strings and comments, and
+everything while you type; see `fate-lsp-semantic-token-faces'."
+  :lighter nil
+  (setq fate-lsp--tokens nil fate-lsp--tokens-state nil
+        fate-lsp--tokens-asked nil fate-lsp--tokens-tries 0)
+  (if fate-lsp-semantic-tokens-mode
+      (progn
+        ;; After font-lock, which clears the faces of what it colours again.
+        (add-hook 'jit-lock-functions #'fate-lsp--tokens-fontify 90 t)
+        (fate-lsp--ensure-idle-timer))
+    (remove-hook 'jit-lock-functions #'fate-lsp--tokens-fontify t))
+  (jit-lock-refontify))
 
 (define-minor-mode fate-lsp-highlight-mode
   "Highlight the other occurrences of the symbol at point when Emacs is idle."
@@ -1448,6 +1608,8 @@ Done automatically when a settings file is saved from Emacs."
       (pcase-dolist (`(,hook . ,fn) hooks) (remove-hook hook fn t))
       (fate-lsp--close)
       (fate-lsp-inlay-hints-mode -1)
+      (fate-lsp-semantic-tokens-mode -1)
+      (remove-overlays nil nil 'fate-lsp-tag t)
       (fate-lsp-highlight-mode -1)
       (when (eq imenu-create-index-function #'fate-lsp-imenu)
         (setq-local imenu-create-index-function fate-lsp--imenu-fallback))

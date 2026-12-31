@@ -108,3 +108,20 @@ Known limits of what exists: for directories created after start, only the
 project root's `.gitignore` is consulted; buffers visiting files under a
 renamed directory do not follow it; `willRenameFiles` and the other file
 operation notifications are not sent.
+
+## Seen in a live Emacs session
+
+`tests/live.py` drives a real frame with keys. What it showed that differs
+from VS Code:
+
+- Completing a function inserts its name only (`first.area`), because
+  snippets are not supported; VS Code inserts `first.area()`.
+- A hover asked while a server is still loading is answered "content
+  modified" and dropped, as in VS Code. ElDoc does not ask again for the
+  same position, so the first hover after a server starts or restarts can be
+  empty until point moves.
+- rust-analyzer keeps the last value of a setting that is no longer sent.
+  VS Code always sends every default, so removing a setting there takes
+  effect at once; here it takes effect when the server restarts.
+- ESLint returns an edit even when formatting changes nothing, so the echo
+  area can say a file changed when the text is the same.

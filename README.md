@@ -120,6 +120,10 @@ rust-analyzer on a project you point it at, and
 `tools/vscode-compare/run.py` compares answers with VS Code.
 
 `tests/live.py` drives a real Emacs frame from outside, through emacsclient:
-commands are run by their keys, prompts are answered with keys, and real
-servers answer. It covers settings and the formatter choice; see its
-docstring for the arguments. Run it after a change that a person would see.
+commands are run by their keys, text is typed key by key, prompts are
+answered with keys, and real servers answer. Section `rust` creates a small
+cargo project and covers every feature against rust-analyzer; section `web`
+does the same for TypeScript with ESLint, CSS and Python in a repository you
+name, without saving anything there. See its docstring. Run it after every
+change a person would see: batch tests have passed while the feature did
+not work in a frame.

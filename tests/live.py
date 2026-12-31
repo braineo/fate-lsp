@@ -1,24 +1,25 @@
 #!/usr/bin/env python3
-"""Settings and the formatter choice in a real Emacs frame with real servers.
+"""Every user-visible feature in a real Emacs frame with real servers.
 
 A GUI Emacs is started and driven from outside through emacsclient: commands
-are run by queueing their keys (M-x ... RET), prompts are answered with keys,
-and Emacs is idle between steps as it is for a person. Nothing is stubbed.
+are run by queueing their keys (M-x ... RET, M-., C-x C-s), text is typed key
+by key, prompts are answered with keys, and Emacs is idle between steps as it
+is for a person. Nothing is stubbed. Needs rust-analyzer and cargo.
 
-usage: tests/live.py CONFIG TWO_FORMATTERS_FILE FIRST SECOND RUST_FILE
-  CONFIG                a languages.toml
-  TWO_FORMATTERS_FILE   a file that servers FIRST and SECOND can both format
-  RUST_FILE             a file in a cargo project that may be written to
-Environment: XDG_CONFIG_HOME must point at a scratch directory; the formatter
-choice is saved there. TWO_FORMATTERS_FILE's project is not written to and no
-buffer of it is saved. RUST_FILE's project gets a .fate-lsp.json, removed at the end.
+usage: tests/live.py [SECTION...]       sections: rust (default), web
+Environment:
+  LIVE_LOAD_PATH   directories of Corfu and Flycheck, colon separated; without
+                   them the popup checks fail and diagnostics use Flymake
+  LIVE_KEEP=1      leave Emacs open at the end
+
+`web` needs LIVE_WEB (see its docstring) and LIVE_CONFIG, a languages.toml.
+For `rust`, a small cargo project is created in a temporary directory, with its own
+XDG_CONFIG_HOME, so nothing of yours is read or written.
 """
-import json, os, subprocess, sys, time
+import json, os, shutil, subprocess, sys, tempfile, time
 
-config, two, first, second, rust = (sys.argv[1:] + [""])[:5]
 here = os.path.dirname(os.path.abspath(__file__))
 name = "fate-live-%d" % os.getpid()
-user = os.path.join(os.environ["XDG_CONFIG_HOME"], "fate-lsp/settings.json")
 failures = 0
 
 
@@ -33,15 +34,27 @@ def string(expr):
     return json.loads(json.loads(out)) if out.startswith('"') else None
 
 
+def number(expr):
+    out = ev(expr)
+    return int(out) if out.lstrip("-").isdigit() else 0
+
+
 def keys(text):
-    ev('(live-keys "%s")' % text)
+    ev("(live-keys %s)" % json.dumps(text))
 
 
-def spell(word):
-    return " ".join("SPC" if c == " " else c for c in word)
+def spell(text):
+    """TEXT as separate keys."""
+    return " ".join({" ": "SPC", "\n": "RET"}.get(c, c) for c in text)
 
 
-def wait(what, check, seconds=20):
+def type_(text):
+    keys(spell(text))
+
+
+def wait(what, check, seconds=5):
+    """An editor feature that takes longer than five seconds has failed;
+    only starting a server and indexing a project get more."""
     global failures
     end = time.time() + seconds
     while True:
@@ -52,18 +65,25 @@ def wait(what, check, seconds=20):
     print("%-5s %s" % ("ok" if value else "FAIL", what), flush=True)
     failures += not value
     if not value:
-        show("last messages to the core:\n" + (string("(live-sent)") or ""), [""])
+        show("last messages to the core:\n" + (string("(live-sent)") or ""))
+    if os.environ.get("LIVE_STOP_AFTER", "\0") in what:
+        print("stopped; emacsclient -s %s" % name, flush=True)
+        os._exit(0)
     return value
+
+
+def note(text):
+    print("      | " + text, flush=True)
 
 
 def true(expr):
     return lambda: ev(expr) not in ("nil", "")
 
 
-def show(text, needle):
+def show(text, needles=("",)):
     for line in (text or "").split("\n"):
-        if any(n in line for n in needle):
-            print("      | " + line)
+        if any(n in line for n in needles):
+            note(line)
 
 
 def messages(since=0):
@@ -88,88 +108,472 @@ def command(name):
     return mark
 
 
-def answer(prompt, reply):
-    wait("prompt: %s" % prompt, lambda: prompt in (string("(live-prompt)") or ""))
+def prompt(text, seconds=5):
+    return wait("prompt: %s" % text, lambda: text in (string("(live-prompt)") or ""), seconds)
+
+
+def answer(text, reply):
+    prompt(text)
     keys(reply + " RET")
 
 
-emacs = subprocess.Popen(["emacs", "-Q", "-L", os.path.dirname(here), "-l", os.path.join(here, "live.el")],
-                         env=dict(os.environ, LIVE_CONFIG=config, LIVE_SERVER=name), cwd=os.path.dirname(here))
-try:
-    wait("Emacs frame is up", true("t"), 30)
-    print("      | Emacs %s, %s frame" % (ev("emacs-version"), ev("(framep (selected-frame))")))
+def goto(text, back=0):
+    """Put point `back` characters before the end of the first TEXT in the buffer."""
+    keys("M-< C-s %s RET%s" % (spell(text), " C-b" * back))
 
-    # ---- two servers can format
-    keys("C-x C-f C-a C-k %s RET" % spell(two))
+
+def where():
+    return string("(live-where)") or ""
+
+
+def buffer():
+    return string("(live-in (buffer-string))") or ""
+
+
+def errors():
+    return string("(live-errors)") or ""
+
+
+def eldoc():
+    return string('(live-text " *eldoc*")') or ""
+
+
+def visit(path):
+    keys("C-x C-f C-a C-k %s RET" % spell(path))
+    wait("visiting %s" % os.path.basename(path), lambda: where().startswith(os.path.basename(path) + ":"), 15)
+
+
+def choose_action(needle):
+    """Run the code action whose title contains NEEDLE; return all titles."""
+    command("fate-lsp-code-actions")
+    if not prompt("Code action"):
+        return ""
+    titles = string("(live-choices)") or ""
+    wanted = [t for t in titles.split("\n") if needle in t]
+    if not wanted:
+        keys("C-g")
+        return titles
+    keys(spell(wanted[0]) + " RET")
+    return titles
+
+
+MAIN = """mod shapes;
+
+use shapes::{Shape, Square};
+
+fn total(a: &dyn Shape, b: &dyn Shape) -> u32 {
+    a.area() + b.area()
+}
+
+fn main() {
+    let first = Square::new(3);
+    let second = Square::new(4);
+    let sum = total(&first, &second);
+    println!("{}", sum);
+}
+
+mod inline {
+    pub fn helper() -> u32 {
+        1
+    }
+}
+"""
+SHAPES = """pub trait Shape {
+    fn area(&self) -> u32;
+}
+
+pub struct Square {
+    side: u32,
+}
+
+impl Square {
+    pub fn new(side: u32) -> Square {
+        Square { side }
+    }
+}
+
+impl Shape for Square {
+    fn area(&self) -> u32 {
+        self.side * self.side
+    }
+}
+"""
+
+
+def write(path, text):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w") as f:
+        f.write(text)
+
+
+def read(path):
+    with open(path) as f:
+        return f.read()
+
+
+def loaded():
+    """Wait for a server that was just started to finish loading the project."""
+    end = time.time() + 30
+    while time.time() < end and not true("(live-busy)")():
+        time.sleep(0.1)
+    wait("the server finishes loading", lambda: not true("(live-busy)")(), 180)
+    time.sleep(1)
+
+
+def rust(work):
+    project = os.path.join(work, "liveproject")
+    main, shapes = os.path.join(project, "src/main.rs"), os.path.join(project, "src/shapes.rs")
+    write(os.path.join(project, "Cargo.toml"), '[package]\nname = "liveproject"\nversion = "0.1.0"\nedition = "2021"\n')
+    write(main, MAIN)
+    write(shapes, SHAPES)
+
+    visit(main)
     keys("M-x fate-lsp-mode RET")
-    wait("both servers ready", true("(live-ready)"), 120)
-    # A server may register formatting a moment after it is ready.
-    wait("report says no formatter is chosen", lambda: "formatter: not chosen yet" in report(), 30)
-    show(report(), ["formatter:", ".vscode/settings.json]"])
+    wait("rust-analyzer ready", true("(live-ready)"), 120)
+    wait("indexing starts", true("(live-busy)"), 60)
+    wait("indexing ends", lambda: not true("(live-busy)")(), 180)
+    note("diagnostics shown by: " + ("Flycheck" if true("(live-in (bound-and-true-p flycheck-mode))")() else "Flymake"))
 
-    mark = command("fate-lsp-format-buffer")
-    answer("Format ", spell(first))
-    answer("Use %s for" % first, "a l l TAB")
-    wait("choice saved in the user file", lambda: os.path.exists(user) and '"%s"' % first in open(user).read())
-    wait("first format ran after the prompts", lambda: "fate-lsp: format" in messages(mark))
-    wait("and it was not dropped", lambda: "superseded" not in messages(mark), 0)
-    show(messages(mark), ["fate-lsp"])
-    show(open(user).read(), ["formatter"])
+    # ---- hover and signature help, through ElDoc on idle
+    goto("= total(", 3)
+    # The first answers after loading may be dropped as "content modified".
+    time.sleep(2)
+    keys("C-b")
+    wait("hover in ElDoc", lambda: "fn total(a: &dyn Shape" in eldoc())
+    goto("= total(")
+    wait("signature help in ElDoc, above the hover", lambda: eldoc().lstrip().startswith("fn total(a: &") and "```" in eldoc())
+    note("ElDoc shows: " + eldoc()[:160].replace("\n", " "))
 
-    once = string("(live-in (buffer-string))")
-    mark = command("fate-lsp-format-buffer")
-    wait("second format asks nothing and answers", lambda: "fate-lsp: format" in messages(mark))
-    wait("formatting twice with one server changes nothing the second time", lambda: once == string("(live-in (buffer-string))"), 0)
-    wait("no prompt is open", lambda: string("(live-prompt)") is None, 0)
-    show(messages(mark), ["fate-lsp"])
-    show(report(), ["formatter:"])
+    # ---- navigation
+    goto("a.area", 2)
+    keys("M-.")
+    wait("M-. goes to the definition in another file", lambda: where().startswith("shapes.rs:2:"))
+    keys("M-,")
+    wait("M-, comes back", lambda: where().startswith("main.rs:6:"))
+    goto("Square::new(3", 9)
+    keys("M-?")
+    if string("(live-prompt)") or prompt("Find references", 3):
+        keys("RET")
+    wait("M-? lists references in both files", lambda: all(n in (string('(live-text "*xref*")') or "") for n in ("main.rs", "shapes.rs", "Square::new(4)")))
+    ev('(kill-buffer "*xref*")')
+    keys("C-M-.")
+    answer("pattern", spell("Squar"))
+    wait("C-M-. finds workspace symbols", lambda: "Square" in (string('(live-text "*xref*")') or "") or where().startswith("shapes.rs:5:"))
+    show(string('(live-text "*xref*")') or "")
+    ev('(when (get-buffer "*xref*") (kill-buffer "*xref*"))')
+    visit(main)
+    goto("a: &dyn Shape", 2)
+    command("fate-lsp-find-implementation")
+    wait("find implementation", lambda: where().startswith("shapes.rs:15:"))
+    visit(main)
+    goto("total(&first", 2)
+    command("fate-lsp-find-type-definition")
+    wait("find type definition", lambda: where().startswith("shapes.rs:5:"))
+    visit(main)
+    for feature, cmd in (("declaration", "fate-lsp-find-declaration"),):
+        if true('(live-in (fate-lsp--feature-p "%s"))' % feature)():
+            goto("a.area", 2)
+            command(cmd)
+            wait("find declaration", lambda: where().startswith("shapes.rs:2:"))
+            visit(main)
+        else:
+            note("declaration: rust-analyzer does not offer it here, not tried")
+    command("imenu")
+    if prompt("Index item"):
+        show("imenu offers: " + (string("(live-choices)") or "").replace("\n", ", "))
+        keys(spell("total") + " RET")
+        wait("Imenu jumps to a function", lambda: where().startswith("main.rs:5:"))
 
-    command("fate-lsp-choose-formatter")
-    answer("Format ", spell(second))
-    answer("Use %s for" % second, "a l l TAB")
-    wait("formatter changed to %s" % second, lambda: "\nformatter: %s\n" % second in report())
+    # ---- highlights and inlay hints
+    command("fate-lsp-highlight-mode")
+    goto("let first", 2)
+    wait("other occurrences of the symbol at point are highlighted", lambda: number("(live-overlays 'fate-lsp-highlight)") == 2)
+    command("fate-lsp-inlay-hints-mode")
+    wait("inlay hints shown", lambda: number("(live-hints)") >= 3)
+    hints = number("(live-hints)")
+
+    # ---- diagnostics while typing, no save
+    goto("let first", 0)
+    keys("C-e RET")
+    type_('let bad: u32 = "text";')
+    wait("a type error appears while typing", lambda: "expected u32" in errors())
+    show(errors())
+    keys("C-a C-k C-k")
+    wait("and goes away when the line is deleted", lambda: errors() == "", 10)
+
+    # ---- completion with the popup and TAB
+    goto("let sum", 0)
+    keys("C-e RET")
+    type_("let side = first.ar")
+    wait("completion popup offers area", lambda: "area" in (string("(live-popup)") or "").split(" ")[:1])
+    keys("TAB")
+    wait("TAB inserts it", lambda: "let side = first.area" in buffer())
+    note("inserted: " + [l for l in buffer().split("\n") if "let side" in l][0].strip())
+    type_("();")
+    keys("RET")
+    type_("let map: HashMa")
+    wait("popup offers a type that is not imported", lambda: "HashMap" in (string("(live-popup)") or ""))
+    show("popup: " + (string("(live-popup)") or ""))
+    keys("TAB")
+    wait("accepting it adds the import at the top", lambda: "use std::collections::HashMap;" in buffer() and "let map: HashMap" in buffer())
+    keys("C-a C-k C-k")
+    command("fate-lsp-verify")
+    wait("core text equals the buffer after typing and completion", lambda: "in sync" in messages())
+
+    # ---- rename, across files
+    goto("fn total", 2)
+    mark = command("fate-lsp-rename")
+    answer("Rename `total' to", "C-a C-k " + spell("grand_total"))
+    wait("rename a function", lambda: "fn grand_total(" in buffer() and "= grand_total(&first" in buffer())
+    goto("Square::new(3", 9)
+    command("fate-lsp-rename")
+    answer("Rename `Square' to", "C-a C-k " + spell("Rect"))
+    wait("rename across files: this buffer", lambda: "Rect::new(3)" in buffer() and "Square" not in buffer())
+    wait("rename across files: the other file", lambda: "pub struct Rect" in (string('(live-text "shapes.rs")') or "") or "pub struct Rect" in read(shapes))
+    note("other file after rename: " + ("changed in a buffer, not saved" if "Square" in read(shapes) else "written to disk"))
+    goto("let sum", 5)
+    mark = command("fate-lsp-rename")
+    wait("rename on a keyword is refused with the server's reason and no prompt", lambda: "fate-lsp: " in messages(mark) and not string("(live-prompt)"), 5)
+    show(messages(mark), ["renam", "fate-lsp"])
+    if string("(live-prompt)"):
+        keys("C-g")
+
+    # ---- code actions
+    goto("fn grand_total", 2)
+    titles = choose_action("documentation")
+    show("actions offered: " + titles.replace("\n", " | "))
+    wait("code action that is resolved lazily inserts a doc comment", lambda: "/// " in buffer())
+    goto("mod inline", 2)
+    choose_action("to file")
+    wait("code action that creates a file", lambda: os.path.exists(os.path.join(project, "src/inline.rs")) and "mod inline;" in buffer())
+    if os.path.exists(os.path.join(project, "src/inline.rs")):
+        wait("the new file has the module body", lambda: "pub fn helper" in (string('(live-text "inline.rs")') or "") + read(os.path.join(project, "src/inline.rs")))
+
+    # ---- formatting
+    if true('(live-in (fate-lsp--feature-p "range-formatting"))')():
+        note("range formatting is offered; not tried")
+    else:
+        note("range formatting: rust-analyzer does not offer it here, not tried")
+    visit(main)
+    keys("M-> RET")
+    type_("fn   ugly( ){}")
     mark = command("fate-lsp-format-buffer")
-    wait("format with the new choice", lambda: "fate-lsp: format" in messages(mark))
-    show(messages(mark), ["fate-lsp"])
+    wait("format buffer", lambda: "\nfn ugly() {}" in buffer())
+    ev("(setq fate-lsp-format-on-save t)")
+    keys("M-> RET")
+    type_("fn   uglier( ){}")
+    keys("C-x s !")
+    wait("format on save: the file on disk is formatted", lambda: "\nfn uglier() {}" in read(main))
+    wait("and every renamed file is saved", lambda: "pub struct Rect" in read(shapes))
+
+    # ---- files changed outside Emacs
+    visit(main)
+    keys("M-<")
+    type_("mod extra;")
+    keys("RET")
+    wait("a missing module file is an error", lambda: "1: " in errors() and "extra" in errors())
+    show(errors())
+    write(os.path.join(project, "src/extra.rs"), "pub fn nothing() {}\n")
+    wait("creating the file outside Emacs clears it, with no key pressed", lambda: "extra" not in errors(), 10)
+
+    # ---- settings
+    before = number("(live-hints)")
+    settings = os.path.join(project, ".fate-lsp.json")
+    visit(settings)
+    ev("(live-in (insert %s))" % json.dumps('{"rust-analyzer.inlayHints.typeHints.enable": false}\n'))
+    keys("C-x C-s C-x k RET")
+    visit(main)
+    wait("saving .fate-lsp.json in Emacs removes type hints (%d before)" % before, lambda: 0 < before and number("(live-hints)") < before, 10)
+    note("hints now: %d" % number("(live-hints)"))
+    write(settings, '{"rust-analyzer.inlayHints.typeHints.enable": true}\n')
+    wait("changing it outside Emacs brings them back, with no key pressed", lambda: number("(live-hints)") >= before, 10)
+    write(settings, '{"rust-analyzer.inlayHints.typeHints.enable": false}\n')
+    wait("and writing it outside Emacs removes them again", lambda: number("(live-hints)") < before, 10)
+    show(report(), ["fate-lsp.json]", "formatter:"])
+    # rust-analyzer keeps the last value of a setting that is no longer
+    # sent, so removing the file only shows after the server restarts.
+    os.remove(settings)
+    ev("(setq-default fate-lsp-settings '(:rust-analyzer.inlayHints.typeHints.enable :false))")
+
+    # ---- crash and restart
+    core = number("(process-id fate-lsp--process)")
+    servers = subprocess.run(["pgrep", "-P", str(core), "-f", "rust-analyzer"], capture_output=True, text=True).stdout.split()
+    for pid in servers:
+        os.kill(int(pid), 9)
+    wait("killed rust-analyzer is restarted", lambda: len(servers) > 0 and "restarts: 1" in report() and true("(live-ready)")(), 60)
+    goto("= grand_total(", 3)
+    loaded()
+    visit(main)
+    goto("= grand_total(", 3)
+
+    step = ["C-b", "C-f"]
+
+    def hover_after_moving():
+        # A hover asked while the server is still loading is answered "content
+        # modified" and dropped, as in VS Code; ElDoc asks again when point
+        # is somewhere else.
+        keys(step[0])
+        step.reverse()
+        time.sleep(1)
+        return "fn grand_total(" in eldoc()
+    wait("hover works after the restart, once the server has loaded", hover_after_moving, 30)
+    mark = command("fate-lsp-restart")
+    time.sleep(1)
+    wait("fate-lsp-restart: ready again", true("(live-ready)"), 120)
+    loaded()
+    goto("fn main", 2)
+    wait("hover works after fate-lsp-restart", lambda: "fn main()" in eldoc(), 10)
+    note("ElDoc shows: " + eldoc()[:120].replace("\n", " "))
+    wait("fate-lsp-settings is sent when buffers are reopened", lambda: "[fate-lsp-settings]" in report())
+    wait("and takes effect: fewer hints", lambda: number("(live-hints)") < before, 10)
+    command("fate-lsp-verify")
+    wait("core text equals the buffer at the end", lambda: "in sync" in messages(mark))
+
+
+def servers_ready(what, seconds=120):
+    wait(what, true("(live-ready)"), seconds)
+    show(report(), ["server "])
+
+
+def discard():
+    """Drop the edits of the current buffer and close it; nothing is saved."""
     ev("(live-in (set-buffer-modified-p nil))")
     keys("C-x k RET")
+    time.sleep(0.5)
 
-    # ---- settings change what a real server does
-    if not rust:
-        raise SystemExit
-    project = rust
-    while not os.path.exists(os.path.join(project, "Cargo.toml")):
-        project = os.path.dirname(project)
-    project = os.path.join(project, ".fate-lsp.json")
-    try:
-        keys("C-x C-f C-a C-k %s RET" % spell(rust))
-        keys("M-x fate-lsp-mode RET")
-        wait("rust-analyzer ready", true("(live-ready)"), 120)
-        wait("indexing starts", true("(live-busy)"), 60)
-        wait("indexing ends", lambda: not true("(live-busy)")(), 180)
-        keys("M-g g 2 0 0 RET M-x fate-lsp-inlay-hints-mode RET")
-        wait("inlay hints shown", lambda: int(ev("(live-hints)") or 0) > 0)
-        before = int(ev("(live-hints)"))
-        # Write a project settings file in Emacs and save it.
-        keys("C-x C-f C-a C-k %s RET" % spell(project))
-        wait("settings file is open", true('(live-in (string-suffix-p ".fate-lsp.json" (or buffer-file-name "")))'))
-        ev("(live-in (insert %s))" % json.dumps('{"rust-analyzer.inlayHints.typeHints.enable": false, "rust-analyzer.inlayHints.parameterHints.enable": false, "rust-analyzer.inlayHints.chainingHints.enable": false}\n'))
-        keys("C-x C-s")
-        wait("settings file saved", lambda: os.path.exists(project))
-        keys("C-x k RET")
-        wait("saving .fate-lsp.json removes hints with no other command (%d before)" % before,
-             lambda: int(ev("(live-hints)") or before) < before, 15)
-        print("      | hints now: " + ev("(live-hints)"))
-        show(report(), ["fate-lsp.json]", "formatter:"])
-        keys("M-> RET f n SPC SPC SPC l i v e _ u g l y ( SPC ) { } RET")
-        command("fate-lsp-format-buffer")
-        wait("one formatter: formats without asking", true('(live-in (save-excursion (goto-char (point-min)) (re-search-forward "^fn live_ugly() {}$" nil t)))'))
-        ev("(live-in (set-buffer-modified-p nil))")
-    finally:
-        if os.path.exists(project):
-            os.remove(project)
+
+def web(work):
+    """TypeScript with ESLint, CSS and Python in the repository LIVE_WEB.
+    LIVE_WEB_TS, LIVE_WEB_CSS and LIVE_WEB_PY are files in it, relative.
+    Buffers are edited and never saved."""
+    repo = os.environ["LIVE_WEB"]
+
+    # ---- TypeScript: two servers on one buffer
+    visit(os.path.join(repo, os.environ["LIVE_WEB_TS"]))
+    this = where().split(":")[0]
+    keys("M-x fate-lsp-mode RET")
+    servers_ready("TypeScript server and ESLint ready")
+    goto("return useContext(", 3)
+    wait("hover in ElDoc", lambda: "useContext" in eldoc(), 10)
+    show(eldoc()[:200].replace("\n", " "))
+    goto("import { isInternalName", 3)
+    keys("M-.")
+    wait("M-. goes to the definition in another file", lambda: not where().startswith(this + ":") and "isInternalName" in where())
+    note("at " + where()[:100])
+    keys("M-,")
+    wait("M-, comes back", lambda: where().startswith(this + ":"))
+    goto("const defaultSlaves", 3)
+    keys("M-?")
+    if string("(live-prompt)") or prompt("Find references", 3):
+        keys("RET")
+    wait("M-? lists references", lambda: (string('(live-text "*xref*")') or "").count("defaultSlaves") >= 2)
+    ev('(when (get-buffer "*xref*") (kill-buffer "*xref*"))')
+    visit(os.path.join(repo, os.environ["LIVE_WEB_TS"]))
+    command("imenu")
+    if prompt("Index item"):
+        wait("Imenu lists the file's symbols", lambda: "SimulatorMasterProvider" in (string("(live-choices)") or ""), 0)
+        keys("C-g")
+    command("fate-lsp-highlight-mode")
+    goto("const defaultSlaves", 3)
+    wait("occurrences highlighted", lambda: number("(live-overlays 'fate-lsp-highlight)") >= 2)
+
+    goto("const defaultSlaves", 0)
+    keys("C-e RET")
+    type_("const liveUnused: number = 'x';")
+    wait("the TypeScript server reports a type error while typing", lambda: "not assignable" in errors(), 10)
+    wait("ESLint reports on the same line", lambda: "eslint" in errors().lower() and "liveUnused" in errors(), 10)
+    show(errors(), ["liveUnused", "not assignable"])
+    keys("C-a C-f C-f C-f C-f C-f C-f C-f C-f")
+    command("fate-lsp-code-actions")
+    if prompt("Code action"):
+        titles = string("(live-choices)") or ""
+        show("actions offered: " + titles.replace("\n", " | "))
+        wanted = [t for t in titles.split("\n") if "for this line" in t]
+        wait("actions from ESLint are offered", lambda: bool(wanted), 0)
+        keys((spell(wanted[0]) + " RET") if wanted else "C-g")
+        wait("an ESLint action edits the buffer", lambda: "eslint-disable-next-line" in buffer())
+    goto("const liveUnused", 0)
+    keys("C-e RET")
+    type_("const liveHook = useSim")
+    wait("completion popup offers a symbol of this file", lambda: "useSimulatorMaster" in (string("(live-popup)") or ""))
+    show("popup: " + (string("(live-popup)") or ""))
+    keys("TAB")
+    wait("TAB inserts it", lambda: "const liveHook = useSimulatorMaster" in buffer())
+    type_("();")
+    keys("RET")
+    type_("isInternalName(")
+    wait("signature help after typing (", lambda: "name: string" in eldoc())
+    note("ElDoc shows: " + eldoc()[:150].replace("\n", " "))
+    type_("'x');")
+    goto("const compareSlaveType", 3)
+    command("fate-lsp-rename")
+    answer("Rename `compareSlaveType' to", "C-a C-k " + spell("compareKind"))
+    wait("rename", lambda: "compareSlaveType" not in buffer() and buffer().count("compareKind") >= 2)
+    mark = command("fate-lsp-verify")
+    wait("core text equals the buffer", lambda: "in sync" in messages(mark))
+    discard()
+
+    # ---- CSS
+    visit(os.path.join(repo, os.environ["LIVE_WEB_CSS"]))
+    keys("M-x fate-lsp-mode RET")
+    servers_ready("CSS server ready")
+    goto("position: absolute", 12)
+    wait("hover on a property", lambda: "position" in eldoc(), 10)
+    goto("position: absolute;", 0)
+    keys("RET")
+    type_("colr: red;")
+    wait("an unknown property is reported while typing", lambda: "colr" in errors() or "nknown" in errors(), 10)
+    show(errors())
+    keys("RET")
+    type_("displ")
+    wait("completion popup offers display", lambda: "display" in (string("(live-popup)") or ""))
+    keys("TAB")
+    wait("TAB inserts it", lambda: "\ndisplay" in buffer().replace("  ", ""))
+    discard()
+
+    # ---- Python: two servers
+    visit(os.path.join(repo, os.environ["LIVE_WEB_PY"]))
+    keys("M-x fate-lsp-mode RET")
+    servers_ready("Python servers ready")
+    goto("from setuptools import setup", 2)
+    wait("hover", lambda: "setup" in eldoc(), 10)
+    keys("C-a")
+    type_("import os")
+    keys("RET")
+    wait("Ruff reports the unused import while typing", lambda: "F401" in errors() or "unused" in errors().lower(), 10)
+    show(errors(), ["os"])
+    keys("C-p C-e")
+    command("fate-lsp-code-actions")
+    if prompt("Code action"):
+        titles = string("(live-choices)") or ""
+        show("actions offered: " + titles.replace("\n", " | "))
+        wanted = [t for t in titles.split("\n") if "Remove unused import" in t]
+        keys((spell(wanted[0]) + " RET") if wanted else "C-g")
+        wait("a Ruff action removes the import", lambda: bool(wanted) and "import os\n" not in buffer())
+    mark = command("fate-lsp-format-buffer")
+    wait("format buffer answers without asking", lambda: "fate-lsp: format" in messages(mark) and not string("(live-prompt)"), 10)
+    show(messages(mark), ["fate-lsp"])
+    discard()
+
+
+sections = sys.argv[1:] or ["rust"]
+work = tempfile.mkdtemp(prefix="fate-live-")
+env = dict(os.environ, LIVE_SERVER=name, XDG_CONFIG_HOME=os.path.join(work, "xdg"))
+env.setdefault("LIVE_CONFIG", "")
+if not env["LIVE_CONFIG"]:
+    del env["LIVE_CONFIG"]
+emacs = subprocess.Popen(["emacs", "-Q", "-L", os.path.dirname(here), "-l", os.path.join(here, "live.el")], env=env, cwd=os.path.dirname(here))
+try:
+    wait("Emacs frame is up", true("t"), 30)
+    note("Emacs %s, %s frame, popup: %s" % (ev("emacs-version"), ev("(framep (selected-frame))"), "Corfu" if true("(featurep 'corfu)")() else "none"))
+    for section in sections:
+        print("---- " + section, flush=True)
+        globals()[section](work)
 finally:
-    ev("(kill-emacs)") if emacs.poll() is None else None
-    emacs.wait(timeout=10)
+    if not os.environ.get("LIVE_KEEP"):
+        if emacs.poll() is None:
+            ev("(kill-emacs)")
+        emacs.wait(timeout=10)
+        shutil.rmtree(work, ignore_errors=True)
 print("%d failed" % failures)
 sys.exit(min(failures, 1))

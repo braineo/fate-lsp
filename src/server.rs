@@ -56,6 +56,8 @@ pub struct Server {
     pub restarts: u32,
     /// When this server last died unexpectedly, oldest first.
     pub crashes: Vec<std::time::Instant>,
+    /// File changes this server registered to hear about.
+    pub interests: crate::watch::Interests,
     next_id: i64,
     tx: UnboundedSender<Value>,
     _child: Child,
@@ -153,6 +155,7 @@ impl Server {
             log: VecDeque::new(),
             restarts: 0,
             crashes: vec![],
+            interests: vec![],
             next_id: 0,
             tx,
             _child: child,
@@ -182,6 +185,7 @@ impl Server {
                     "workspaceFolders": true,
                     "symbol": {"dynamicRegistration": true},
                     "executeCommand": {"dynamicRegistration": true},
+                    "didChangeWatchedFiles": {"dynamicRegistration": true, "relativePatternSupport": true},
                     "diagnostics": {"refreshSupport": true},
                     "inlayHint": {"refreshSupport": true},
                 },

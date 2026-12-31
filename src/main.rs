@@ -5,6 +5,7 @@ mod digest;
 mod document;
 mod server;
 mod session;
+mod watch;
 mod wire;
 
 use std::path::PathBuf;

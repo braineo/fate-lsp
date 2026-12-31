@@ -27,6 +27,8 @@ pub enum Event {
     Server(usize, Value),
     ServerLog(usize, String),
     ServerExit(usize),
+    /// Files changed on disk: (path, 1 created / 2 changed / 3 deleted).
+    Files(Vec<(std::path::PathBuf, u8)>),
 }
 
 /// How long noisy server output is collected before one update reaches Emacs.
@@ -34,6 +36,8 @@ const DIAGNOSTICS_DELAY: Duration = Duration::from_millis(150);
 const PROGRESS_DELAY: Duration = Duration::from_millis(250);
 /// Quiet time after the last edit before servers are asked for diagnostics.
 const PULL_DELAY: Duration = Duration::from_millis(200);
+/// File changes are collected this long, so a branch switch is one notification.
+const FILES_DELAY: Duration = Duration::from_millis(200);
 /// VS Code's rule: give up on a server that crashes 5 times within 3 minutes.
 const MAX_CRASHES: usize = 4;
 const CRASH_WINDOW: Duration = Duration::from_secs(180);
@@ -71,16 +75,21 @@ pub struct Session {
     actions: Vec<(usize, Value)>,
     applies: requests::Applies,
     next_apply: u64,
+    /// Project roots with a watcher thread.
+    watched: std::collections::HashSet<std::path::PathBuf>,
+    /// File changes not yet reported to servers, and when they will be.
+    file_changes: HashMap<std::path::PathBuf, u8>,
+    files_due: Option<Instant>,
 }
 
 impl Session {
     pub fn new(config: Config, events: UnboundedSender<Event>, out: UnboundedSender<String>) -> Session {
-        Session { config, events, out, servers: vec![], docs: HashMap::new(), round: None, reported: Default::default(), outbox: HashMap::new(), pulls: HashMap::new(), jobs: vec![], actions: vec![], applies: HashMap::new(), next_apply: 0 }
+        Session { config, events, out, servers: vec![], docs: HashMap::new(), round: None, reported: Default::default(), outbox: HashMap::new(), pulls: HashMap::new(), jobs: vec![], actions: vec![], applies: HashMap::new(), next_apply: 0, watched: Default::default(), file_changes: HashMap::new(), files_due: None }
     }
 
     pub async fn run(mut self, mut rx: UnboundedReceiver<Event>) {
         loop {
-            let due = self.outbox.values().map(|(at, _)| *at).chain(self.pulls.values().copied()).min();
+            let due = self.outbox.values().map(|(at, _)| *at).chain(self.pulls.values().copied()).chain(self.files_due).min();
             tokio::select! {
                 event = rx.recv() => match event {
                     None | Some(Event::EmacsClosed) => break,
@@ -139,6 +148,14 @@ impl Session {
             Event::Server(id, message) => self.server_message(id, message),
             Event::ServerLog(id, line) => self.servers[id].log(line),
             Event::ServerExit(id) => self.server_exit(id),
+            Event::Files(changes) => {
+                for (path, change) in changes {
+                    // Created then changed is still news of a creation.
+                    let known = self.file_changes.get(&path).copied();
+                    self.file_changes.insert(path, if known == Some(crate::watch::CREATED) && change == crate::watch::CHANGED { known.unwrap() } else { change });
+                }
+                self.files_due.get_or_insert(Instant::now() + FILES_DELAY);
+            }
             Event::EmacsClosed => {}
         }
     }
@@ -163,6 +180,20 @@ impl Session {
         for key in due {
             let (_, message) = self.outbox.remove(&key).expect("key just listed");
             self.send(message);
+        }
+        if self.files_due.is_some_and(|at| at <= now) {
+            self.files_due = None;
+            let changes = std::mem::take(&mut self.file_changes);
+            for server in self.servers.iter().filter(|s| s.state == State::Ready && !s.interests.is_empty()) {
+                let wanted: Vec<Value> = changes
+                    .iter()
+                    .filter(|(path, change)| crate::watch::wanted(&server.interests, path, **change))
+                    .filter_map(|(path, change)| Some(json!({"uri": Url::from_file_path(path).ok()?.as_str(), "type": change})))
+                    .collect();
+                if !wanted.is_empty() {
+                    server.notify("workspace/didChangeWatchedFiles", json!({"changes": wanted}));
+                }
+            }
         }
         let due: Vec<String> = self.pulls.iter().filter(|(_, at)| **at <= now).map(|(path, _)| path.clone()).collect();
         for path in due {
@@ -474,6 +505,15 @@ impl Session {
             _ => Err((-32601, "method not supported by fate-lsp")),
         };
         server.respond(request, result);
+        if method.starts_with("client/") {
+            let server = &mut self.servers[id];
+            let watchers = server.caps.dynamic.iter().filter(|(_, method, _)| method == "workspace/didChangeWatchedFiles").map(|(_, _, options)| options);
+            server.interests = crate::watch::interests(watchers, &server.root);
+            // The watcher starts with the first server that asks for one.
+            if !server.interests.is_empty() && self.watched.insert(server.root.clone()) {
+                crate::watch::watch(server.root.clone(), self.events.clone());
+            }
+        }
         if method.starts_with("client/") || method == "workspace/diagnostic/refresh" {
             self.push_buffers_of(id);
         }

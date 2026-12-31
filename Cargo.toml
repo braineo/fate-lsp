@@ -6,6 +6,9 @@ description = "LSP client core for Emacs: nothing on the keystroke path waits fo
 
 [dependencies]
 anyhow = "1"
+globset = "0.4"
+ignore = "0.4"
+notify = "6"
 ropey = "1.6"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

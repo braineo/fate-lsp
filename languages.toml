@@ -24,6 +24,18 @@ vscode-extension = "charliermarsh.ruff"
 command = "ruff"
 args = ["server"]
 
+[server.ruff.commands]
+"ruff.applyOrganizeImports" = { title = "Organize imports", arguments = "document" }
+"ruff.applyAutofix" = { title = "Fix all auto-fixable problems", arguments = "document" }
+"ruff.applyFormat" = { title = "Format document", arguments = "document" }
+"ruff.printDebugInformation" = { title = "Print debug information" }
+
+[server.pyright.commands]
+"pyright.organizeimports" = { title = "Organize imports", arguments = "uri" }
+"basedpyright.organizeimports" = { title = "Organize imports", arguments = "uri" }
+"pyright.restartserver" = { title = "Restart server" }
+"basedpyright.restartserver" = { title = "Restart server" }
+
 [server.clangd]
 vscode-extension = "llvm-vs-code-extensions.vscode-clangd"
 command = "clangd"

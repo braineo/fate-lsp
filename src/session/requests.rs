@@ -95,6 +95,7 @@ impl Session {
             "resolve" => return self.resolve_completion(id, path, &args),
             _ if doc.version != version => return self.fail(id, "superseded by an edit"),
             "execute-action" => return self.execute_action(id, path, &args),
+            "run-command" => return self.run_user_command(id, path, &args),
             _ => {}
         }
         // Formatting is done by one server, and which one is the user's choice.
@@ -411,6 +412,25 @@ impl Session {
         self.next_apply += 1;
         self.applies.insert(self.next_apply, Apply::Action { id, path, server, command });
         self.send(ToEmacs::ApplyEdit { id: self.next_apply, label: action["title"].as_str().unwrap_or("code action").to_string(), edit: converted });
+    }
+
+    /// A command from the buffer's list, run by the user.
+    fn run_user_command(&mut self, id: u64, path: String, args: &Value) {
+        use crate::config::Arguments;
+        let doc = &self.docs[&path];
+        let name = args["command"].as_str().unwrap_or_default();
+        let Some(info) = self.commands(doc).into_iter().find(|c| c.id == name) else {
+            return self.fail(id, format!("no server offers the command `{name}` here"));
+        };
+        let Some(server) = doc.servers.iter().copied().find(|s| self.servers[*s].name == info.server) else { return };
+        let shape = self.servers[server].config.commands.get(name).map(|c| c.arguments).unwrap_or_default();
+        let arguments = match shape {
+            Arguments::None => json!([]),
+            Arguments::Uri => json!([doc.uri.as_str()]),
+            Arguments::Path => json!([doc.path]),
+            Arguments::Document => json!([{"uri": doc.uri.as_str(), "version": doc.version}]),
+        };
+        self.run_command(id, path, server, &json!({"command": name, "arguments": arguments}));
     }
 
     fn run_command(&mut self, id: u64, path: String, server: usize, command: &Value) {

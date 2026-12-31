@@ -14,6 +14,28 @@ pub enum RootChoice {
     Outermost,
 }
 
+#[derive(Deserialize, Clone, Debug, Default)]
+pub struct CommandConfig {
+    pub title: Option<String>,
+    #[serde(default)]
+    pub arguments: Arguments,
+}
+
+/// What a command is given when the user runs it on a buffer.
+#[derive(Deserialize, Clone, Copy, Debug, Default, PartialEq)]
+#[serde(rename_all = "kebab-case")]
+pub enum Arguments {
+    /// `[]`
+    #[default]
+    None,
+    /// `[uri]`
+    Uri,
+    /// `[file name]`
+    Path,
+    /// `[{uri, version}]`
+    Document,
+}
+
 /// Roots the user pinned in Emacs, as absolute paths.
 #[derive(Deserialize, Clone, Debug, Default)]
 pub struct Pins {
@@ -47,6 +69,10 @@ pub struct ServerConfig {
     /// without their own configuration).
     #[serde(default, rename = "requires-root")]
     pub requires_root: bool,
+    /// What is known about the server's commands, by id: a title for the
+    /// list, and the arguments to send when the user runs one.
+    #[serde(default)]
+    pub commands: HashMap<String, CommandConfig>,
     /// The VS Code extension that ships this server, so that a project's
     /// `editor.defaultFormatter` can be recognised.
     #[serde(default, rename = "vscode-extension")]

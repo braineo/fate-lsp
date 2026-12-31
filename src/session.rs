@@ -217,7 +217,7 @@ impl Session {
         self.close(&path);
         let file = Path::new(&path);
         let (Some(lang), Ok(uri)) = (self.config.language_for(file).cloned(), Url::from_file_path(file)) else {
-            self.send(ToEmacs::Buffer { path, servers: vec![], features: vec![], triggers: vec![] });
+            self.send(ToEmacs::Buffer { path, servers: vec![], features: vec![], triggers: vec![], commands: vec![] });
             return;
         };
         let mut servers = vec![];
@@ -373,7 +373,32 @@ impl Session {
             .collect();
         triggers.sort();
         triggers.dedup();
-        self.send(ToEmacs::Buffer { path: path.to_string(), servers, features, triggers });
+        let commands = self.commands(doc);
+        self.send(ToEmacs::Buffer { path: path.to_string(), servers, features, triggers, commands });
+    }
+
+    /// The commands the buffer's servers say they can execute, now.
+    pub(crate) fn commands(&self, doc: &Document) -> Vec<crate::wire::CommandInfo> {
+        let mut commands: Vec<crate::wire::CommandInfo> = vec![];
+        for id in &doc.servers {
+            let server = &self.servers[*id];
+            if server.state != State::Ready {
+                continue;
+            }
+            let dynamic = server.caps.dynamic.iter().filter(|(_, method, _)| method == "workspace/executeCommand").map(|(_, _, options)| options);
+            for options in std::iter::once(&server.caps.fixed["executeCommandProvider"]).chain(dynamic) {
+                for command in options["commands"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+                    if commands.iter().any(|c| c.id == command) {
+                        continue; // the first server in the language's list keeps the id
+                    }
+                    let title = server.config.commands.get(command).and_then(|c| c.title.clone()).unwrap_or_else(|| command.to_string());
+                    // ponytail: every command takes its arguments from the document;
+                    // "position" and "range" arrive with the adapters.
+                    commands.push(crate::wire::CommandInfo { id: command.to_string(), title, server: server.name.clone(), needs: "nothing" });
+                }
+            }
+        }
+        commands
     }
 
     fn push_buffers_of(&mut self, server: usize) {
@@ -811,6 +836,7 @@ impl Session {
             .collect();
         let _ = writeln!(out, "{:<18}{}", DIAGNOSTICS, if pushing.is_empty() { "no server".to_string() } else { pushing.join(", ") });
         let servers = doc.servers.clone();
+        let all_commands = self.commands(doc);
         for id in &servers {
             // Later layers win; each value is listed with the layer it came from.
             let mut values: Vec<(String, Value, String)> = vec![];
@@ -823,6 +849,12 @@ impl Session {
                 }
             }
             values.sort_by(|a, b| a.0.cmp(&b.0));
+            let commands: Vec<_> = all_commands.iter().filter(|c| c.server == self.servers[*id].name).collect();
+            let _ = writeln!(out, "\n--- commands of {}{}", self.servers[*id].name, if commands.is_empty() { ": none" } else { "   (M-x fate-lsp-run-command)" });
+            for c in commands {
+                let shape = self.servers[*id].config.commands.get(&c.id).map(|k| k.arguments).unwrap_or_default();
+                let _ = writeln!(out, "{}   {}arguments: {shape:?}", c.id, if c.title == c.id { String::new() } else { format!("\"{}\"   ", c.title) });
+            }
             let _ = writeln!(out, "\n--- settings sent to {} for this file{}", self.servers[*id].name, if values.is_empty() { ": none" } else { "" });
             for (key, value, layer) in values {
                 let _ = writeln!(out, "{key} = {value}   [{layer}]");

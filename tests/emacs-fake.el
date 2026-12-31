@@ -45,7 +45,7 @@
 
 (let ((server (expand-file-name "tests/fake_server.py")))
   (write-region "" nil (concat fake-dir ".git") nil 'silent)
-  (write-region (format "[server.fake]\ncommand = \"python3\"\nargs = [%S, \"fake\", \"utf-16\", %S]\n[server.other]\ncommand = \"python3\"\nargs = [%S, \"other\", \"utf-8\", %S]\n[[language]]\nname = \"fake\"\nextensions = [\"fake\"]\nservers = [\"fake\"]\n[[language]]\nname = \"pair\"\nextensions = [\"pair\"]\nservers = [\"fake\", \"other\"]\n"
+  (write-region (format "[server.fake]\ncommand = \"python3\"\nargs = [%S, \"fake\", \"utf-16\", %S]\n[server.fake.commands.\"fake.applyEdit\"]\ntitle = \"Insert a line\"\narguments = \"uri\"\n[server.other]\ncommand = \"python3\"\nargs = [%S, \"other\", \"utf-8\", %S]\n[[language]]\nname = \"fake\"\nextensions = [\"fake\"]\nservers = [\"fake\"]\n[[language]]\nname = \"pair\"\nextensions = [\"pair\"]\nservers = [\"fake\", \"other\"]\n"
                         server (concat fake-dir "server.log") server (concat fake-dir "server.log"))
                 nil (concat fake-dir "config.toml") nil 'silent)
   (setq fate-lsp-server-path (expand-file-name "target/release/fate-lsp")
@@ -181,6 +181,33 @@
     (should (eq eldoc-documentation-strategy #'eldoc-documentation-compose-eagerly))
     (should (equal (seq-take eldoc-documentation-functions 2)
                    '(fate-lsp-signature-eldoc fate-lsp-hover-eldoc)))))
+
+(ert-deftest fake-commands-are-offered-and-run ()
+  (with-current-buffer (find-file-noselect fake-file)
+    (unwind-protect
+        (progn
+          (fate-lsp-mode 1)
+          (should (fake-wait (lambda () (fate-lsp--commands))))
+          (should (equal (mapcar (lambda (c) (plist-get c :id)) (fate-lsp--commands)) '("fake.applyEdit" "fake.crash" "fake.silent")))
+          ;; Chosen by title from the list.
+          (cl-letf (((symbol-function 'completing-read)
+                     (lambda (_prompt choices &rest _) (car (all-completions "Insert a line" choices)))))
+            (call-interactively #'fate-lsp-run-command))
+          (should (fake-wait (lambda () (string-prefix-p "inserted by fake\n" (buffer-string)))))
+          ;; As a command of its own, and as one made for a key.
+          (should (commandp 'fate-lsp/fake.applyEdit))
+          (call-interactively 'fate-lsp/fake.applyEdit)
+          (should (fake-wait (lambda () (string-prefix-p "inserted by fake\ninserted by fake\n" (buffer-string)))))
+          ;; A server that never answers: the user is told, not left waiting.
+          (let ((fate-lsp-sync-timeout 0.2) said)
+            (cl-letf (((symbol-function 'message) (lambda (format &rest args) (push (apply #'format format args) said))))
+              (fate-lsp-run-command "fake.silent")
+              (should (fake-wait (lambda () (cl-some (lambda (m) (string-match-p "no answer from fake" m)) said))))))
+          ;; Not offered here: said at once, nothing sent.
+          (should (string-match-p "no server offers the command .nope."
+                                  (cadr (should-error (funcall (fate-lsp-command "nope")) :type 'user-error)))))
+      (set-buffer-modified-p nil)
+      (kill-buffer))))
 
 (ert-deftest fake-roots-pinned-in-dir-locals ()
   (let ((file (concat fake-dir "sub/deep/e.fake")) (locals (concat fake-dir ".dir-locals.el"))

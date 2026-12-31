@@ -74,6 +74,9 @@ def wait(what, check, seconds=5):
         show("prompt: %s\nat: %s\nbuffers: %s\nmessages:\n%s" % (
             string("(live-prompt)"), string("(live-where)"), ev("(mapcar #'buffer-name (buffer-list))"),
             string('(with-current-buffer "*Messages*" (buffer-substring (max 1 (- (point-max) 600)) (point-max)))')))
+        if os.environ.get("FATE_LSP_TRACE"):
+            # Commands and errors, then the latest lines.
+            show("server traffic:\n" + (string(r"""(with-current-buffer " *fate-lsp stderr*" (save-excursion (let (lines) (goto-char (point-min)) (while (re-search-forward "executeCommand\\|\"error\"" nil t) (push (buffer-substring (line-beginning-position) (min (line-end-position) (+ (line-beginning-position) 400))) lines) (forward-line 1)) (concat (mapconcat #'identity (last (nreverse lines) 40) "\n") "\n...\n" (buffer-substring (max 1 (- (point-max) 1200)) (point-max))))))""") or ""))
     if os.environ.get("LIVE_STOP_AFTER", "\0") in what:
         raise SystemExit("stopped after: " + what)
     return value
@@ -562,7 +565,13 @@ def web(work):
     wait("core text equals the buffer", lambda: "in sync" in messages(mark))
     discard()
 
-    # ---- CSS
+    web_css(work)
+    web_python(work)
+
+
+def web_css(work):
+    """The CSS part of `web`; also a section of its own."""
+    repo = os.environ["LIVE_WEB"]
     visit(os.path.join(repo, os.environ["LIVE_WEB_CSS"]))
     keys("M-x fate-lsp-mode RET")
     servers_ready("CSS server ready")
@@ -580,7 +589,11 @@ def web(work):
     wait("TAB inserts it", lambda: "\ndisplay" in buffer().replace("  ", ""))
     discard()
 
-    # ---- Python: two servers
+
+
+def web_python(work):
+    """The Python part of `web` (two servers, and their commands); also a section of its own."""
+    repo = os.environ["LIVE_WEB"]
     visit(os.path.join(repo, os.environ["LIVE_WEB_PY"]))
     keys("M-x fate-lsp-mode RET")
     servers_ready("Python servers ready")
@@ -599,6 +612,27 @@ def web(work):
         wanted = [t for t in titles.split("\n") if "Remove unused import" in t]
         keys((spell(wanted[0]) + " RET") if wanted else "C-g")
         wait("a Ruff action removes the import", lambda: bool(wanted) and "import os\n" not in buffer())
+    # ---- commands the servers offer
+    show(report(), ["commands of", "rganize", "ruff."])
+    keys("M-<")
+    for line in ("import sys", "import os"):
+        type_(line)
+        keys("RET")
+    command("fate-lsp-run-command")
+    if prompt("Run command"):
+        show("commands offered: " + (string("(live-choices)") or "").replace("\n", " | "))
+        keys(spell("ruff.applyOrganizeImports") + " RET")
+    sorted_ = lambda a, b: -1 < buffer().find("import %s\n" % a) < buffer().find("import %s\n" % b)
+    wait("fate-lsp-run-command: Ruff's organize imports sorts them", lambda: sorted_("os", "sys"))
+    keys("M-<")
+    type_("import zlib")
+    keys("RET")
+    mark = command("fate-lsp/ruff.applyOrganizeImports")
+    wait("the same command by its own name, M-x fate-lsp/ruff.applyOrganizeImports", lambda: sorted_("sys", "zlib"))
+    show(messages(mark), ["fate-lsp"])
+    mark = len(messages())
+    ev('(live-in (condition-case err (fate-lsp-run-command "no.such") (error (message "%s" (error-message-string err)))))')
+    wait("a command that is not offered says so at once", lambda: "no server offers the command" in messages(mark), 1)
     mark = command("fate-lsp-format-buffer")
     wait("format buffer answers without asking", lambda: "fate-lsp: format" in messages(mark) and not string("(live-prompt)"), 10)
     show(messages(mark), ["fate-lsp"])

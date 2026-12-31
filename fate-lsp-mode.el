@@ -254,6 +254,7 @@ For commands the user invoked and is waiting on; never for typing."
       ("buffer"
        (with-current-buffer buffer
          (setq fate-lsp--info msg)
+         (fate-lsp--define-commands)
          (force-mode-line-update)))
       ("completion"
        (with-current-buffer buffer (fate-lsp--completion-arrived msg)))
@@ -1036,6 +1037,64 @@ Done automatically when a settings file is saved from Emacs."
              (setq-local flycheck-checker 'fate-lsp)
              (flycheck-mode 1))
             (t (flymake-mode 1)))))))
+
+;;;; Commands the servers offer
+
+(defun fate-lsp--commands ()
+  "The commands on offer in this buffer.
+Each is a plist with :id, :title, :server and :needs."
+  (append (plist-get fate-lsp--info :commands) nil))
+
+(defun fate-lsp-run-command (id)
+  "Run the server command ID in this buffer.
+Interactively, choose among the commands this buffer's servers offer;
+`fate-lsp-describe' lists them too.  Each is also a command of its own,
+\\[execute-extended-command] fate-lsp/ID, and `fate-lsp-command' gives one to bind to a key."
+  (interactive
+   (let* ((commands (or (fate-lsp--commands) (user-error "fate-lsp: no server offers commands in this buffer")))
+          (choices (mapcar (lambda (c)
+                             (cons (if (equal (plist-get c :title) (plist-get c :id))
+                                       (plist-get c :id)
+                                     (format "%s (%s)" (plist-get c :title) (plist-get c :id)))
+                                   (plist-get c :id)))
+                           commands)))
+     (list (cdr (assoc (completing-read "Run command: " choices nil t) choices)))))
+  (let ((command (or (cl-find id (fate-lsp--commands) :key (lambda (c) (plist-get c :id)) :test #'equal)
+                     (user-error "fate-lsp: no server offers the command `%s' in this buffer" id)))
+        (region (use-region-p))
+        request silence)
+    (setq request
+          (apply #'fate-lsp--request "run-command"
+           (lambda (_value failure)
+             (cancel-timer silence)
+             (message (if failure "fate-lsp: %s: %s" "fate-lsp: ran %s") (plist-get command :title) failure))
+           :args (list :command id)
+           (pcase (plist-get command :needs)
+             ("position" (list :start (fate-lsp--pos (point))))
+             ("range" (list :start (fate-lsp--pos (if region (region-beginning) (point)))
+                            :end (fate-lsp--pos (if region (region-end) (point))))))))
+    ;; Some servers never answer a command they did not like: say so.
+    (setq silence
+          (run-at-time fate-lsp-sync-timeout nil
+                       (lambda ()
+                         (remhash request fate-lsp--callbacks)
+                         (message "fate-lsp: %s: no answer from %s after %ss (wrong arguments? see `fate-lsp-describe')"
+                                  (plist-get command :title) (plist-get command :server) fate-lsp-sync-timeout))))))
+
+(defun fate-lsp-command (id)
+  "Return a command that runs the server command ID, to bind to a key:
+  (keymap-set fate-lsp-mode-map \"C-c o\"
+              (fate-lsp-command \"ruff.applyOrganizeImports\"))"
+  (lambda () (interactive) (fate-lsp-run-command id)))
+
+(defun fate-lsp--define-commands ()
+  "Make each command this buffer offers runnable as `fate-lsp/ID'."
+  (dolist (command (fate-lsp--commands))
+    (let ((symbol (intern (concat "fate-lsp/" (plist-get command :id)))))
+      (unless (fboundp symbol)
+        (defalias symbol (fate-lsp-command (plist-get command :id))
+          (format "Run the %s command `%s' in this buffer.\n%s"
+                  (plist-get command :server) (plist-get command :id) (plist-get command :title)))))))
 
 (provide 'fate-lsp-mode)
 ;;; fate-lsp-mode.el ends here

@@ -84,11 +84,21 @@ pub struct ServerInfo {
     pub root: String,
 }
 
+/// A command the user can run in a buffer.
+#[derive(Serialize, Debug, Clone, PartialEq)]
+pub struct CommandInfo {
+    pub id: String,
+    pub title: String,
+    pub server: String,
+    /// What Emacs sends with it: "nothing", "position" or "range".
+    pub needs: &'static str,
+}
+
 #[derive(Serialize, Debug, Clone, PartialEq)]
 #[serde(tag = "m", rename_all = "kebab-case")]
 pub enum ToEmacs {
     /// Effective state of one buffer: who serves it and what they provide.
-    Buffer { path: String, servers: Vec<ServerInfo>, features: Vec<&'static str>, triggers: Vec<String> },
+    Buffer { path: String, servers: Vec<ServerInfo>, features: Vec<&'static str>, triggers: Vec<String>, commands: Vec<CommandInfo> },
     Completion { id: u64, path: String, version: i32, start: Pos, items: Vec<Item>, incomplete: bool },
     Diagnostics { path: String, version: i32, items: Vec<Diag> },
     Progress { server: String, text: Option<String> },

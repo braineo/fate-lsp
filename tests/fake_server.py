@@ -66,7 +66,7 @@ def handle(method, params):
             "positionEncoding": encoding, "textDocumentSync": {"openClose": True, "change": 2, "save": {"includeText": True}},
             "hoverProvider": True, "documentHighlightProvider": True, "documentFormattingProvider": True,
             "renameProvider": {"prepareProvider": True}, "codeActionProvider": True,
-            "executeCommandProvider": {"commands": ["fake.applyEdit", "fake.crash"]}}}
+            "executeCommandProvider": {"commands": ["fake.applyEdit", "fake.crash", "fake.silent"]}}}
     if method == "textDocument/hover":
         line = docs[uri].split("\n")[position["line"]]
         if "SLOW" in line:
@@ -152,6 +152,8 @@ def dispatch(message):
             {"id": "w", "method": "workspace/didChangeWatchedFiles", "registerOptions": {"watchers": [{"globPattern": "**/*.fake"}]}}]})
     elif method == "exit":
         sys.exit(0)
+    elif method == "workspace/executeCommand" and params["command"] == "fake.silent":
+        pass  # like a server that drops a command it cannot parse
     elif method and "id" in message:
         send({"id": message["id"], "result": handle(method, params)})
 

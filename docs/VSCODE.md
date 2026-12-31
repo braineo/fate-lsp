@@ -64,6 +64,7 @@ The VS Code extensions for those add client-side logic of their own.
 | Format on save | optional, with a timeout after which the file is saved unformatted (VS Code: 750 ms, the same default) |
 | Document highlight | occurrences of the symbol at point, when idle (`fate-lsp-highlight-mode`) |
 | Code actions | literal actions, lazy `codeAction/resolve`, edit first and command second, disabled actions hidden |
+| Server commands | the server's `executeCommandProvider` list, static and registered later, can be run by the user (`fate-lsp-run-command`); in VS Code each extension wraps its server's commands in Command Palette entries and builds their arguments in its own code, here a server definition names the argument shape |
 | Errors | `RequestCancelled` and `ContentModified` are dropped silently |
 | Restart | restarted after a crash; given up after 5 crashes in 3 minutes; not restarted when `initialize` fails |
 | Exit | `shutdown`, then `exit`, then killed after 2 seconds |

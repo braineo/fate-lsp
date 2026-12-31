@@ -36,6 +36,7 @@ class Core(unittest.TestCase):
             for name, encoding in (("one", "utf-8"), ("two", "utf-16")):
                 f.write('[server.%s]\nroots = ["%s.marker"]\nroot = "%s"\n' % (name, name, "nearest" if name == "one" else "outermost"))
                 f.write('vscode-extension = "vendor.%s"\ncommand = "%s"\nargs = ["%s", "%s", "%s", "%s"]\n' % (name, sys.executable, fake, name, encoding, self.log))
+                f.write('[server.%s.commands."fake.applyEdit"]\ntitle = "Insert a line"\narguments = "uri"\n' % name)
                 f.write('[server.%s.settings]\n"py.base" = "default of %s"\n"py.mode" = "default"\nroot = "${root}"\n' % (name, name))
             f.write('[server.three]\ncommand = "%s"\nargs = ["%s", "three", "utf-8", "%s"]\nroots = ["three.config"]\nrequires-root = true\n' % (sys.executable, fake, self.log))
             f.write('[[language]]\nname = "fake"\nextensions = ["fake"]\nservers = ["one", "two"]\n')
@@ -146,6 +147,23 @@ class Core(unittest.TestCase):
         time.sleep(0.2)
         answers = [e["msg"] for e in read_log(self.log) if e["server"] == "two" and e["msg"].get("id") == "s2"]
         self.assertEqual(answers[0]["result"], {"applied": True})
+
+    def test_commands_are_listed_and_run(self):
+        self.send(m="open", path=self.path, text=TEXT)
+        buffer = self.wait(lambda m: m["m"] == "buffer" and [x["state"] for x in m["servers"]] == ["ready", "ready"])
+        self.assertEqual(buffer["commands"], [
+            {"id": "fake.applyEdit", "title": "Insert a line", "server": "one", "needs": "nothing"},
+            {"id": "fake.crash", "title": "fake.crash", "server": "one", "needs": "nothing"},
+            {"id": "fake.silent", "title": "fake.silent", "server": "one", "needs": "nothing"}])
+        self.assertIn('--- commands of one   (M-x fate-lsp-run-command)\nfake.applyEdit   "Insert a line"   arguments: Uri\nfake.crash   arguments: None\nfake.silent   arguments: None', self.describe(self.path))
+        # Running one sends it with the arguments its definition names.
+        self.ask("run-command", args={"command": "fake.applyEdit"}, wait=False)
+        edit = self.wait(lambda m: m["m"] == "apply-edit")
+        self.assertEqual(edit["edit"]["changes"][0]["edits"][0]["text"], "inserted by one\n")
+        self.send(m="applied", id=edit["id"], ok=True)
+        self.assertEqual(self.result(self.ids)["value"], True)
+        # One that is not offered says so at once.
+        self.assertEqual(self.ask("run-command", args={"command": "nope"}).get("error"), "no server offers the command `nope` here")
 
     def test_rename_with_file_operation(self):
         edit = self.ask("rename", [1, 8], args={"name": "movefile"})["value"]

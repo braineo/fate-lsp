@@ -108,6 +108,36 @@ relative to the repository root:
 `fate-lsp-roots` are roots for every server; `fate-lsp-server-roots` names
 one server and wins for it. Both are read when a buffer is opened.
 
+## Server commands
+
+Servers offer commands of their own (organize imports, restart, print debug
+information). The ones on offer in a buffer are listed by `M-x
+fate-lsp-describe` and can be run three ways:
+
+- `M-x fate-lsp-run-command` chooses one from the list.
+- Each is a command of its own, `M-x fate-lsp/ID`, for example
+  `M-x fate-lsp/ruff.applyOrganizeImports`.
+- `(fate-lsp-command "ID")` returns a command to bind to a key:
+
+      (keymap-set fate-lsp-mode-map "C-c o"
+                  (fate-lsp-command "ruff.applyOrganizeImports"))
+
+A command that is not offered in the buffer says so at once, and one the
+server never answers says so after `fate-lsp-sync-timeout` seconds.
+
+A server only names its commands; what arguments each takes is not part of
+the protocol. A server definition can say, and give a title for the list:
+
+```toml
+[server.ruff.commands]
+"ruff.applyOrganizeImports" = { title = "Organize imports", arguments = "document" }
+```
+
+`arguments` is `none` (the default), `uri`, `path` (the file name) or
+`document` (`{uri, version}`). A command that is not described is sent with
+no arguments; servers differ in what they do then (Ruff answers and does
+nothing).
+
 ## Settings
 
 Server settings are JSON with the same keys VS Code uses, so a server's

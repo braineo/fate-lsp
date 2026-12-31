@@ -10,8 +10,21 @@ language server.
   through standard Emacs interfaces (`completion-at-point-functions`,
   Flycheck or Flymake).
 
-Status: early. Completion (with snippets when yasnippet is installed) and
-diagnostics (pushed and pulled) work, with several servers per language. Everything else is listed, per buffer, by `M-x fate-lsp-describe`
+Status: early, usable. With several servers per language:
+
+| Feature | Emacs interface |
+|---|---|
+| Completion with fuzzy matching, snippets, documentation, auto-import | `completion-at-point-functions` (Corfu, Company, built-in) |
+| Diagnostics, pushed and pulled | Flycheck or Flymake |
+| Hover, signature help | ElDoc |
+| Definition, references, workspace symbols | Xref (`M-.`, `M-?`, `xref-find-apropos`) |
+| Implementation, type definition, declaration | `fate-lsp-find-implementation`, `-type-definition`, `-declaration` |
+| Document symbols | Imenu |
+| Rename, format, code actions | `fate-lsp-rename`, `fate-lsp-format-buffer`, `fate-lsp-format-region`, `fate-lsp-code-actions` |
+| Inlay hints | `fate-lsp-inlay-hints-mode` |
+
+No keys are bound. [docs/VSCODE.md](docs/VSCODE.md) compares the behaviour
+with VS Code and lists what is missing. Everything else is listed, per buffer, by `M-x fate-lsp-describe`
 as "not implemented in fate-lsp yet". See [docs/DESIGN.md](docs/DESIGN.md).
 
 ## Install

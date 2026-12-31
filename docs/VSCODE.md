@@ -1,0 +1,103 @@
+# fate-lsp compared with VS Code
+
+VS Code is the reference client: servers are written and tested against it.
+This page records where fate-lsp behaves the same, where it differs on
+purpose, and what is still missing.
+
+## Measured
+
+`tools/vscode-compare/run.py` asks VS Code and fate-lsp the same questions
+about one file and records the traffic of both. VS Code runs with a
+throwaway profile, the rust-analyzer extension, and a probe extension that
+calls VS Code's own `vscode.execute*Provider` commands. Both clients use the
+same rust-analyzer binary.
+
+Result on the lsp-proxy sources (`src/main_loop.rs`, VS Code 1.151,
+rust-analyzer 1.102 nightly), one run:
+
+| Question | Result |
+|---|---|
+| hover | same text; VS Code adds rust-analyzer's "Go to" command links |
+| definition, type definition, implementation | same locations |
+| references | same 2 locations |
+| document symbols | same 28 symbols |
+| workspace symbols | same 5 symbols |
+| signature help | same label and active parameter |
+| inlay hints (80 lines) | same 22 hints |
+| rename | same edits |
+| formatting | same (no edits needed) |
+| completion of `self.edi` | same candidate; VS Code received 43 unfiltered items and filters in the editor, fate-lsp filters in the core |
+| code actions | 3 against 4: VS Code folds two actions into one group through a rust-analyzer extension to the protocol |
+
+Requests each client sent during that session:
+
+| Method | VS Code | fate-lsp | Why |
+|---|---|---|---|
+| `textDocument/codeAction` | 10 | 1 | VS Code asks on every cursor move for the lightbulb; fate-lsp asks when you run the command |
+| `textDocument/inlayHint` | 8 | 1 | fate-lsp asks for visible text when Emacs is idle |
+| `textDocument/references` | 6 | 1 | probe polling, plus code lens resolution |
+| `textDocument/documentSymbol` | 3 | 1 | outline and breadcrumbs; fate-lsp asks when Imenu is used |
+| `textDocument/diagnostic` | 8 | 4 | both pull after edits and on refresh |
+| `textDocument/prepareRename` | 1 | 0 | not implemented |
+| `textDocument/semanticTokens/*` | 5 | 0 | not implemented |
+| `textDocument/codeLens` | 5 | 0 | not implemented |
+| `textDocument/foldingRange` | 4 | 0 | not implemented |
+| `workspace/didChangeConfiguration` | 12 | 1 | VS Code resends on every settings event |
+| `$/cancelRequest` | 12-17 | 0 | nothing was typed during fate-lsp's run; edits cancel in-flight requests in both |
+
+Not measured: the same comparison for TypeScript, ESLint, CSS or Python.
+The VS Code extensions for those add client-side logic of their own.
+
+## Same behaviour
+
+| Area | Behaviour |
+|---|---|
+| Positions | UTF-8 when the server accepts it, UTF-16 otherwise |
+| Sync | incremental or full as the server asks; `didSave` with text when asked |
+| Completion | request on word characters and trigger characters, cancel the previous request, fuzzy match on `filterText`, order by match quality then `sortText`, resolve the selected item, apply additional edits (auto-import) after accepting, even when they arrive late |
+| Diagnostics | pushed and pulled; stale versions dropped; pull again on `workspace/diagnostic/refresh` and on `ServerCancelled` |
+| Several servers | hover, definitions, references, code actions, inlay hints and diagnostics are merged from all servers |
+| Capabilities | static and dynamic registration both honoured; only what is implemented is advertised |
+| Workspace edits | versioned edits refused when the document has moved on; `workspace/applyEdit` answered with the real outcome |
+| Code actions | literal actions, lazy `codeAction/resolve`, edit first and command second, disabled actions hidden |
+| Errors | `RequestCancelled` and `ContentModified` are dropped silently |
+| Restart | restarted after a crash; given up after 5 crashes in 3 minutes; not restarted when `initialize` fails |
+| Exit | `shutdown`, then `exit`, then killed after 2 seconds |
+
+## Different on purpose
+
+| Area | VS Code | fate-lsp |
+|---|---|---|
+| Hover | on mouse hover | through ElDoc when point rests on a symbol |
+| Signature help | popup on trigger characters | through ElDoc |
+| Code actions | requested on every cursor move | requested by `fate-lsp-code-actions` |
+| Document symbols | kept current for the outline | requested when Imenu is used |
+| Noisy servers | every `$/progress` and message reaches the UI thread | coalesced in the core; logs stay out of Emacs |
+| Completion filtering | in the editor, on the full list | in the core; Emacs receives at most 100 ranked items |
+| Formatter and rename with several servers | asks which formatter; first rename provider that accepts | first server in `languages.toml` that offers it; use `except` to skip one |
+| Server-specific protocol extensions | implemented by each extension | none; servers get plain LSP |
+| Settings | per-extension settings UI, sent again when changed | `languages.toml`, read at start |
+
+## Missing
+
+Ordered by how much a user would notice.
+
+1. `workspace/didChangeWatchedFiles`. Servers are not told about files
+   changed outside Emacs (a branch switch, generated code). rust-analyzer
+   falls back to its own watcher; others may need a restart.
+2. File operations in workspace edits (create, rename, delete). Such an edit
+   is refused with a message instead of being half applied.
+3. `textDocument/prepareRename`. A rename at a place that cannot be renamed
+   fails with the server's error instead of being rejected up front.
+4. Format on save and `willSaveWaitUntil`.
+5. Document highlight, code lens, semantic tokens, folding ranges, call and
+   type hierarchy, document links, on-type formatting, selection ranges.
+   `M-x fate-lsp-describe` lists these as not implemented when a server
+   offers them.
+6. `window/showMessageRequest` buttons (the text is shown, no choice is sent
+   back) and `window/showDocument`.
+7. Completion: commit characters, insert/replace edits, per-character fuzzy
+   scoring (three tiers are used: prefix, case-insensitive prefix,
+   subsequence).
+8. Dynamic registration limited to a `documentSelector` with a `pattern`
+   or `scheme` (only `language` is evaluated).

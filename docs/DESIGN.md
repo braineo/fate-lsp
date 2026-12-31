@@ -27,15 +27,17 @@ event at a time; servers and Emacs reach it only through a channel. I/O and
 JSON parsing happen in per-server tasks, so a chatty server costs the actor
 only the handling of already-parsed messages.
 
-| Module | Responsibility |
-|---|---|
-| `wire.rs` | The Emacs protocol. Small and editor-shaped, not raw LSP. |
-| `server.rs` | One server process: framing, request ids, lifecycle. No policy. |
-| `caps.rs` | Capability registry: static capabilities plus dynamic registrations. |
-| `document.rs` | Text (rope), versions, position conversion. |
-| `completion.rs` | Convert, filter, sort, merge and bound completion results. |
-| `session.rs` | Routing, coalescing, restart policy, the capability report. |
-| `config.rs` | Servers, languages, per-language feature filters. |
+| Module          | Responsibility                                                       |
+| --------------- | -------------------------------------------------------------------- |
+| `wire.rs`       | The Emacs protocol. Small and editor-shaped, not raw LSP.            |
+| `server.rs`     | One server process: framing, request ids, lifecycle. No policy.      |
+| `caps.rs`       | Capability registry: static capabilities plus dynamic registrations. |
+| `document.rs`   | Text (rope), versions, position conversion.                          |
+| `completion.rs` | Convert, filter, sort, merge and bound completion results.           |
+| `session.rs`    | Routing, coalescing, restart policy, the capability report.          |
+| `session/requests.rs` | Requests made for the user: fan-out, merge, edits, code actions. |
+| `digest.rs`     | LSP results to editor-shaped values: locations, edits, symbols.      |
+| `config.rs`     | Servers, languages, per-language feature filters.                    |
 
 Server-specific behaviour does not belong in any of these. When the first
 real quirk appears it gets its own module with fixed hook points (initialize
@@ -61,6 +63,12 @@ options, URI schemes, result fix-ups).
 - **Diagnostics are pulled after a pause.** For servers that only answer
   `textDocument/diagnostic`, the core asks 200 ms after the last edit and
   cancels requests for text that has since changed.
+- **One request shape.** Emacs sends `request {kind, position, args}`; the
+  core picks the servers, merges or chooses by kind, converts positions and
+  answers once with a `result`. An edit cancels the requests that were
+  computed for the old text. Commands that must hand a value back to Emacs
+  (Xref, Imenu, the code action menu) wait for that result, with a timeout
+  and interruptible by `C-g`; nothing on the typing path waits.
 - **Noisy output is coalesced** in one outbox, newest wins per key, with a
   fixed maximum delay: diagnostics 150 ms per buffer, progress and messages
   250 ms per server. Diagnostics equal to what Emacs already shows are not
@@ -86,13 +94,13 @@ options, URI schemes, result fix-ups).
 Measured with `bench/` on rust-analyzer and a 22k-line Rust project; one run
 per figure, so differences of a few milliseconds are noise.
 
-| Metric | Budget | Measured | Met |
-|---|---|---|---|
-| Key to screen, median | within 2 ms of Emacs with no LSP client | 10.4 ms against 3.8 ms (terminal, `-Q`) | no, see below |
-| Key to screen, worst | no key over 50 ms attributable to fate-lsp | 0 of 307 over 50 ms (terminal); 0-1 of 307 in GUI with a full init | yes |
-| Wanted candidate on top when the prefix is typed | 9 of 9 TAB completions, at 100 and 70 ms/key | 9 of 9 at both speeds, typical wait 0 ms, worst 66 ms | yes |
-| Emacs CPU under a 10,000 msg/s log or progress flood | under 10% | 2%, the same as idle | yes |
-| Emacs CPU under 500 publishes/s of 300 diagnostics | (none set) | 13%, no key over 26 ms | - |
+| Metric                                               | Budget                                       | Measured                                                           | Met           |
+| ---------------------------------------------------- | -------------------------------------------- | ------------------------------------------------------------------ | ------------- |
+| Key to screen, median                                | within 2 ms of Emacs with no LSP client      | 10.4 ms against 3.8 ms (terminal, `-Q`)                            | no, see below |
+| Key to screen, worst                                 | no key over 50 ms attributable to fate-lsp   | 0 of 307 over 50 ms (terminal); 0-1 of 307 in GUI with a full init | yes           |
+| Wanted candidate on top when the prefix is typed     | 9 of 9 TAB completions, at 100 and 70 ms/key | 9 of 9 at both speeds, typical wait 0 ms, worst 66 ms              | yes           |
+| Emacs CPU under a 10,000 msg/s log or progress flood | under 10%                                    | 2%, the same as idle                                               | yes           |
+| Emacs CPU under 500 publishes/s of 300 diagnostics   | (none set)                                   | 13%, no key over 26 ms                                             | -             |
 
 The median budget is not met as written, but the comparison is unfair to it:
 the no-client run draws no completion popup at all, and the 6.6 ms difference
@@ -101,13 +109,13 @@ shows a popup from a local source before it can be judged.
 
 ## Status against the goals
 
-| Goal | Status | Evidence, and what is missing |
-|---|---|---|
-| 1. Typing never waits | Met for what exists | No synchronous request anywhere in the client. Floods are absorbed in the core. Every feature added later has to keep this property; hover and xref are where other clients block. |
-| 2. Completion is on time | Met for timing, not for quality | No debounce, stale rounds cancelled, answers shown per server as they land. Matching is prefix-only, there is no `completionItem/resolve` (no documentation, no auto-import), and text edits wider than the prefix are not applied. |
-| 3. Capabilities are explicit | Mostly met | `fate-lsp-describe` shows state, static or dynamic source, config filters, unimplemented features and logs. Dynamic registration is honoured except for glob selectors. Not yet true: "commands say so instead of timing out", because no such commands exist yet. |
-| 4. Several servers is the normal case | Met | One code path. Verified with tsgo + ESLint, pyright + ruff, and servers with different position encodings in one buffer. Merge policy exists only for completion (merge all) and diagnostics (merge all). |
-| 5. Standard Emacs interfaces | Partly | capf, Flycheck, Flymake done. xref, eldoc, imenu not started. Popup refresh on arrival works only with Corfu and uses two of its internal functions. |
+| Goal                                  | Status                          | Evidence, and what is missing                                                                                                                                                                                                                                      |
+| ------------------------------------- | ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 1. Typing never waits | Met | Nothing on the typing path waits: completion, diagnostics, ElDoc, inlay hints and edits are asynchronous. Floods are absorbed in the core. Xref, Imenu and the code action menu must return a value to Emacs, so those commands wait for their answer, up to `fate-lsp-sync-timeout`, interruptible with `C-g`. One bounded wait remains near typing: documentation for the selected candidate (0.3 s at most, abandoned on the next key). |
+| 2. Completion is on time | Met for timing, partly for quality | No debounce, stale rounds cancelled, answers shown per server as they land. Fuzzy matching in three tiers, `completionItem/resolve` for documentation and auto-import, text edits that start before the prefix. Missing: commit characters, insert/replace edits, per-character scoring. |
+| 3. Capabilities are explicit          | Mostly met                      | `fate-lsp-describe` shows state, static or dynamic source, config filters, unimplemented features and logs. Dynamic registration is honoured except for glob selectors. Not yet true: "commands say so instead of timing out", because no such commands exist yet. |
+| 4. Several servers is the normal case | Met | One code path. Verified with tsgo + ESLint, pyright + ruff, and servers with different position encodings in one buffer. Each request kind either merges all providers or takes the first in the language's list (`merged` in `session/requests.rs`). |
+| 5. Standard Emacs interfaces | Mostly met | capf, Flycheck, Flymake, ElDoc, Xref, Imenu. Popup refresh on arrival works only with Corfu and uses two of its internal functions. |
 
 ## Client design
 
@@ -130,12 +138,12 @@ What is weak today:
 So far every server difference was absorbed without naming a server in code.
 There is no server name in `src/` or in the client outside comments and tests.
 
-| Server | What it needed | Where it went |
-|---|---|---|
-| pyright | a `didChangeConfiguration` before it analyses | core, for every server (all mainstream clients send it) |
-| tsgo | diagnostics only on request | core, generic pull diagnostics |
-| CSS server | offers completion only to snippet-capable clients | core + client, generic snippet support |
-| ESLint | its workspace folder in the settings, and an explicit `null` | `languages.toml`, via `${rootUri}`, `${rootName}`, `${null}` |
+| Server     | What it needed                                               | Where it went                                                |
+| ---------- | ------------------------------------------------------------ | ------------------------------------------------------------ |
+| pyright    | a `didChangeConfiguration` before it analyses                | core, for every server (all mainstream clients send it)      |
+| tsgo       | diagnostics only on request                                  | core, generic pull diagnostics                               |
+| CSS server | offers completion only to snippet-capable clients            | core + client, generic snippet support                       |
+| ESLint     | its workspace folder in the settings, and an explicit `null` | `languages.toml`, via `${rootUri}`, `${rootName}`, `${null}` |
 
 This covers quirks of two kinds: behaviour the protocol allows but few
 clients test, and settings a server insists on. It does not yet cover quirks
@@ -152,47 +160,39 @@ server name from configuration. It is a plan, not a proven design.
 
 ## Adding things
 
-| To add | Work today |
-|---|---|
-| A server or language | An entry in `languages.toml` or the user file. No code. |
-| A server with unusual settings | The same, with placeholders. No code. |
-| A second server for a language, limited to some features | `only` / `except` in the language entry. No code. |
-| An LSP feature | Too much: a row in `caps.rs`, a message each way in `wire.rs`, a `Pending` variant, a handler and conversion in `session.rs`, a dispatch case and UI in the client. |
+| To add                                                   | Work today                                                                                                                                                          |
+| -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A server or language                                     | An entry in `languages.toml` or the user file. No code.                                                                                                             |
+| A server with unusual settings                           | The same, with placeholders. No code.                                                                                                                               |
+| A second server for a language, limited to some features | `only` / `except` in the language entry. No code.                                                                                                                   |
+| An LSP feature | A row in `caps.rs`, a parameter case and a digest case in `session/requests.rs`, and the Emacs function that shows the result. No new message types. |
 
-The last row is the main structural debt. Most remaining features are the
-same shape (position in, digested result out, pick one server or merge), and
-should become one generic path where a feature is a table row plus a digest
-function.
+Features that are not request and answer (semantic tokens with deltas, watched
+files, code lens refresh) still need their own state in the session.
 
 ## Open design decisions
 
 These should be settled before the features that depend on them, because
 each one shapes several features at once:
 
-1. **Generic request path** for position-based features, including the merge
-   policy per feature (first provider, merge all, by priority).
-2. **Edits.** Rename, code actions, formatting and auto-import all end in
-   Emacs applying text edits. That needs a protocol for edits with a version
-   check, and it is the first place the core must wait for Emacs to answer
-   (`workspace/applyEdit`).
-3. **Server requests that need the user** (`showMessageRequest`,
-   `showDocument`): same waiting-on-Emacs mechanism as edits.
-4. **Quirk hooks**, before the first server that needs code.
-5. **Completion frontends**: a refresh mechanism that does not rely on Corfu
-   internals, and the completion style that goes with fuzzy matching.
+1. **Server requests that need the user** (`showMessageRequest`,
+   `showDocument`): the same waiting-on-Emacs mechanism that
+   `workspace/applyEdit` now uses.
+2. **Quirk hooks**, before the first server that needs code.
+3. **Completion frontends**: a refresh mechanism that does not rely on Corfu
+   internals.
+
+Settled since: the generic request path with a per-kind merge policy, and
+edits (digested by the core, applied by Emacs, version-checked, answered
+back for `workspace/applyEdit`).
 
 ## Roadmap
 
-1. Done: lifecycle with restart, sync, completion with snippets, pushed and
-   pulled diagnostics, capability registry and report, multi-server routing
-   with filters, Flycheck and Flymake. Exercised with rust-analyzer, tsgo,
-   ESLint, the CSS server, pyright and ruff.
-2. Completion quality: fuzzy matching with a matching completion style,
-   `completionItem/resolve` (documentation, auto-import edits), text edits
-   that replace more than the prefix.
-3. Read-only features: hover and signature help (eldoc), definition and
-   references (xref), document symbols (imenu).
-4. Edits: workspace edits, rename, code actions, formatting.
-5. Inlay hints, semantic tokens.
-6. Watched files, graceful shutdown, glob document selectors, server quirk
-   adapters, remote files.
+1. Done: lifecycle with restart and shutdown, sync, completion (fuzzy,
+   snippets, resolve, auto-import), pushed and pulled diagnostics, capability
+   registry and report, multi-server routing with filters, hover, signature
+   help, navigation, symbols, rename, formatting, code actions, workspace
+   edits, inlay hints. Checked against VS Code in [VSCODE.md](VSCODE.md).
+2. Next: the "Missing" list in [VSCODE.md](VSCODE.md), starting with watched
+   files and file operations in workspace edits.
+3. Later: glob document selectors, server quirk adapters, remote files.

@@ -142,19 +142,18 @@ pub fn interests<'a>(registrations: impl Iterator<Item = &'a Value>, root: &Path
         registrations.flat_map(|options| options["watchers"].as_array().into_iter().flatten())
     {
         let pattern = &watcher["globPattern"];
-        let (base, glob) = match pattern.as_str() {
-            Some(glob) => (root.to_path_buf(), glob),
-            None => {
-                // RelativePattern: baseUri is a URI or a WorkspaceFolder.
-                let uri = if pattern["baseUri"].is_string() {
-                    &pattern["baseUri"]
-                } else {
-                    &pattern["baseUri"]["uri"]
-                };
-                match (crate::digest::path_of(uri), pattern["pattern"].as_str()) {
-                    (Some(base), Some(glob)) => (PathBuf::from(base), glob),
-                    _ => continue,
-                }
+        let (base, glob) = if let Some(glob) = pattern.as_str() {
+            (root.to_path_buf(), glob)
+        } else {
+            // RelativePattern: baseUri is a URI or a WorkspaceFolder.
+            let uri = if pattern["baseUri"].is_string() {
+                &pattern["baseUri"]
+            } else {
+                &pattern["baseUri"]["uri"]
+            };
+            match (crate::digest::path_of(uri), pattern["pattern"].as_str()) {
+                (Some(base), Some(glob)) => (PathBuf::from(base), glob),
+                _ => continue,
             }
         };
         let full = if Path::new(glob).is_absolute() {

@@ -102,13 +102,10 @@ impl ServerConfig {
 /// Replace ${root}, ${rootUri}, ${rootName} and VS Code's ${workspaceFolder}
 /// in every string; the string "${null}" becomes JSON null.
 pub fn fill_placeholders(value: &mut serde_json::Value, root: &Path) {
-    let uri = url::Url::from_file_path(root)
-        .map(String::from)
-        .unwrap_or_default();
+    let uri = url::Url::from_file_path(root).map_or_default(String::from);
     let name = root
         .file_name()
-        .map(|n| n.to_string_lossy().to_string())
-        .unwrap_or_default();
+        .map_or_default(|n| n.to_string_lossy().to_string());
     let path = root.to_str().unwrap_or_default();
     fn expand(value: &mut serde_json::Value, vars: &[(&str, &str)]) {
         match value {
@@ -273,7 +270,7 @@ pub fn find_root(
     }
     // Nothing above the repository is looked at.
     let marked = |d: &Path| server.roots.iter().any(|n| d.join(n).exists());
-    let marker = |d: &Path| {
+    let named = |d: &Path| {
         server
             .roots
             .iter()
@@ -301,7 +298,7 @@ pub fn find_root(
             .map(|d| (d, "nearest")),
     };
     match (found, repo) {
-        (Some((d, which)), _) => Ok((d.to_path_buf(), format!("{which} {}", marker(d)))),
+        (Some((d, which)), _) => Ok((d.to_path_buf(), format!("{which} {}", named(d)))),
         (None, _) if server.requires_root => Err(format!(
             "needs one of {} between the file and the repository root",
             server.roots.join(", ")

@@ -84,10 +84,10 @@ async fn read_frame<R: AsyncBufRead + Unpin>(reader: &mut R) -> std::io::Result<
                 reader.read_exact(&mut body).await?;
                 return Ok(Some(body));
             }
-        } else if let Some((key, value)) = header.split_once(':') {
-            if key.eq_ignore_ascii_case("content-length") {
-                length = value.trim().parse().ok();
-            }
+        } else if let Some((key, value)) = header.split_once(':')
+            && key.eq_ignore_ascii_case("content-length")
+        {
+            length = value.trim().parse().ok();
         }
     }
 }
@@ -153,7 +153,7 @@ impl Server {
                 match serde_json::from_slice(&body) {
                     Ok(message) => drop(out.send(Event::Server(id, message))),
                     Err(e) => {
-                        drop(out.send(Event::ServerLog(id, format!("unparseable message: {e}"))))
+                        drop(out.send(Event::ServerLog(id, format!("unparsable message: {e}"))));
                     }
                 }
             }
@@ -177,7 +177,7 @@ impl Server {
             restarts: 0,
             adapter,
             status: None,
-            unhandled: Default::default(),
+            unhandled: std::collections::BTreeSet::default(),
             root_why: String::new(),
             crashes: vec![],
             interests: vec![],
@@ -190,14 +190,11 @@ impl Server {
     }
 
     fn initialize(&mut self) {
-        let uri = url::Url::from_file_path(&self.root)
-            .map(String::from)
-            .unwrap_or_default();
+        let uri = url::Url::from_file_path(&self.root).map_or_default(String::from);
         let name = self
             .root
             .file_name()
-            .map(|n| n.to_string_lossy().to_string())
-            .unwrap_or_default();
+            .map_or_default(|n| n.to_string_lossy().to_string());
         // Advertise only what the core really handles.
         let markup = json!(["markdown", "plaintext"]);
         let mut params = json!({

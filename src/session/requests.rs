@@ -5,6 +5,7 @@
 //! with a single digested `result` once every server has replied. Editing the
 //! buffer cancels the jobs computed for the old text.
 
+use crate::digest::Fit;
 use std::collections::HashMap;
 
 use serde_json::{Value, json};
@@ -80,7 +81,7 @@ fn format_options(args: &Value) -> Value {
 
 /// Errors that mean "this answer is no longer wanted", not "something broke".
 fn is_cancellation(error: &Value) -> bool {
-    matches!(error["code"].as_i64(), Some(-32800 | -32801 | -32802))
+    matches!(error["code"].as_i64(), Some(-32802..=-32800))
 }
 
 impl Session {
@@ -120,6 +121,7 @@ impl Session {
         });
     }
 
+    #[allow(clippy::too_many_arguments)] // the fields of the `request` message
     pub(super) fn request(
         &mut self,
         id: u64,
@@ -208,7 +210,7 @@ impl Session {
             match kind.as_str() {
                 "document-symbol" => {}
                 "workspace-symbol" => {
-                    params = json!({"query": args["query"].as_str().unwrap_or_default()})
+                    params = json!({"query": args["query"].as_str().unwrap_or_default()});
                 }
                 "formatting" => params["options"] = format_options(&args),
                 "range-formatting" => {
@@ -242,7 +244,7 @@ impl Session {
                     match kind.as_str() {
                         "references" => params["context"] = json!({"includeDeclaration": true}),
                         "signature-help" => {
-                            params["context"] = json!({"triggerKind": 1, "isRetrigger": false})
+                            params["context"] = json!({"triggerKind": 1, "isRetrigger": false});
                         }
                         "rename" => params["newName"] = args["name"].clone(),
                         _ => {}
@@ -290,13 +292,11 @@ impl Session {
         if let Some(extension) = block
             .as_str()
             .or(tree["editor"]["defaultFormatter"].as_str())
-        {
-            if let Some(id) = candidates
+            && let Some(id) = candidates
                 .iter()
                 .find(|id| self.servers[**id].config.vscode_extension.as_deref() == Some(extension))
-            {
-                return Ok(Some(*id));
-            }
+        {
+            return Ok(Some(*id));
         }
         if candidates.len() == 1 {
             Ok(Some(*first))
@@ -394,7 +394,7 @@ impl Session {
         for (server, part) in job.parts {
             match part {
                 Ok(value) if !value.is_null() => {
-                    parts.push((server, value, self.servers[server].utf8))
+                    parts.push((server, value, self.servers[server].utf8));
                 }
                 Ok(_) => {}
                 Err(e) => errors.push(e),
@@ -456,8 +456,8 @@ impl Session {
                     };
                     let at = |p: &Value| {
                         doc.from_lsp(
-                            p["line"].as_u64().unwrap_or(0) as u32,
-                            p["character"].as_u64().unwrap_or(0) as u32,
+                            p["line"].as_u64().unwrap_or(0).fit(),
+                            p["character"].as_u64().unwrap_or(0).fit(),
                             *utf8,
                         )
                     };
@@ -477,8 +477,8 @@ impl Session {
                         for h in result.as_array().into_iter().flatten() {
                             let at = |p: &Value| {
                                 doc.from_lsp(
-                                    p["line"].as_u64().unwrap_or(0) as u32,
-                                    p["character"].as_u64().unwrap_or(0) as u32,
+                                    p["line"].as_u64().unwrap_or(0).fit(),
+                                    p["character"].as_u64().unwrap_or(0).fit(),
                                     *utf8,
                                 )
                             };
@@ -527,7 +527,7 @@ impl Session {
                     .collect()
             }
             "action-resolve" => {
-                let server = job.args["server"].as_u64().unwrap_or(0) as usize;
+                let server = job.args["server"].as_u64().unwrap_or(0).fit();
                 let action = first.map_or(job.args["action"].clone(), |(_, v, _)| v.clone());
                 return self.apply_action(id, job.path, server, &action);
             }
@@ -546,7 +546,7 @@ impl Session {
                 json!(true)
             }
             "adapter-command" => {
-                let server = job.args["server"].as_u64().unwrap_or(0) as usize;
+                let server: usize = job.args["server"].as_u64().unwrap_or(0).fit();
                 let value = first.map_or(Value::Null, |(_, v, _)| v.clone());
                 let effects = self.servers[server]
                     .adapter
@@ -579,7 +579,7 @@ impl Session {
                 let doc =
                     digest::path_of(&change["textDocument"]["uri"]).and_then(|p| self.docs.get(&p));
                 match (doc, change["textDocument"]["version"].as_i64()) {
-                    (Some(doc), Some(version)) => version == doc.version as i64,
+                    (Some(doc), Some(version)) => version == i64::from(doc.version),
                     _ => true,
                 }
             })
@@ -629,7 +629,7 @@ impl Session {
     fn execute_action(&mut self, id: u64, path: String, args: &Value) {
         let Some((server, action)) = args["index"]
             .as_u64()
-            .and_then(|i| self.actions.get(i as usize))
+            .and_then(|i| self.actions.get(Fit::<usize>::fit(i)))
             .cloned()
         else {
             return self.fail(id, "no such code action");
@@ -726,8 +726,7 @@ impl Session {
             .config
             .commands
             .get(name)
-            .map(|c| c.arguments)
-            .unwrap_or_default();
+            .map_or_default(|c| c.arguments);
         let arguments = match shape {
             Arguments::None => json!([]),
             Arguments::Uri => json!([doc.uri.as_str()]),
@@ -797,7 +796,7 @@ impl Session {
     pub(super) fn applied(&mut self, apply: u64, ok: bool) {
         match self.applies.remove(&apply) {
             Some(Apply::ServerRequest { server, request }) => {
-                self.servers[server].respond(&request, Ok(json!({"applied": ok})))
+                self.servers[server].respond(&request, Ok(json!({"applied": ok})));
             }
             Some(Apply::Action { id, .. }) if !ok => self.fail(id, "the edit could not be applied"),
             Some(Apply::Action {

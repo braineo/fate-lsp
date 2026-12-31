@@ -1,3 +1,4 @@
+use crate::digest::Fit;
 use std::collections::{HashMap, HashSet};
 
 use ropey::Rope;
@@ -57,23 +58,25 @@ impl Document {
         let line = self.line(pos.0);
         if utf8 {
             return (
-                line as u32,
-                pos.1.min(self.text.line(line).len_bytes() as u32),
+                line.fit(),
+                pos.1.min(self.text.line(line).len_bytes().fit()),
             );
         }
         let cu = |c| self.text.char_to_utf16_cu(c);
         (
-            line as u32,
-            (cu(self.char_idx(pos)) - cu(self.text.line_to_char(line))) as u32,
+            line.fit(),
+            (cu(self.char_idx(pos)) - cu(self.text.line_to_char(line))).fit(),
         )
     }
 
     /// LSP (line, character) in the server's encoding -> editor position.
+    // Named as the pair of `to_lsp`.
+    #[allow(clippy::wrong_self_convention)]
     pub fn from_lsp(&self, line: u32, character: u32, utf8: bool) -> Pos {
         let line = self.line(line);
         let len = self.text.line(line).len_bytes();
         if utf8 {
-            return (line as u32, (character as usize).min(len) as u32);
+            return (line.fit(), (character as usize).min(len).fit());
         }
         let start = self.text.line_to_char(line);
         let cu = self.text.char_to_utf16_cu(start) + character as usize;
@@ -82,7 +85,7 @@ impl Document {
             .text
             .char_to_byte(c)
             .saturating_sub(self.text.line_to_byte(line));
-        (line as u32, col.min(len) as u32)
+        (line.fit(), col.min(len).fit())
     }
 
     pub fn apply(&mut self, start: Pos, end: Pos, text: &str) {
@@ -104,7 +107,7 @@ impl Document {
             start -= 1;
         }
         let prefix = self.text.slice(start..end).to_string();
-        ((pos.0, pos.1.saturating_sub(prefix.len() as u32)), prefix)
+        ((pos.0, pos.1.saturating_sub(prefix.len().fit())), prefix)
     }
 }
 

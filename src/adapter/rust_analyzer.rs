@@ -222,7 +222,7 @@ mod tests {
         let run = |args: &[&str], env: &[(&str, &str)]| {
             vec![Effect::Run {
                 program: "cargo".into(),
-                args: args.iter().map(|s| s.to_string()).collect(),
+                args: args.iter().map(std::string::ToString::to_string).collect(),
                 cwd: "/p".into(),
                 env: env
                     .iter()

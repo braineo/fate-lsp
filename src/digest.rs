@@ -49,8 +49,8 @@ impl<'a> Texts<'a> {
 
     /// An LSP position in `path` as an editor position, plus that line's text.
     pub fn pos(&mut self, path: &str, position: &Value, utf8: bool) -> (Pos, String) {
-        let line = position["line"].as_u64().unwrap_or(0) as u32;
-        let character = position["character"].as_u64().unwrap_or(0) as u32;
+        let line = position["line"].as_u64().unwrap_or(0).fit();
+        let character = position["character"].as_u64().unwrap_or(0).fit();
         let text = self.line(path, line).unwrap_or_default();
         ((line, column_to_bytes(&text, character, utf8)), text)
     }
@@ -59,16 +59,16 @@ impl<'a> Texts<'a> {
 /// A column in the server's encoding as a UTF-8 byte offset into `line`.
 pub fn column_to_bytes(line: &str, character: u32, utf8: bool) -> u32 {
     if utf8 {
-        return character.min(line.len() as u32);
+        return character.min(line.len().fit());
     }
     let mut units = 0;
     for (bytes, c) in line.char_indices() {
         if units >= character {
-            return bytes as u32;
+            return bytes.fit();
         }
-        units += c.len_utf16() as u32;
+        units += c.len_utf16().fit();
     }
-    line.len() as u32
+    line.len().fit()
 }
 
 pub fn path_of(uri: &Value) -> Option<String> {
@@ -215,7 +215,7 @@ pub fn symbols(doc: &Document, result: &Value, utf8: bool) -> Value {
             "name": symbol["name"].as_str().unwrap_or_default(),
             "kind": symbol["kind"].as_u64().unwrap_or(0),
             "container": symbol["containerName"].as_str(),
-            "pos": doc.from_lsp(start["line"].as_u64().unwrap_or(0) as u32, start["character"].as_u64().unwrap_or(0) as u32, utf8),
+            "pos": doc.from_lsp(start["line"].as_u64().unwrap_or(0).fit(), start["character"].as_u64().unwrap_or(0).fit(), utf8),
             "children": children,
         })
     }
@@ -229,7 +229,7 @@ pub fn symbols(doc: &Document, result: &Value, utf8: bool) -> Value {
 
 /// The active signature as {label, doc, param: [start, end] in chars or null}.
 pub fn signature(result: &Value) -> Value {
-    let active = result["activeSignature"].as_u64().unwrap_or(0) as usize;
+    let active: usize = result["activeSignature"].as_u64().unwrap_or(0).fit();
     let Some(sig) = result["signatures"]
         .as_array()
         .and_then(|s| s.get(active).or(s.first()))
@@ -237,10 +237,11 @@ pub fn signature(result: &Value) -> Value {
         return Value::Null;
     };
     let label = sig["label"].as_str().unwrap_or_default();
-    let index = sig["activeParameter"]
+    let index: usize = sig["activeParameter"]
         .as_u64()
         .or(result["activeParameter"].as_u64())
-        .unwrap_or(0) as usize;
+        .unwrap_or(0)
+        .fit();
     let param = sig["parameters"]
         .as_array()
         .and_then(|p| p.get(index))
@@ -284,7 +285,7 @@ pub fn inlay_hints(doc: &Document, parts: &[(Value, bool)]) -> Value {
             };
             let p = &hint["position"];
             out.push(json!({
-                "pos": doc.from_lsp(p["line"].as_u64().unwrap_or(0) as u32, p["character"].as_u64().unwrap_or(0) as u32, *utf8),
+                "pos": doc.from_lsp(p["line"].as_u64().unwrap_or(0).fit(), p["character"].as_u64().unwrap_or(0).fit(), *utf8),
                 "text": text,
                 "left": hint["paddingLeft"].as_bool().unwrap_or(false),
                 "right": hint["paddingRight"].as_bool().unwrap_or(false),
@@ -341,4 +342,34 @@ mod tests {
         );
         assert_eq!(changes[3]["recursive"], true);
     }
+}
+
+/// A number from a server, or a length, as the smaller type that lines,
+/// columns and kinds are kept in. One that does not fit becomes the largest
+/// that does, never a small wrapped-around one.
+pub trait Fit<T> {
+    fn fit(self) -> T;
+}
+
+macro_rules! fit {
+    ($($from:ty => $to:ty),*) => {$(
+        impl Fit<$to> for $from {
+            fn fit(self) -> $to {
+                <$to>::try_from(self).unwrap_or(<$to>::MAX)
+            }
+        }
+    )*};
+}
+fit!(u64 => u32, u64 => u8, u64 => usize, usize => u32);
+
+#[test]
+fn numbers_that_do_not_fit_saturate() {
+    assert_eq!(
+        (
+            Fit::<u32>::fit(7u64),
+            Fit::<u32>::fit(u64::MAX),
+            Fit::<u8>::fit(300u64)
+        ),
+        (7, u32::MAX, 255)
+    );
 }

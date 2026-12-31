@@ -2,7 +2,8 @@
 //! time, so there are no locks and no ordering surprises. Servers and Emacs
 //! only ever talk to it through `Event`.
 
-use std::collections::HashMap;
+use crate::digest::Fit;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::path::Path;
 use std::time::Duration;
@@ -98,7 +99,7 @@ impl Session {
             servers: vec![],
             docs: HashMap::new(),
             round: None,
-            reported: Default::default(),
+            reported: HashSet::default(),
             outbox: HashMap::new(),
             pulls: HashMap::new(),
             jobs: vec![],
@@ -106,10 +107,10 @@ impl Session {
             applies: HashMap::new(),
             next_apply: 0,
             asks: HashMap::new(),
-            watched: Default::default(),
+            watched: HashSet::default(),
             file_changes: HashMap::new(),
             files_due: None,
-            settings: Default::default(),
+            settings: crate::settings::Files::default(),
         }
     }
 
@@ -127,7 +128,7 @@ impl Session {
                     None | Some(Event::EmacsClosed) => break,
                     Some(event) => self.handle(event),
                 },
-                _ = tokio::time::sleep_until(due.unwrap_or_else(Instant::now)), if due.is_some() => self.flush(),
+                () = tokio::time::sleep_until(due.unwrap_or_else(Instant::now)), if due.is_some() => self.flush(),
             }
         }
         self.shutdown(&mut rx).await;
@@ -197,15 +198,15 @@ impl Session {
             }) => self.request(id, path, version, kind, start, end, args),
             Event::Emacs(FromEmacs::Applied { id, ok }) => self.applied(id, ok),
             Event::Emacs(FromEmacs::Answer { id, choice }) => {
-                if let Some((server, mut choices)) = self.asks.remove(&id) {
-                    if let Some(chosen) = choice.filter(|c| *c < choices.len()) {
-                        self.effects(server, choices.swap_remove(chosen));
-                    }
+                if let Some((server, mut choices)) = self.asks.remove(&id)
+                    && let Some(chosen) = choice.filter(|c| *c < choices.len())
+                {
+                    self.effects(server, choices.swap_remove(chosen));
                 }
             }
             Event::Emacs(FromEmacs::Verify { path, text }) => match self.docs.get(&path) {
                 Some(doc) if doc.text == text.as_str() => {
-                    self.message(3, format!("in sync: {path}"))
+                    self.message(3, format!("in sync: {path}"));
                 }
                 Some(_) => self.message(1, format!("OUT OF SYNC: {path}")),
                 None => self.message(2, format!("not managed: {path}")),
@@ -381,7 +382,7 @@ impl Session {
             servers,
             filters,
             unavailable,
-            opened_on: Default::default(),
+            opened_on: HashSet::default(),
             diagnostics: HashMap::new(),
             raw_diagnostics: HashMap::new(),
             pulling: HashMap::new(),
@@ -423,7 +424,7 @@ impl Session {
             return;
         };
         // Ranges must be converted against the text as it was before the edit.
-        let ranges: Vec<(usize, (u32, u32), (u32, u32))> = doc
+        let ranges: Vec<(usize, Pos, Pos)> = doc
             .opened_on
             .iter()
             .map(|id| {
@@ -685,8 +686,8 @@ impl Session {
             let utf8 = self.servers[server].utf8;
             let position = |p: &Value| {
                 doc.from_lsp(
-                    p["line"].as_u64().unwrap_or(0) as u32,
-                    p["character"].as_u64().unwrap_or(0) as u32,
+                    p["line"].as_u64().unwrap_or(0).fit(),
+                    p["character"].as_u64().unwrap_or(0).fit(),
                     utf8,
                 )
             };
@@ -718,7 +719,7 @@ impl Session {
         let method = message["method"].as_str();
         match (method, message.get("id")) {
             (Some(method), Some(request)) => {
-                self.server_request(id, method, request, &message["params"])
+                self.server_request(id, method, request, &message["params"]);
             }
             (Some(method), None) => self.server_notification(id, method, &message["params"]),
             (None, Some(response)) => {
@@ -728,14 +729,14 @@ impl Session {
                 match self.servers[id].pending.remove(&request) {
                     Some(Pending::Initialize) => self.initialized(id, &message),
                     Some(Pending::Completion { round }) => {
-                        self.completion_response(id, request, round, &message["result"])
+                        self.completion_response(id, request, round, &message["result"]);
                     }
                     Some(Pending::Diagnostics { path, version }) => {
-                        self.pull_response(id, request, &path, version, &message)
+                        self.pull_response(id, request, &path, version, &message);
                     }
                     Some(Pending::Job { id: job }) => self.job_response(id, request, job, &message),
-                    Some(Pending::Shutdown) => {}
-                    None => {} // cancelled or unknown: the answer is no longer wanted
+                    // None: cancelled or unknown, the answer is no longer wanted.
+                    Some(Pending::Shutdown) | None => {}
                 }
             }
             (None, None) => {}
@@ -816,7 +817,9 @@ impl Session {
         }
         let server = &mut self.servers[id];
         let result = match method {
-            "window/workDoneProgress/create" => Ok(Value::Null),
+            "window/workDoneProgress/create"
+            | "workspace/diagnostic/refresh"
+            | "workspace/inlayHint/refresh" => Ok(Value::Null),
             "client/registerCapability" => {
                 server.caps.register(params);
                 Ok(Value::Null)
@@ -825,13 +828,12 @@ impl Session {
                 server.caps.unregister(params);
                 Ok(Value::Null)
             }
-            "workspace/diagnostic/refresh" => Ok(Value::Null),
             "workspace/workspaceFolders" => Ok(
-                json!([{"uri": Url::from_file_path(&server.root).map(String::from).unwrap_or_default(), "name": server.name}]),
+                json!([{"uri": Url::from_file_path(&server.root).map_or_default(String::from), "name": server.name}]),
             ),
-            "workspace/inlayHint/refresh" => Ok(Value::Null),
             // ponytail: the question is shown but no button can be chosen;
             // answer through Emacs when a server turns out to need the choice.
+            #[allow(clippy::match_same_arms)]
             "window/showMessageRequest" => Ok(Value::Null),
             _ => {
                 server.unhandled.insert(format!("{method} (request)"));
@@ -863,7 +865,7 @@ impl Session {
                 ToEmacs::Refresh { kind: "inlay-hint" },
             ),
             "window/showMessageRequest" => {
-                self.server_notification(id, "window/showMessage", params)
+                self.server_notification(id, "window/showMessage", params);
             }
             _ => {}
         }
@@ -905,7 +907,7 @@ impl Session {
                     self.servers[id].name,
                     params["message"].as_str().unwrap_or_default()
                 );
-                let level = params["type"].as_u64().unwrap_or(3) as u8;
+                let level = params["type"].as_u64().unwrap_or(3).fit();
                 self.schedule(
                     format!("message:{id}"),
                     PROGRESS_DELAY,
@@ -934,7 +936,7 @@ impl Session {
         }
         if params["version"]
             .as_i64()
-            .is_some_and(|v| v != doc.version as i64)
+            .is_some_and(|v| v != i64::from(doc.version))
         {
             return; // computed for text the user has already changed
         }
@@ -1040,7 +1042,7 @@ impl Session {
         }
         // `sent_diagnostics` is updated here, not at flush: the queued message
         // can only be replaced by a newer one, never lost.
-        doc.sent_diagnostics = items.clone();
+        doc.sent_diagnostics.clone_from(&items);
         let message = ToEmacs::Diagnostics {
             path: path.to_string(),
             version: doc.version,
@@ -1197,7 +1199,7 @@ impl Session {
                     self.send(ToEmacs::Goto { places });
                 }
                 Effect::Message { level, text } => {
-                    self.message(level, format!("{}: {text}", self.servers[server].name))
+                    self.message(level, format!("{}: {text}", self.servers[server].name));
                 }
                 Effect::Run {
                     program,
@@ -1293,7 +1295,7 @@ impl Session {
         for (name, reason) in &doc.unavailable {
             let _ = writeln!(out, "server {name}   NOT STARTED: {reason}");
         }
-        let _ = writeln!(out, "\n{:<18}{}", "feature", "provided by");
+        let _ = writeln!(out, "\n{:<18}provided by", "feature");
         for f in FEATURES {
             let providers: Vec<String> = doc
                 .servers
@@ -1405,8 +1407,7 @@ impl Session {
                         .config
                         .commands
                         .get(&c.id)
-                        .map(|k| k.arguments)
-                        .unwrap_or_default();
+                        .map_or_default(|k| k.arguments);
                     let _ = writeln!(out, "{}   {title}arguments: {shape:?}", c.id);
                 }
             }
@@ -1458,8 +1459,8 @@ impl Session {
 fn convert_diagnostics(doc: &Document, utf8: bool, items: &Value) -> Vec<Diag> {
     let position = |p: &Value| {
         doc.from_lsp(
-            p["line"].as_u64().unwrap_or(0) as u32,
-            p["character"].as_u64().unwrap_or(0) as u32,
+            p["line"].as_u64().unwrap_or(0).fit(),
+            p["character"].as_u64().unwrap_or(0).fit(),
             utf8,
         )
     };
@@ -1470,7 +1471,7 @@ fn convert_diagnostics(doc: &Document, utf8: bool, items: &Value) -> Vec<Diag> {
         .map(|d| Diag {
             start: position(&d["range"]["start"]),
             end: position(&d["range"]["end"]),
-            sev: d["severity"].as_u64().unwrap_or(1) as u8,
+            sev: d["severity"].as_u64().unwrap_or(1).fit(),
             msg: d["message"].as_str().unwrap_or_default().to_string(),
             src: d["source"].as_str().map(String::from),
         })

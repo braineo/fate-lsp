@@ -221,7 +221,7 @@ fn selector_matches(selector: &Value, language: &str) -> bool {
         None => true,
         Some(filters) => filters
             .iter()
-            .any(|f| f["language"].as_str().map_or(true, |l| l == language)),
+            .any(|f| f["language"].as_str().is_none_or(|l| l == language)),
     }
 }
 

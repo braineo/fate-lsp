@@ -20,13 +20,10 @@ impl Adapter for Eslint {
             Value::Null => default,
             found => found.clone(),
         };
-        let uri = url::Url::from_file_path(root)
-            .map(String::from)
-            .unwrap_or_default();
+        let uri = url::Url::from_file_path(root).map_or_default(String::from);
         let name = root
             .file_name()
-            .map(|n| n.to_string_lossy().to_string())
-            .unwrap_or_default();
+            .map_or_default(|n| n.to_string_lossy().to_string());
         let mut out = json!({
             // ponytail: the extension also consults `eslint.validate` and
             // `eslint.probe` per language; here the language's server list

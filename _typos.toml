@@ -1,0 +1,5 @@
+[default.extend-words]
+# Typed wrong on purpose and then corrected, to measure typing.
+Mesage = "Mesage"
+# Matches "Unknown" and "unknown" in a server's message.
+nknown = "nknown"

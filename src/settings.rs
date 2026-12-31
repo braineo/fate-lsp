@@ -6,6 +6,7 @@
 //!   1. the `settings` of the server definition
 //!   2. the user file, `$XDG_CONFIG_HOME/fate-lsp/settings.json`
 //!   3. `.vscode/settings.json`, from the repository root down to the file
+//!
 //! The core only reads these files.
 
 use std::collections::HashMap;
@@ -151,11 +152,14 @@ pub fn leaves(tree: &Value, prefix: &str, out: &mut Vec<(String, Value)>) {
 }
 
 /// Settings files, re-read when their modification time changes.
+/// A settings file as last read: its time and size then, and what it held.
+type Read = ((SystemTime, u64), Result<Value, String>);
+
 #[derive(Default)]
 pub struct Files {
     /// Keyed by modification time and size: two writes within one clock
     /// tick have the same time.
-    cache: HashMap<PathBuf, ((SystemTime, u64), Result<Value, String>)>,
+    cache: HashMap<PathBuf, Read>,
 }
 
 impl Files {

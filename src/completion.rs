@@ -1,3 +1,4 @@
+use crate::digest::Fit;
 use serde_json::Value;
 
 use crate::wire::{Item, Pos};
@@ -81,7 +82,7 @@ pub fn convert(
                 raw: item.clone(),
                 item: Item {
                     label: label.to_string(),
-                    kind: item["kind"].as_u64().unwrap_or(0) as u8,
+                    kind: item["kind"].as_u64().unwrap_or(0).fit(),
                     detail: item["labelDetails"]["detail"]
                         .as_str()
                         .or(item["detail"].as_str())

@@ -4,7 +4,7 @@
 It tracks document text, so hover answers with the line as the server sees
 it; that is how tests check synchronisation. Every message received is
 appended to LOG as JSON. ENCODING is utf-8 or utf-16. While a file LOG.hold
-exists completion is slow, and while LOG.incomplete does its list is partial.
+exists completion and references are slow, and while LOG.incomplete does its list is partial.
 """
 import json, os, re, sys, time
 
@@ -75,7 +75,7 @@ def handle(method, params):
             "signatureHelpProvider": {"triggerCharacters": ["("], "retriggerCharacters": [","]}, "documentHighlightProvider": True, "documentSymbolProvider": True,
             "completionProvider": {"triggerCharacters": ["."], "allCommitCharacters": ["!"]}, "callHierarchyProvider": "callHierarchy" in params["capabilities"]["textDocument"],  # as typescript-language-server does
             **({"diagnosticProvider": {"interFileDependencies": False, "workspaceDiagnostics": False}} if name == "rusty" else {}), "documentFormattingProvider": True,
-            "renameProvider": {"prepareProvider": True}, "codeActionProvider": True,
+            "renameProvider": {"prepareProvider": True}, "referencesProvider": True, "codeActionProvider": True,
             "executeCommandProvider": {"commands": ["fake.applyEdit", "fake.crash", "fake.silent"]}}}
     if method == "textDocument/semanticTokens/full":
         units = lambda s: len(s.encode()) if encoding == "utf-8" else len(s.encode("utf-16-le")) // 2
@@ -124,9 +124,12 @@ def handle(method, params):
         if params["newName"] == "movefile":
             changes.append({"kind": "rename", "oldUri": uri, "newUri": uri + ".moved"})
         return {"documentChanges": changes}
-    if method == "textDocument/completion":
+    if method in ("textDocument/completion", "textDocument/references"):
         while os.path.exists(log_path + ".hold"):
             time.sleep(0.005)
+    if method == "textDocument/references":
+        return [{"uri": uri, "range": {"start": {"line": n, "character": 0}, "end": {"line": n, "character": 1}}} for n in (0, 1)]
+    if method == "textDocument/completion":
         # The word around the cursor: an insert/replace edit says where it ends.
         line = docs[uri].split("\n")[position["line"]]
         at = start = end = offset(line, position["character"])

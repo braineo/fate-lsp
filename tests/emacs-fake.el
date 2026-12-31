@@ -421,6 +421,52 @@
       (let ((fate-lsp--info nil))
         (should-not (funcall (plist-get (cdr (transient-get-suffix 'fate-lsp-menu "D")) :inapt-if-not)))))))
 
+(ert-deftest fake-references-are-shown-when-they-arrive ()
+  "Emacs goes on meanwhile; nothing is shown for a question taken back."
+  (fake-with-buffer
+    (let ((hold (concat fake-dir "server.log.hold"))
+          (xref-prompt-for-identifier nil)
+          (xref-backend-functions (list (lambda () 'fate-lsp)))
+          panel listed)
+      (cl-letf (((symbol-function 'fate-lsp--peek-p) (lambda () t))
+                ((symbol-function 'fate-lsp--peek-open) (lambda (items _alist noun) (setq panel (list noun (length items)))))
+                ((symbol-function 'xref--show-xref-buffer) (lambda (fetcher _alist) (setq listed (length (funcall fetcher))))))
+        (cl-flet ((ask ()
+                    (setq panel nil listed nil)
+                    (write-region "" nil hold nil 'silent)
+                    (goto-char (point-min))
+                    (forward-char 4)
+                    (let ((start (float-time)))
+                      (call-interactively #'xref-find-references)
+                      (should (< (- (float-time) start) 1)))
+                    (should fate-lsp--references)
+                    (should-not panel))
+                  (answer () (delete-file hold))
+                  (settle () (fake-wait (lambda () nil) 0.4)))
+          (unwind-protect
+              (progn
+                ;; Point is still there: the panel.
+                (ask) (answer)
+                (should (fake-wait (lambda () panel)))
+                (should (equal panel '("references" 2)))
+                (should-not listed)
+                ;; Point has moved: a list, which takes no keys.
+                (ask) (forward-line 1) (answer)
+                (should (fake-wait (lambda () listed)))
+                (should (= listed 2))
+                (should-not panel)
+                ;; C-g and an edit take the question back.
+                (ask)
+                (let ((this-command 'keyboard-quit)) (fate-lsp--post-command))
+                (answer) (settle)
+                (should-not (or panel listed fate-lsp--references))
+                (ask) (insert "x") (answer) (settle)
+                (should-not (or panel listed fate-lsp--references))
+                ;; Asked twice, shown once.
+                (ask) (ask) (answer)
+                (should (fake-wait (lambda () panel))))
+            (ignore-errors (delete-file hold))))))))
+
 (ert-deftest fake-peek-shows-places-and-goes-to-the-chosen-one ()
   (fake-with-buffer
     (let ((fate-lsp--posframe t) shown hidden

@@ -66,8 +66,11 @@ adapter; see Server quirks.
   core picks the servers, merges or chooses by kind, converts positions and
   answers once with a `result`. An edit cancels the requests that were
   computed for the old text. Commands that must hand a value back to Emacs
-  (Xref, Imenu, the code action menu) wait for that result, with a timeout
-  and interruptible by `C-g`; nothing on the typing path waits.
+  (definitions, Imenu, the code action menu) wait for that result, with a
+  timeout and interruptible by `C-g`; nothing on the typing path waits.
+  References do not wait either, as a server can take many seconds to find
+  them: they are shown when they arrive, in the panel, or as a list in another
+  window if point has moved meanwhile. An edit or `C-g` takes the question back.
 - **Noisy output is coalesced** in one outbox, newest wins per key, with a
   fixed maximum delay: diagnostics 150 ms per buffer, progress and messages
   250 ms per server. Diagnostics equal to what Emacs already shows are not

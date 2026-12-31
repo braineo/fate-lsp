@@ -351,6 +351,35 @@
       (should (fake-wait (lambda () answers)))
       (should-not fate-lsp--resolving))))
 
+(ert-deftest fake-save-runs-code-actions ()
+  (fake-with-buffer
+    (let ((fate-lsp-code-actions-on-save '("source.organizeImports")))
+      (goto-char (point-max))
+      (insert "more\n")
+      (save-buffer)
+      (should (string-prefix-p "// organized by fake\nlet" (buffer-string)))
+      (should (equal (with-temp-buffer (insert-file-contents fake-file) (buffer-string))
+                     (buffer-string))))))
+
+(ert-deftest fake-line-with-a-quick-fix-is-marked ()
+  (fake-with-buffer
+    (cl-letf (((symbol-function 'display-graphic-p) (lambda (&rest _) t))
+              ((symbol-function 'window-buffer) (lambda (&rest _) (current-buffer))))
+      (let ((marks (lambda () (seq-filter (lambda (o) (overlay-get o 'fate-lsp-hint))
+                                          (overlays-in (point-min) (point-max))))))
+        ;; No diagnostic on the line: servers are not asked.
+        (goto-char (point-min))
+        (fate-lsp--hint-refresh)
+        (should-not (fake-log "textDocument/codeAction"))
+        (setq fate-lsp--diagnostics '((:start (0 4) :end (0 11) :sev 2 :msg "unused")))
+        (fate-lsp--hint-refresh)
+        (should (fake-wait marks))
+        (should (= (overlay-start (car (funcall marks))) (point-min)))
+        ;; Elsewhere, the mark goes.
+        (forward-line 1)
+        (fate-lsp--hint-refresh)
+        (should-not (funcall marks))))))
+
 (ert-deftest fake-snippets-become-tempel-templates ()
   (let ((one 'fate-lsp-field-1) (two 'fate-lsp-field-2))
     (should (equal (fate-lsp--snippet-template "total(${1:a}, ${2:b})$0" "")

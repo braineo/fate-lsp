@@ -130,6 +130,22 @@ Like `fate-lsp-roots', and wins over it for the server it names."
   "Seconds a save waits for the formatter before saving unformatted."
   :type 'number)
 
+(defcustom fate-lsp-code-actions-on-save nil
+  "Kinds of code action run before each save, in this order, then the format.
+For example (\"source.organizeImports\" \"source.fixAll\"), as
+`editor.codeActionsOnSave' of VS Code.  Each waits as long as
+`fate-lsp-format-on-save-timeout' at most."
+  :type '(repeat string)
+  :safe (lambda (value) (and (listp value) (cl-every #'stringp value))))
+
+(defcustom fate-lsp-quick-fix-hint t
+  "Non-nil means mark the line of point in the fringe when it has a quick fix.
+Servers are asked only where a diagnostic is on the line, when Emacs is idle."
+  :type 'boolean)
+
+(defface fate-lsp-quick-fix '((t :inherit warning))
+  "Face for the mark of a line that has a quick fix.")
+
 (defface fate-lsp-highlight '((t :inherit lazy-highlight))
   "Face for other occurrences of the symbol at point.")
 
@@ -1036,9 +1052,38 @@ When several servers can and none is chosen, ask once and remember."
   (interactive)
   (fate-lsp--format "formatting"))
 
+(defun fate-lsp--actions-before-save ()
+  "Run the code actions of `fate-lsp-code-actions-on-save'.
+A slow or failing server never prevents the save."
+  (when (and fate-lsp-code-actions-on-save (fate-lsp--feature-p "code-action"))
+    (condition-case err
+        (let ((fate-lsp-sync-timeout fate-lsp-format-on-save-timeout))
+          (dolist (kind fate-lsp-code-actions-on-save)
+            ;; One at a time, asking again after each: an action is for
+            ;; the text it was offered for.
+            (let (done action (tries 0))
+              (while (and (< (cl-incf tries) 6)
+                          (setq action
+                                (cl-find-if
+                                 (lambda (a)
+                                   (and (string-prefix-p kind (or (plist-get a :kind) ""))
+                                        (not (member (cons (plist-get a :server) (plist-get a :title))
+                                                     done))))
+                                 (save-restriction
+                                   (widen)
+                                   (fate-lsp--request-sync
+                                    "code-action"
+                                    :start (fate-lsp--pos (point-min)) :end (fate-lsp--pos (point-max))
+                                    :args (list :only (vector kind)))))))
+                (push (cons (plist-get action :server) (plist-get action :title)) done)
+                (fate-lsp--request-sync "execute-action"
+                                        :args (list :index (plist-get action :index)))))))
+      (user-error (message "%s; saved without the code actions" (error-message-string err))))))
+
 (defun fate-lsp--format-before-save ()
   "Format now, waiting briefly: the formatted text is what must be saved.
 A slow or failing formatter never prevents the save."
+  (fate-lsp--actions-before-save)
   (when (and fate-lsp-format-on-save (fate-lsp--feature-p "formatting"))
     (condition-case err
         (cl-flet ((ask () (let ((fate-lsp-sync-timeout fate-lsp-format-on-save-timeout))
@@ -1471,6 +1516,45 @@ and REFRESHED, if given, is called in this buffer once they are here."
                  (overlay-put overlay 'face 'fate-lsp-highlight)))))
          :start (fate-lsp--pos (point)))))))
 
+;;;; The hint that a quick fix exists
+
+(when (fboundp 'define-fringe-bitmap)
+  ;; A light bulb, as far as eight by eight goes.
+  (define-fringe-bitmap 'fate-lsp-quick-fix
+    [#x3c #x7e #xff #xff #x7e #x3c #x3c #x18] nil nil 'center))
+
+(defvar-local fate-lsp--hint-state nil "Where and for what text the hint was last worked out.")
+
+(defun fate-lsp--hint-refresh ()
+  "Mark the line of point if a server has a quick fix for it."
+  (when (and fate-lsp-quick-fix-hint
+             (display-graphic-p)
+             (fate-lsp--feature-p "code-action")
+             (eq (current-buffer) (window-buffer))
+             (not (active-minibuffer-window)))
+    (let ((state (list (point) (buffer-chars-modified-tick))))
+      (unless (and (equal state (car fate-lsp--hint-state))
+                   (eq fate-lsp--diagnostics (cdr fate-lsp--hint-state)))
+        (setq fate-lsp--hint-state (cons state fate-lsp--diagnostics))
+        (remove-overlays nil nil 'fate-lsp-hint t)
+        (let ((line (1- (line-number-at-pos nil t))))
+          ;; Quick fixes are for diagnostics: no diagnostic, no question.
+          (when (cl-some (lambda (d) (<= (car (plist-get d :start)) line (car (plist-get d :end))))
+                         fate-lsp--diagnostics)
+            (fate-lsp--request
+             "code-action"
+             (lambda (actions _failure)
+               (when (and actions (equal state (list (point) (buffer-chars-modified-tick))))
+                 (remove-overlays nil nil 'fate-lsp-hint t)
+                 (let ((overlay (make-overlay (pos-bol) (pos-bol))))
+                   (overlay-put overlay 'fate-lsp-hint t)
+                   (overlay-put overlay 'before-string
+                                (propertize "!" 'display
+                                            '(left-fringe fate-lsp-quick-fix fate-lsp-quick-fix))))))
+             :start (fate-lsp--pos (point)) :end (fate-lsp--pos (point))
+             ;; A look: the actions a command is offering stay as they are.
+             :args (list :only ["quickfix"] :peek t))))))))
+
 ;;;; Semantic tokens
 
 (defcustom fate-lsp-semantic-token-faces
@@ -1597,6 +1681,7 @@ places, and the new ones are on their way."
 (defun fate-lsp--idle ()
   (when (bound-and-true-p fate-lsp-mode)
     (fate-lsp--tokens-refresh)
+    (fate-lsp--hint-refresh)
     (fate-lsp--inlay-refresh)
     (fate-lsp--highlight-refresh)))
 
@@ -1724,6 +1809,7 @@ Done automatically when a settings file is saved from Emacs."
       (fate-lsp-inlay-hints-mode -1)
       (fate-lsp-semantic-tokens-mode -1)
       (remove-overlays nil nil 'fate-lsp-tag t)
+      (remove-overlays nil nil 'fate-lsp-hint t)
       (fate-lsp-highlight-mode -1)
       (when (eq imenu-create-index-function #'fate-lsp-imenu)
         (setq-local imenu-create-index-function fate-lsp--imenu-fallback))

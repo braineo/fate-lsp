@@ -120,7 +120,7 @@ def handle(method, params):
             end += 1
         n = position["line"]
         return {"isIncomplete": False, "itemDefaults": {"commitCharacters": [";"]}, "items": [
-            {"label": "pop_item", "sortText": "a"},
+            {"label": "pop_item", "sortText": "a", "textEdit": {"newText": "pop_item", "range": rng(n, line, start, end)}},  # a plain edit of the whole word
             {"label": "println", "sortText": "b", "insertText": "println()"},
             {"label": "print", "sortText": "c", "commitCharacters": ["("],
              "textEdit": {"newText": "print", "insert": rng(n, line, start, at), "replace": rng(n, line, start, end)}}]}
@@ -215,7 +215,10 @@ def dispatch(message):
     elif method == "workspace/executeCommand" and params["command"] == "fake.silent":
         pass  # like a server that drops a command it cannot parse
     elif method and "id" in message:
-        send({"id": message["id"], "result": handle(method, params)})
+        if name == "broken" and method == "initialize":  # as typescript-language-server without TypeScript: refuses, and stays
+            send({"id": message["id"], "error": {"code": -32603, "message": "nothing to work with"}})
+        else:
+            send({"id": message["id"], "result": handle(method, params)})
 
 
 while True:

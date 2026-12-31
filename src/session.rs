@@ -512,9 +512,10 @@ impl Session {
             .iter()
             .filter(|id| doc.opened_on.contains(id) && doc.allows(**id, feat))
             .filter_map(|id| {
-                let (source, options) = self.servers[*id]
-                    .caps
-                    .provides(feature(feat), &doc.language, &doc.path)?;
+                let (source, options) =
+                    self.servers[*id]
+                        .caps
+                        .provides(feature(feat), &doc.language, &doc.path)?;
                 Some((*id, source, options.clone()))
             })
             .collect()
@@ -714,9 +715,14 @@ impl Session {
                     utf8,
                 )
             };
+            let before = doc
+                .text
+                .slice(doc.char_idx((round.end.0, 0))..doc.char_idx(round.end))
+                .to_string();
             let (candidates, incomplete) = completion::convert(
                 result,
                 &round.prefix,
+                &before,
                 server,
                 (round.start, round.end),
                 round.commit.get(&server).unwrap_or(&Value::Null),
@@ -724,7 +730,12 @@ impl Session {
             );
             let cursor = doc.char_idx(round.end);
             round.candidates.extend(candidates.into_iter().map(|mut c| {
-                c.item.after = c.item.to.map(|to| doc.char_idx(to).saturating_sub(cursor));
+                let reach = c.item.to.map(|to| doc.char_idx(to).saturating_sub(cursor));
+                if c.item.whole {
+                    c.item.tail = reach;
+                } else {
+                    c.item.after = reach;
+                }
                 c
             }));
             round.incomplete |= incomplete;
@@ -785,6 +796,18 @@ impl Session {
                     self.servers[id].name, response["error"]["message"]
                 ),
             );
+            // It may stay alive (typescript-language-server does): replacing
+            // it at the next open is what ends the process.
+            self.servers[id].state = State::Exited;
+            let paths: Vec<String> = self
+                .docs
+                .values()
+                .filter(|d| d.servers.contains(&id))
+                .map(|d| d.path.clone())
+                .collect();
+            for path in paths {
+                self.push_buffer(&path);
+            }
             return;
         }
         let server = &mut self.servers[id];
@@ -1094,6 +1117,9 @@ impl Session {
     }
 
     fn server_exit(&mut self, id: usize) {
+        if self.servers[id].state == State::Exited {
+            return; // refused to initialize: already said
+        }
         let was_ready = self.servers[id].state == State::Ready;
         self.servers[id].state = State::Exited;
         self.servers[id].pending.clear();

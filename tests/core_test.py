@@ -43,6 +43,8 @@ class Core(unittest.TestCase):
             for name, adapter in (("lint", "eslint"), ("rusty", "rust-analyzer"), ("bad", "nope")):
                 f.write('[server.%s]\nadapter = "%s"\ncommand = "%s"\nargs = ["%s", "%s", "utf-8", "%s"]\n' % (name, adapter, sys.executable, fake, name, self.log))
             f.write('[[language]]\nname = "adapted"\nextensions = ["adp"]\nservers = ["lint", "rusty", "bad"]\n')
+            f.write('[server.broken]\ncommand = "%s"\nargs = ["%s", "broken", "utf-8", "%s"]\n' % (sys.executable, fake, self.log))
+            f.write('[[language]]\nname = "unlucky"\nextensions = ["unlucky"]\nservers = ["broken", "one"]\n')
             f.write('[[language]]\nname = "needy"\nextensions = ["needy"]\nservers = ["three", "one"]\n')
         self.user_settings = os.path.join(self.dir, "xdg/fate-lsp/settings.json")
         os.makedirs(os.path.dirname(self.user_settings))
@@ -182,6 +184,8 @@ class Core(unittest.TestCase):
         self.send(m="complete", path=self.path, version=0, pos=[1, 1], id=8)
         done = self.wait(lambda m: m["m"] == "completion" and m["id"] == 8 and not m["incomplete"])
         self.assertEqual([i["label"] for i in done["items"]], ["pop_item", "println", "print"])
+        # A plain edit reaches to the end of the word: that is replaced whatever the user prefers.
+        self.assertEqual((done["items"][0].get("tail"), done["items"][0].get("after")), (4, None))
         self.change([1, 1], [1, 2], "i")
         self.send(m="complete", path=self.path, version=1, pos=[1, 2], id=9)
         done = self.wait(lambda m: m["m"] == "completion" and m["id"] == 9 and not m["incomplete"])
@@ -203,6 +207,13 @@ class Core(unittest.TestCase):
         write(special, TEXT)
         self.send(m="open", path=special, text=TEXT)
         self.assertTrue(self.wait(lambda m: m["m"] == "buffer" and m["path"] == special and "implementation" in m["features"]))
+
+    def test_a_server_that_refuses_to_initialize_is_not_starting_for_ever(self):
+        file = os.path.join(self.dir, "u.unlucky")
+        write(file, TEXT)
+        self.send(m="open", path=file, text=TEXT)
+        self.assertTrue(self.wait(lambda m: m["m"] == "message" and "broken: initialize failed" in m["text"]))
+        self.assertTrue(self.wait(lambda m: m["m"] == "buffer" and m["path"] == file and [s["state"] for s in m["servers"]] == ["exited", "ready"]))
 
     def test_pushed_and_pulled_diagnostics_of_one_server_are_both_shown(self):
         file = os.path.join(self.dir, "y.adp")

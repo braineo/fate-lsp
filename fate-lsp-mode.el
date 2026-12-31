@@ -563,6 +563,11 @@ for them briefly, giving up as soon as the user types."
            (insert (plist-get item :insert))
            (from (plist-get item :from))
            (line (line-number-at-pos nil t)))
+      ;; What the edit replaces after point goes first: a snippet moves point.
+      (delete-char (min (- (pos-eol) (point))
+                        (or (plist-get item :tail)
+                            (and fate-lsp-completion-replace (plist-get item :after))
+                            0)))
       (when (or insert from)
         (delete-region (- (point) (length candidate)) (point))
         ;; The server's edit starts before the word the user typed.
@@ -571,8 +576,6 @@ for them briefly, giving up as soon as the user types."
             (progn (unless (bound-and-true-p yas-minor-mode) (yas-minor-mode 1))
                    (yas-expand-snippet (or insert candidate)))
           (insert (or insert candidate))))
-      (when fate-lsp-completion-replace
-        (delete-char (min (or (plist-get item :after) 0) (- (pos-eol) (point)))))
       ;; Auto-imports and the like arrive after the fact, as in VS Code.
       ;; ponytail: only edits above the completion line are applied; they
       ;; cannot collide with what the user types meanwhile.

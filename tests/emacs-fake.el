@@ -118,6 +118,17 @@
         (funcall exit print 'finished))
       (should (looking-at-p " line")))))
 
+(ert-deftest fake-completion-replaces-what-a-plain-edit-covers ()
+  (fake-with-buffer
+    (goto-char (point-min))
+    (forward-line 2)
+    (let* ((found (fake-type "po"))
+           (exit (plist-get (nthcdr 3 (fate-lsp-completion-at-point)) :exit-function)))
+      (should (equal found '("pop_item")))
+      (insert "p_item")
+      (funcall exit (car found) 'finished)
+      (should (looking-at-p " line")))))
+
 (ert-deftest fake-trigger-character-offers-candidates-without-a-prefix ()
   (fake-with-buffer
     (goto-char (point-max))

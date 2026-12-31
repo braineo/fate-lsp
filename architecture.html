@@ -27,17 +27,17 @@
 <main>
 <div class="page-head">
   <span class="chip">HOW IT IS BUILT</span>
-  <h1>A core between Emacs and the noise.</h1>
-  <p class="lead">Watch what gets through.</p>
+  <h1>10,000 messages a second. 2% CPU.</h1>
+  <p class="lead">The core takes the flood. Emacs gets what matters.</p>
 </div>
 
 <section id="flow" style="padding-top:0">
   <div class="panel">
-    <header><span>live: messages between the three parts</span><span id="f-rate"></span></header>
+    <header><span>live: messages between the three parts</span><span id="f-rate">progress: at most one every 250 ms per server</span></header>
     <div class="pick" role="group" aria-label="What is happening">
       <button type="button" id="f-type" aria-pressed="true">Typing</button>
-      <button type="button" data-noise="0" aria-pressed="true">Quiet servers</button>
-      <button type="button" data-noise="1">10,000 progress reports a second</button>
+      <button type="button" data-noise="0">Quiet servers</button>
+      <button type="button" data-noise="1" aria-pressed="true">10,000 progress reports a second</button>
       <button type="button" data-noise="2">Diagnostics on every key</button>
       <button type="button" id="f-pause" aria-pressed="false" style="margin-left:auto">Pause</button>
     </div>
@@ -51,6 +51,16 @@
     <div><b>Noise stops at the outbox.</b></div>
   </div>
   <p class="fine">The reasoning behind each choice is in the <a href="https://github.com/braineo/fate-lsp/blob/master/docs/DESIGN.md">design notes</a>.</p>
+</section>
+
+<section id="why">
+  <div class="head"><h2>The work leaves Emacs.</h2>
+  <p>One completion, on the only thread Emacs has.</p></div>
+  <div class="panel">
+    <header><span>Emacs's thread →</span><span>CPU when the server floods</span></header>
+    <div id="race" role="img" aria-label="What Emacs's one thread does for one completion. With Eglot and lsp-mode it asks, waits, parses, filters and draws, holding six keys, and reads every message a server sends; a flooding server takes 100% of Emacs's CPU. With lsp-bridge it only sends and draws but still reads every message: 72%. With fate-lsp it sends and draws, the core does the rest, and one message gets through: 2%."></div>
+    <footer><span class="key"><i style="background:var(--accent)"></i>your keys</span><span class="key"><i style="background:var(--slow)"></i>a key held up</span><span class="key"><i style="background:#8089a0"></i>server chatter Emacs reads</span><span>order of work, not to scale; the percentages are measured</span></footer>
+  </div>
 </section>
 
 <section id="quirks">
@@ -112,7 +122,7 @@ servers = ["tsc", { name = "eslint",
   const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
   const C = { accent: css("--accent"), raw: css("--str"), noise: "#8089a0", bad: css("--slow"), fg: css("--fg"),
               quiet: css("--quiet"), faint: css("--faint"), border: css("--border"), dim: css("--bg-dim") };
-  let W = 0, H = 0, typing = true, noise = 0, paused = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  let W = 0, H = 0, typing = true, noise = 1, paused = matchMedia("(prefers-reduced-motion: reduce)").matches;
   let version = 0, parts = [], flashes = [], now = 0, nextKey = 0, burst = 0, round = null;
   let pending = 0, replaced = 0, nextFlush = 0, nextNoise = 0, sentIn = 0, sentOut = 0, popup = 0;
   // Places, as fractions of the canvas.
@@ -245,6 +255,27 @@ servers = ["tsc", { name = "eslint",
 </script>
 
 
+<script>
+// Schematic: the order of work on Emacs's thread, not measured widths. The CPU figures are measured (progress flood).
+(() => {
+  const LANES = [
+    ["Eglot · lsp-mode", "100%", 40, [[11,5,"ask"],[16,18,"wait","soft"],[34,22,"parse"],[56,12,"filter"],[68,6,"draw"]]],
+    ["lsp-bridge", "72%", 40, [[11,5,"send"],[46,5,"draw"]]],
+    ["fate-lsp", "2%", 1, [[11,5,"send"],[46,5,"draw"]], "me"],
+    ["the core", "", 0, [[16,4,"ask","out"],[20,9,"wait","out"],[29,7,"parse","out"],[36,5,"rank","out"],[41,8,"top 100","out"]], "core"],
+  ];
+  document.getElementById("race").innerHTML = LANES.map(([name, cpu, chatter, blocks, cls]) => {
+    const busy = blocks.filter(b => !b[3]);
+    let h = blocks.map(([x, w, t, c]) => `<b class="${c || ""}" style="left:${x}%;width:${w}%">${t}</b>`).join("");
+    for (let i = 0; i < chatter; i++) h += `<s style="left:${chatter > 1 ? 2 + i * 2.4 : 60}%"></s>`;
+    if (cls !== "core") for (let k = 3; k < 100; k += 7) {
+      const b = busy.find(([x, w]) => k >= x && k < x + w);
+      h += `<i class="${b ? "held" : ""}" style="left:${k}%"></i>` + (b ? `<u style="left:${k}%;width:${b[0] + b[1] - k}%"></u>` : "");
+    }
+    return `<div class="lane ${cls || ""}"><span>${name}</span><div class="strip">${h}</div><em>${cpu}</em></div>`;
+  }).join("");
+})();
+</script>
 <footer class="end">
   <a href="index.html">Home</a>
   <a href="features.html">Features</a>

@@ -230,3 +230,20 @@ pre.seq { margin: 0; font: 13px/1.75 var(--mono); color: var(--quiet); overflow-
 @keyframes sweep { from { left: 0; } to { left: 100%; } }
 @media (prefers-reduced-motion: reduce) { .strip::after { animation: none; display: none; } }
 @media (max-width: 760px) { .lane { grid-template-columns: 1fr 56px; } .lane > span { grid-column: 1 / -1; text-align: left !important; } .strip b { font-size: 9px; } }
+
+.stats em { display: block; margin-top: 10px; font: 400 20px var(--display); font-style: normal; color: var(--slow); }
+.hero { padding-top: clamp(40px, 6vw, 72px); }
+
+/* Home hero: the recordings side by side, a bar per key under each. */
+.clip { display: grid; grid-template-columns: repeat(5, 1fr); gap: 10px; margin-top: 44px; text-align: left; cursor: pointer; }
+.pane { margin: 0; border: 1px solid var(--border); border-radius: 10px; overflow: hidden; background: var(--bg-dim); }
+.pane.me { border-color: var(--accent); }
+.pane figcaption { display: flex; justify-content: space-between; align-items: baseline; padding: 10px 12px; font: 13px var(--mono); color: var(--quiet); }
+.pane figcaption b { font-weight: 500; color: var(--fg); white-space: nowrap; } .pane figcaption span { white-space: nowrap; } .pane.me figcaption b { color: var(--accent); }
+.pane figcaption i { font-style: normal; color: var(--slow); font-size: 15px; }
+.pane video { display: block; width: 100%; height: auto; }
+.pane canvas { display: block; width: 100%; height: 64px; border-top: 1px solid var(--border); }
+.pane.base { grid-column: 1 / -1; display: grid; grid-template-columns: 1fr; opacity: .8; }
+.pane.base canvas { height: 40px; }
+.cliptext { margin: 18px 0 0; color: var(--quiet); font-size: 16px; } .cliptext b { color: var(--slow); font-weight: 500; }
+@media (max-width: 900px) { .clip { grid-template-columns: 1fr 1fr; } }

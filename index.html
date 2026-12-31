@@ -3,8 +3,14 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>fate-lsp</title>
-<meta name="description" content="An LSP client for Emacs in which nothing on the keystroke path waits for a language server.">
+<title>fate-lsp · LSP for Emacs without the typing lag</title>
+<meta name="description" content="Completion and errors from a language server, with no typing lag added. An LSP client for Emacs with a Rust core.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://braineo.github.io/fate-lsp/">
+<meta property="og:title" content="fate-lsp: LSP for Emacs without the typing lag">
+<meta property="og:description" content="Completion and errors from a language server, with no typing lag added.">
+<meta property="og:image" content="https://braineo.github.io/fate-lsp/assets/card.png">
+<meta name="twitter:card" content="summary_large_image">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500&family=Newsreader:opsz,wght@6..72,400;6..72,500&display=swap" rel="stylesheet">
@@ -28,46 +34,34 @@
 <div class="hero">
   <span class="chip">LSP FOR EMACS</span>
   <h1>Emacs <em>never waits.</em></h1>
-  <p class="lead">An LSP client with a Rust core.</p>
+  <p class="lead">Completion and errors from a language server, with no typing lag added.</p>
   <div class="cta">
     <a class="pill" href="#install">Install</a>
-    <a class="pill ghost" href="architecture.html">Watch it work</a>
-    <a class="pill ghost" href="https://github.com/braineo/fate-lsp">Source</a>
+    <a class="pill ghost" href="architecture.html">How it works</a>
   </div>
-  <div class="shotwin">
-    <div class="chrome"><i></i><i></i><i></i><span>GNU Emacs 31 · rust-analyzer · src/completion.rs</span></div>
-    <img src="assets/shots/completion.png" width="1136" height="680" alt="Emacs editing a Rust file. A completion popup lists starts_with, strip_prefix and other string methods, with the documentation of the selected one below it.">
-  </div>
+  <div class="clip" id="clip" aria-label="Recordings of five LSP clients typing the same code in a 53,776-line file, with each key's measured delay drawn as a bar under its recording. Keys slower than 50 milliseconds are red."></div>
+  <p class="cliptext">The same typing, recorded. <b>Red is a key you waited for.</b></p>
 </div>
 
 <section id="proof">
-  <div class="head"><h2>As fast as no server.</h2></div>
+  <div class="head"><h2>As fast as no server.</h2>
+  <p>The recording above: TypeScript's 53,776-line checker.ts, 305 keys.</p></div>
   <div class="stats">
-    <div><div class="n">+0</div><p>slow keys in a 53,776-line file. Eglot: +56.</p></div>
-    <div><div class="n">2<small>%</small></div><p>Emacs CPU under 10,000 messages a second. Eglot: 78%.</p></div>
-    <div><div class="n">13<small> ms</small></div><p>from prefix to candidate. lsp-bridge: 127.</p></div>
+    <div><div class="n">0</div><p>slow keys added to Emacs with no server.</p><em>Eglot: 38 · lsp-mode: 201</em></div>
+    <div><div class="n">20<small>%</small></div><p>Emacs CPU, the same as with no server.</p><em>Eglot: 49% · lsp-mode: 74%</em></div>
+    <div><div class="n">7<small> of 7</small></div><p>completions ranked first.</p><em>lsp-mode: 3 of 7</em></div>
   </div>
+  <p class="fine">lsp-bridge and lsp-proxy are close behind here, and lsp-bridge is as fast on mid-size projects; fate-lsp does it with Corfu and standard Emacs. When a server floods, it is the only client whose Emacs stays idle.</p>
   <a class="more" href="speed.html">See every number →</a>
 </section>
 
-<section id="why">
-  <div class="head"><h2>Same popup. Less Emacs.</h2>
-  <p>One completion, on the only thread Emacs has.</p></div>
-  <div class="panel">
-    <header><span>Emacs's thread →</span><span>Emacs CPU, noisy server</span></header>
-    <div id="race" role="img" aria-label="What Emacs's one thread does for one completion. With Eglot and lsp-mode it asks, waits, parses, filters and draws, holding six keys, and reads every message a server sends; a noisy server takes 100% of Emacs's CPU. With lsp-bridge it only sends and draws but still reads every message: 72%. With fate-lsp it sends and draws, the core does the rest, and one message gets through: 2%."></div>
-    <footer><span class="key"><i style="background:var(--accent)"></i>your keys</span><span class="key"><i style="background:var(--slow)"></i>a key held up</span><span class="key"><i style="background:#8089a0"></i>server chatter Emacs reads</span><span>schematic, not to scale</span></footer>
-  </div>
-  <a class="more" href="architecture.html">Watch it move →</a>
-</section>
-
 <section>
-  <div class="head"><h2>Still Emacs.</h2>
-  <p>Corfu. Flymake. Xref. Imenu. ElDoc.</p></div>
+  <div class="head"><h2>Keep your setup.</h2>
+  <p>Corfu, Flymake, Xref, Imenu, ElDoc. Unchanged.</p></div>
   <div class="gallery">
-    <a href="features.html#signature"><figure class="shot"><div class="crop"><img src="assets/shots/signature.png" loading="lazy" width="1136" height="680" alt="Signature help in a popup above a call"></div><figcaption>fate-lsp-signature-popup</figcaption></figure></a>
-    <a href="features.html#peek"><figure class="shot"><div class="crop"><img src="assets/shots/peek.png" loading="lazy" width="1136" height="680" alt="A panel of references under the line of point"></div><figcaption>xref-find-references, peek</figcaption></figure></a>
-    <a href="features.html#calls"><figure class="shot"><div class="crop"><img src="assets/shots/calls.png" loading="lazy" width="1136" height="680" alt="A side window listing callers"></div><figcaption>fate-lsp-incoming-calls</figcaption></figure></a>
+    <a href="features.html#signature"><figure class="shot"><div class="crop"><img src="assets/shots/signature.png" loading="lazy" width="1136" height="680" alt="Signature help in a popup above a call"></div><figcaption>Signature help</figcaption></figure></a>
+    <a href="features.html#peek"><figure class="shot"><div class="crop"><img src="assets/shots/peek.png" loading="lazy" width="1136" height="680" alt="A panel of references under the line of point"></div><figcaption>Peek references</figcaption></figure></a>
+    <a href="features.html#calls"><figure class="shot"><div class="crop"><img src="assets/shots/calls.png" loading="lazy" width="1136" height="680" alt="A side window listing callers"></div><figcaption>Who calls this?</figcaption></figure></a>
   </div>
   <a class="more" href="features.html">See every feature →</a>
 </section>
@@ -75,15 +69,17 @@
 <section id="install">
   <div class="head">
     <h2>Three lines.</h2>
-    <p>Emacs 31.1. The core is offered as a download on first start.</p>
+    <p>Needs Emacs 31.1, on Linux or macOS.</p>
   </div>
   <div class="panel term">
     <header><span>init.el</span><button id="copy" type="button">Copy</button></header>
 <pre id="snippet">(use-package fate-lsp-mode
   <span class="kw">:vc</span> (<span class="kw">:url</span> <span style="color:var(--str)">"https://github.com/braineo/fate-lsp"</span>)
-  <span class="kw">:hook</span> (rust-ts-mode . fate-lsp-mode))</pre>
+  <span class="kw">:hook</span> ((rust-ts-mode python-ts-mode typescript-ts-mode) . fate-lsp-mode))</pre>
   </div>
-  <p class="fine">Server commands, settings and project roots are in the <a href="https://github.com/braineo/fate-lsp#readme">README</a>.</p>
+  <p class="fine">It uses the language servers you already have and installs none: Rust, Python, TypeScript, Go, C and C++, CSS, JSON, YAML and more are set up.
+  The core is a checksum-verified download on first start, once you say yes, or <code>cargo build --release</code>.
+  It binds no keys: <code>M-x fate-lsp-menu</code> shows everything. More in the <a href="https://github.com/braineo/fate-lsp#readme">README</a>.</p>
 </section>
 
 </main>
@@ -100,25 +96,50 @@
 </footer>
 </div>
 
+<script src="assets/clip.js"></script>
 <script>
-// Schematic: the order of work on Emacs's thread, not measured widths. The CPU figures are measured (progress flood).
+// The hero: the recordings, and under each one a bar per key as it is typed (red: over 50 ms).
 (() => {
-  const LANES = [
-    ["Eglot · lsp-mode", "100%", 40, [[11,5,"ask"],[16,18,"wait","soft"],[34,22,"parse"],[56,12,"filter"],[68,6,"draw"]]],
-    ["lsp-bridge", "72%", 40, [[11,5,"send"],[46,5,"draw"]]],
-    ["fate-lsp", "2%", 1, [[11,5,"send"],[46,5,"draw"]], "me"],
-    ["its core", "", 0, [[16,4,"ask","out"],[20,9,"wait","out"],[29,7,"parse","out"],[36,5,"rank","out"],[41,5,"≤100","out"]], "core"],
-  ];
-  document.getElementById("race").innerHTML = LANES.map(([name, cpu, chatter, blocks, cls]) => {
-    const busy = blocks.filter(b => !b[3]);
-    let h = blocks.map(([x, w, t, c]) => `<b class="${c || ""}" style="left:${x}%;width:${w}%">${t}</b>`).join("");
-    for (let i = 0; i < chatter; i++) h += `<s style="left:${chatter > 1 ? 2 + i * 2.4 : 60}%"></s>`;
-    if (cls !== "core") for (let k = 3; k < 100; k += 7) {
-      const b = busy.find(([x, w]) => k >= x && k < x + w);
-      h += `<i class="${b ? "held" : ""}" style="left:${k}%"></i>` + (b ? `<u style="left:${k}%;width:${b[0] + b[1] - k}%"></u>` : "");
+  const root = document.getElementById("clip"), still = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+  const RED = css("--slow"), BLUE = css("--accent"), GREY = "#3d434d", TOP = 300;
+  root.innerHTML = CLIP.clients.map(c => `<figure class="pane ${c.id === "fate" ? "me" : ""} ${c.id === "words" ? "base" : ""}">
+    <figcaption><b>${c.name}</b><span><i>0</i> slow</span></figcaption>
+    ${c.id === "words" ? "" : `<video muted playsinline preload="auto" src="assets/clip/${c.id}.mp4"></video>`}
+    <canvas></canvas></figure>`).join("");
+  const panes = [...root.children], vids = panes.map(p => p.querySelector("video")).filter(Boolean);
+  let t = still ? CLIP.dur : 0;
+  function draw() {
+    panes.forEach((p, n) => {
+      const c = CLIP.clients[n], cv = p.querySelector("canvas"), g = cv.getContext("2d"), dpr = devicePixelRatio || 1;
+      const W = cv.clientWidth, H = cv.clientHeight;
+      if (cv.width !== W * dpr) { cv.width = W * dpr; cv.height = H * dpr; }
+      g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, W, H);
+      let slow = 0; const bw = Math.max(1, W / c.keys.length - 0.5);
+      for (const [at, ms] of c.keys) {
+        if (at > t) break;
+        const h = Math.max(1.5, Math.sqrt(Math.min(ms, TOP) / TOP) * H);   // square root, so quick keys stay visible
+        g.fillStyle = ms > 50 ? RED : c.id === "fate" ? BLUE : GREY; if (ms > 50) slow++;
+        g.fillRect(at / CLIP.dur * W, H - h, bw, h);
+      }
+      p.querySelector("i").textContent = slow;
+    });
+  }
+  // The first video is the clock: the bars and the other videos follow it.
+  const lead = vids[0];
+  function frame() {
+    if (!still) {
+      t = lead.currentTime;
+      vids.forEach(v => { if (v !== lead && !v.ended && Math.abs(v.currentTime - t) > 0.25) v.currentTime = t; });
     }
-    return `<div class="lane ${cls || ""}"><span>${name}</span><div class="strip">${h}</div><em>${cpu}</em></div>`;
-  }).join("");
+    draw(); requestAnimationFrame(frame);
+  }
+  const start = () => vids.forEach(v => { v.currentTime = 0; v.play().catch(() => {}); });
+  lead.addEventListener("ended", () => setTimeout(start, 2500));   // hold the finished bars, then again
+  root.onclick = () => vids.forEach(v => lead.paused ? v.play().catch(() => {}) : v.pause());
+  if (still) vids.forEach(v => v.addEventListener("loadedmetadata", () => { v.currentTime = Math.max(0, v.duration - 0.1); }));
+  else start();
+  addEventListener("resize", draw); requestAnimationFrame(frame);
 })();
 </script>
 <script>

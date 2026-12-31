@@ -29,11 +29,11 @@
   <div class="head">
     <span class="chip">BENCHMARK</span>
     <h1>Typing, measured.</h1>
-    <p>One bar, one key. Taller is slower.</p>
+    <p>305 keys. One bar each. Taller is slower.</p>
   </div>
 
   <div class="panel">
-    <header><span>TypeScript's checker.ts · tsc --lsp</span><span>bar height = key to screen</span></header>
+    <header><span>TypeScript's checker.ts · tsc --lsp</span><span>key to screen · square-root scale, clipped at 600 ms</span></header>
     <canvas id="scope" role="img" aria-label="Three rows of bars, one bar per key typed in the same session. fate-lsp: 21 of 305 keys over 50 milliseconds, worst 268. Eglot: 77 over 50, worst 567. lsp-mode with lsp-ui: 90 over 50, worst 2,081."></canvas>
     <footer>
       <span class="key"><i style="background:var(--accent)"></i>fate-lsp</span>
@@ -53,9 +53,10 @@
     <div class="board" id="ex-bars" aria-live="polite"></div>
     <footer><span id="ex-note"></span></footer>
   </div>
-  <div class="panel codep" style="margin-top:48px"><header><span>run it yourself</span></header><pre>python3 bench/type_bench.py fate 30 mylabel   <span class="cm"># client, warm-up seconds, label</span>
+  <div class="panel codep" style="margin-top:48px"><header><span>run it yourself · as committed this runs the Rust session; the other scripts are not published yet</span></header><pre>python3 bench/type_bench.py fate 30 mylabel   <span class="cm"># client, warm-up seconds, label</span>
 <span class="cm"># clients: words fate eglot eglot-booster lsp-mode lsp-mode-booster lsp-proxy lsp-bridge</span></pre></div>
-  <p class="fine">One run per figure, one machine, terminal Emacs 31. Emacs CPU leaves out helper processes.
+  <p class="fine">One run per figure, one machine, terminal Emacs 31. Emacs CPU leaves out helper processes (fate-lsp's core, lsp-bridge's Python, the booster).
+  The booster made Eglot and lsp-mode slower on checker.ts; why was not investigated. The project's dependencies were not installed. lsp-mode ran its own defaults.
   The method and the limits of these numbers are in <a href="https://github.com/braineo/fate-lsp/blob/master/docs/BENCHMARK.md">the benchmark notes</a>.</p>
 </section>
 

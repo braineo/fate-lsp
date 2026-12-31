@@ -73,6 +73,26 @@
     (should-error (fate-lsp-rename "nope") :type 'user-error)
     (should (= 1 (length (fake-log "textDocument/rename"))))))
 
+(ert-deftest fake-symbol-trail ()
+  "The symbols around point come without waiting, and again after a change."
+  (fake-with-buffer
+    (let ((refreshed 0))
+      (goto-char (point-min))
+      (forward-line 1)
+      ;; Whoever asks first, everyone who asked is told.
+      (should-not (fate-lsp-symbol-trail))
+      (should-not (fate-lsp-symbol-trail (lambda () (cl-incf refreshed))))
+      (should (fake-wait (lambda () (= refreshed 1))))
+      (should (equal (fate-lsp-symbol-trail)
+                     `((:name "Outer" :kind "Class" :point 5)
+                       (:name "inner" :kind "Method" :point ,(pos-bol)))))
+      (goto-char (point-max))
+      (should-not (fate-lsp-symbol-trail))
+      (should (= 1 (length (fake-log "textDocument/documentSymbol"))))
+      (insert "x")
+      (fate-lsp-symbol-trail (lambda () (cl-incf refreshed)))
+      (should (fake-wait (lambda () (= refreshed 2)))))))
+
 (ert-deftest fake-highlight-marks-occurrences ()
   (fake-with-buffer
     (fate-lsp-highlight-mode 1)

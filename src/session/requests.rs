@@ -221,10 +221,9 @@ impl Session {
                 "code-action" => {
                     // ponytail: diagnostics keep the range the server last reported;
                     // they are not shifted by edits made since.
-                    let overlapping: Vec<&Value> = doc
-                        .raw_diagnostics
-                        .get(&server)
-                        .into_iter()
+                    let overlapping: Vec<&Value> = [false, true]
+                        .iter()
+                        .filter_map(|pulled| doc.raw_diagnostics.get(&(server, *pulled)))
                         .flatten()
                         .filter(|d| {
                             let key = |p: &Value| (p["line"].as_u64(), p["character"].as_u64());

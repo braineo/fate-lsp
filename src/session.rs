@@ -71,6 +71,10 @@ pub struct Session {
     outbox: HashMap<String, (Instant, ToEmacs)>,
     /// Documents due a textDocument/diagnostic pull, and when.
     pulls: HashMap<String, Instant>,
+    /// Pushed diagnostics of files that are not open, by server and URI. A
+    /// server says them once (rust-analyzer: cargo's), so they are kept for
+    /// when the file is opened.
+    parked: HashMap<(usize, String), Value>,
     jobs: Vec<requests::Job>,
     /// The code actions last listed for Emacs, by index.
     actions: Vec<(usize, Value)>,
@@ -102,6 +106,7 @@ impl Session {
             reported: HashSet::default(),
             outbox: HashMap::new(),
             pulls: HashMap::new(),
+            parked: HashMap::new(),
             jobs: vec![],
             actions: vec![],
             applies: HashMap::new(),
@@ -416,7 +421,11 @@ impl Session {
             json!({"textDocument": {"uri": doc.uri.as_str(), "languageId": doc.language, "version": doc.version, "text": doc.text.to_string()}}),
         );
         doc.opened_on.insert(server);
+        let uri = doc.uri.to_string();
         self.schedule_pull(path);
+        if let Some(items) = self.parked.remove(&(server, uri.clone())) {
+            self.diagnostics(server, &json!({"uri": uri, "diagnostics": items}));
+        }
     }
 
     fn change(&mut self, path: &str, version: i32, start: Pos, end: Pos, text: &str) {
@@ -456,9 +465,15 @@ impl Session {
     }
 
     fn close(&mut self, path: &str) {
-        let Some(doc) = self.docs.remove(path) else {
+        let Some(mut doc) = self.docs.remove(path) else {
             return;
         };
+        for ((id, pulled), items) in doc.raw_diagnostics.drain() {
+            if !pulled && !items.is_empty() {
+                self.parked
+                    .insert((id, doc.uri.to_string()), Value::Array(items));
+            }
+        }
         for id in &doc.opened_on {
             self.servers[*id].notify(
                 "textDocument/didClose",
@@ -925,10 +940,19 @@ impl Session {
 
     fn diagnostics(&mut self, server: usize, params: &Value) {
         let utf8 = self.servers[server].utf8;
-        let Some(doc) = params["uri"]
-            .as_str()
-            .and_then(|uri| self.docs.values_mut().find(|d| d.uri.as_str() == uri))
-        else {
+        let Some(uri) = params["uri"].as_str() else {
+            return;
+        };
+        let Some(doc) = self.docs.values_mut().find(|d| d.uri.as_str() == uri) else {
+            let key = (server, uri.to_string());
+            if params["diagnostics"]
+                .as_array()
+                .is_some_and(|d| !d.is_empty())
+            {
+                self.parked.insert(key, params["diagnostics"].clone());
+            } else {
+                self.parked.remove(&key);
+            }
             return;
         };
         if !doc.allows(server, DIAGNOSTICS) {
@@ -941,9 +965,9 @@ impl Session {
             return; // computed for text the user has already changed
         }
         let items = convert_diagnostics(doc, utf8, &params["diagnostics"]);
-        doc.diagnostics.insert(server, items);
+        doc.diagnostics.insert((server, false), items);
         doc.raw_diagnostics.insert(
-            server,
+            (server, false),
             params["diagnostics"]
                 .as_array()
                 .cloned()
@@ -1011,9 +1035,9 @@ impl Session {
             self.servers[server].log(format!("textDocument/diagnostic failed: {error}"));
         } else if message["result"]["kind"] != "unchanged" {
             let items = convert_diagnostics(doc, utf8, &message["result"]["items"]);
-            doc.diagnostics.insert(server, items);
+            doc.diagnostics.insert((server, true), items);
             doc.raw_diagnostics.insert(
-                server,
+                (server, true),
                 message["result"]["items"]
                     .as_array()
                     .cloned()
@@ -1030,15 +1054,15 @@ impl Session {
         let mut items: Vec<Diag> = doc
             .servers
             .iter()
-            .filter_map(|id| doc.diagnostics.get(id))
+            .flat_map(|id| [(*id, false), (*id, true)])
+            .filter_map(|key| doc.diagnostics.get(&key))
             .flatten()
             .cloned()
             .collect();
         items.sort_by_key(|d| (d.start, d.sev));
         let key = format!("diagnostics:{path}");
         if items == doc.sent_diagnostics {
-            self.outbox.remove(&key); // back to what Emacs already shows
-            return;
+            return; // Emacs shows them, or the message that says so is queued
         }
         // `sent_diagnostics` is updated here, not at flush: the queued message
         // can only be replaced by a newer one, never lost.
@@ -1067,11 +1091,14 @@ impl Session {
         for path in &paths {
             let doc = self.docs.get_mut(path).expect("listed above");
             doc.opened_on.remove(&id);
-            doc.diagnostics.remove(&id);
-            doc.raw_diagnostics.remove(&id);
+            for pulled in [false, true] {
+                doc.diagnostics.remove(&(id, pulled));
+                doc.raw_diagnostics.remove(&(id, pulled));
+            }
             doc.pulling.remove(&id);
             self.schedule_diagnostics(path);
         }
+        self.parked.retain(|(server, _), _| *server != id);
         self.jobs_lost_server(id);
         self.actions.retain(|(server, _)| *server != id);
         self.outbox.remove(&format!("progress:{id}"));

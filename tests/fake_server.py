@@ -10,6 +10,7 @@ import json, re, sys, time
 name, encoding, log_path = sys.argv[1:4]
 log = open(log_path, "a", buffering=1)
 docs = {}
+pushed = set()
 next_id = [0]
 
 
@@ -58,13 +59,18 @@ def rng(line_no, line, start, end):
     return {"start": {"line": line_no, "character": column(line, start)}, "end": {"line": line_no, "character": column(line, end)}}
 
 
+def diagnostic(line, message):
+    return {"range": {"start": {"line": line, "character": 0}, "end": {"line": line, "character": 3}}, "severity": 2, "message": message}
+
+
 def handle(method, params):
     uri = params.get("textDocument", {}).get("uri") if isinstance(params, dict) else None
     position = params.get("position") if isinstance(params, dict) else None
     if method == "initialize":
         return {"capabilities": {
             "positionEncoding": encoding, "textDocumentSync": {"openClose": True, "change": 2, "save": {"includeText": True}},
-            "hoverProvider": True, "documentHighlightProvider": True, "documentFormattingProvider": True,
+            "hoverProvider": True, "documentHighlightProvider": True, "documentSymbolProvider": True,
+            **({"diagnosticProvider": {"interFileDependencies": False, "workspaceDiagnostics": False}} if name == "rusty" else {}), "documentFormattingProvider": True,
             "renameProvider": {"prepareProvider": True}, "codeActionProvider": True,
             "executeCommandProvider": {"commands": ["fake.applyEdit", "fake.crash", "fake.silent"]}}}
     if method == "textDocument/hover":
@@ -103,6 +109,13 @@ def handle(method, params):
         if params["newName"] == "movefile":
             changes.append({"kind": "rename", "oldUri": uri, "newUri": uri + ".moved"})
         return {"documentChanges": changes}
+    if method == "textDocument/diagnostic":
+        return {"kind": "full", "items": [diagnostic(1, "pulled")]}
+    if method == "textDocument/documentSymbol":
+        # The whole first two lines are a class, and the second a method in it.
+        at = lambda l0, c0, l1, c1: {"start": {"line": l0, "character": c0}, "end": {"line": l1, "character": c1}}
+        return [{"name": "Outer", "kind": 5, "range": at(0, 0, 2, 0), "selectionRange": at(0, 4, 0, 8),
+                 "children": [{"name": "inner", "kind": 6, "range": at(1, 0, 1, 19), "selectionRange": at(1, 0, 1, 5)}]}]
     if method == "textDocument/documentHighlight":
         word = word_at(uri, position)
         if not word:
@@ -161,6 +174,10 @@ def dispatch(message):
     method, params = message.get("method"), message.get("params") or {}
     if method == "textDocument/didOpen":
         docs[params["textDocument"]["uri"]] = params["textDocument"]["text"]
+        if name == "rusty" and params["textDocument"]["uri"] not in pushed:  # as rust-analyzer: cargo's are pushed once, its own are pulled
+            pushed.add(params["textDocument"]["uri"])
+            for _ in range(2):  # saying the same again takes nothing back
+                send({"method": "textDocument/publishDiagnostics", "params": {"uri": params["textDocument"]["uri"], "diagnostics": [diagnostic(0, "pushed")]}})
     elif method == "textDocument/didChange":
         uri = params["textDocument"]["uri"]
         for change in params["contentChanges"]:

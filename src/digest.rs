@@ -205,6 +205,19 @@ pub fn symbols(doc: &Document, result: &Value, utf8: bool) -> Value {
             &symbol["location"]["range"]
         };
         let start = &range["start"];
+        // All of the symbol, where `pos` is its name.
+        let whole = if symbol["range"].is_object() {
+            &symbol["range"]
+        } else {
+            range
+        };
+        let at = |p: &Value| {
+            doc.from_lsp(
+                p["line"].as_u64().unwrap_or(0).fit(),
+                p["character"].as_u64().unwrap_or(0).fit(),
+                utf8,
+            )
+        };
         let children: Vec<Value> = symbol["children"]
             .as_array()
             .into_iter()
@@ -215,7 +228,9 @@ pub fn symbols(doc: &Document, result: &Value, utf8: bool) -> Value {
             "name": symbol["name"].as_str().unwrap_or_default(),
             "kind": symbol["kind"].as_u64().unwrap_or(0),
             "container": symbol["containerName"].as_str(),
-            "pos": doc.from_lsp(start["line"].as_u64().unwrap_or(0).fit(), start["character"].as_u64().unwrap_or(0).fit(), utf8),
+            "pos": at(start),
+            "from": at(&whole["start"]),
+            "to": at(&whole["end"]),
             "children": children,
         })
     }

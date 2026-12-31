@@ -33,7 +33,8 @@ Status: early, usable. With several servers per language:
 No keys are bound, except `M-n` and `M-p` while a signature popup with
 several overloads is shown. [docs/VSCODE.md](docs/VSCODE.md) compares the behaviour
 with VS Code and lists what is missing. Everything else is listed, per buffer, by `M-x fate-lsp-describe`
-as "not implemented in fate-lsp yet". See [docs/DESIGN.md](docs/DESIGN.md).
+as "not implemented in fate-lsp yet". See [docs/DESIGN.md](docs/DESIGN.md). [docs/CLIENTS.md](docs/CLIENTS.md) lists the features of VS Code,
+fate-lsp, lsp-bridge, lsp-mode, Eglot and lsp-proxy side by side.
 
 ## Install
 

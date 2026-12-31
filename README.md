@@ -118,3 +118,8 @@ runs the Rust unit tests, the core against a fake language server
 language server. `tests/e2e-rust.el` runs every feature against
 rust-analyzer on a project you point it at, and
 `tools/vscode-compare/run.py` compares answers with VS Code.
+
+`tests/live.py` drives a real Emacs frame from outside, through emacsclient:
+commands are run by their keys, prompts are answered with keys, and real
+servers answer. It covers settings and the formatter choice; see its
+docstring for the arguments. Run it after a change that a person would see.

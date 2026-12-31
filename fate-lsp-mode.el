@@ -471,32 +471,72 @@ for them briefly, giving up as soon as the user types."
 
 (defun fate-lsp--apply-text-edits (edits)
   "Apply EDITS, a list of (:start :end :text), as one undo step."
-  (let ((marked (mapcar (lambda (e)
-                          (list (copy-marker (fate-lsp--point (plist-get e :start)))
-                                (copy-marker (fate-lsp--point (plist-get e :end)) t)
-                                (plist-get e :text)))
-                        edits))
-        (group (prepare-change-group)))
-    ;; Last first: inserts at one position then end up in the order given.
-    (pcase-dolist (`(,beg ,end ,text) (nreverse marked))
+  (let* ((index 0)
+         (located (mapcar (lambda (e)
+                            (list (fate-lsp--point (plist-get e :start))
+                                  (fate-lsp--point (plist-get e :end))
+                                  (cl-incf index)
+                                  (plist-get e :text)))
+                          edits))
+         (group (prepare-change-group)))
+    ;; From the end of the buffer backwards, so no edit moves one still to
+    ;; come.  At one position the later edit goes first: inserts then end up
+    ;; in the order the server gave.
+    (pcase-dolist (`(,beg ,end ,_ ,text)
+                   (sort located (lambda (a b)
+                                   (cl-loop for x in a for y in b
+                                            unless (= x y) return (> x y)))))
       (save-excursion
         ;; Keeps point and markers sensible when a formatter replaces a lot.
         (if (>= emacs-major-version 31)
             (replace-region-contents beg end text)
-          (replace-region-contents beg end (lambda () text))))
-      (set-marker beg nil)
-      (set-marker end nil))
+          (replace-region-contents beg end (lambda () text)))))
     (undo-amalgamate-change-group group)))
 
+(defun fate-lsp--apply-file-operation (change)
+  "Create, rename or delete a file as CHANGE says."
+  (let ((path (plist-get change :path))
+        (overwrite (plist-get change :overwrite))
+        (lenient (plist-get change :lenient)))
+    (pcase (plist-get change :op)
+      ("create"
+       (when (or overwrite (not (file-exists-p path)))
+         (make-directory (file-name-directory path) t)
+         (write-region "" nil path nil 'silent)))
+      ("rename"
+       (let ((from (plist-get change :from)))
+         (unless (and (file-exists-p path) lenient (not overwrite))
+           (make-directory (file-name-directory path) t)
+           (rename-file from path overwrite)
+           ;; A buffer visiting the file follows it; the core is told through
+           ;; the mode.  ponytail: buffers under a renamed directory do not.
+           (when-let* ((buffer (get-file-buffer from)))
+             (with-current-buffer buffer
+               (let ((managed fate-lsp-mode))
+                 (when managed (fate-lsp-mode -1))
+                 (set-visited-file-name path t t)
+                 (when managed (fate-lsp-mode 1))))))))
+      ("delete"
+       (cond
+        ((not (file-exists-p path))
+         (unless lenient (error "%s does not exist" path)))
+        ;; Never silently: a server decided this, not the user.
+        ((not (y-or-n-p (format "fate-lsp: delete %s? " (abbreviate-file-name path))))
+         (error "Deleting %s was declined" path))
+        ((file-directory-p path) (delete-directory path (plist-get change :recursive) t))
+        (t (delete-file path t))))
+      (op (error "Unknown file operation %s" op)))))
+
 (defun fate-lsp--apply-edit (edit)
-  "Apply the workspace EDIT.  Return the number of files changed.
-Signal an error, changing nothing, if it needs something we cannot do."
-  (when-let* ((unsupported (plist-get edit :unsupported)))
-    (error "It wants to %s" (string-join unsupported ", ")))
-  (dolist (file (plist-get edit :files))
-    (with-current-buffer (find-file-noselect (plist-get file :path))
-      (fate-lsp--apply-text-edits (plist-get file :edits))))
-  (length (plist-get edit :files)))
+  "Apply the workspace EDIT, in order.  Return the number of files touched.
+An error stops it; what was applied before stays, as the servers were told."
+  (let ((changes (plist-get edit :changes)))
+    (dolist (change changes)
+      (if (plist-get change :op)
+          (fate-lsp--apply-file-operation change)
+        (with-current-buffer (find-file-noselect (plist-get change :path))
+          (fate-lsp--apply-text-edits (plist-get change :edits)))))
+    (length changes)))
 
 (defun fate-lsp--edit-callback (what)
   "Return a request callback that applies the edit it receives."
@@ -504,7 +544,7 @@ Signal an error, changing nothing, if it needs something we cannot do."
     (lambda (edit failure)
       (cond (failure (message "fate-lsp: %s: %s" what failure))
             ((/= version fate-lsp--version) (message "fate-lsp: %s dropped, the buffer changed" what))
-            ((null (plist-get edit :files)) (message "fate-lsp: %s: nothing to change" what))
+            ((null (plist-get edit :changes)) (message "fate-lsp: %s: nothing to change" what))
             (t (message "fate-lsp: %s changed %d file(s)" what (fate-lsp--apply-edit edit)))))))
 
 (defun fate-lsp-rename (name)

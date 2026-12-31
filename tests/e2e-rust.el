@@ -3,6 +3,9 @@
 ;; usage: E2E_FILE=/some/cargo/project/src/file.rs E2E_FN=some_method \
 ;;        emacs -Q --batch -L . -l tests/e2e-rust.el
 ;; E2E_FN names a method defined in E2E_FILE that is called at least once.
+;; With E2E_INLINE_MOD=/project/src/x.rs, a file containing "mod tests {", the
+;; "Extract module to file" action is run on it too; the file it creates is
+;; removed again.
 ;; The file is edited in memory only and never saved.
 
 (require 'fate-lsp-mode)
@@ -107,4 +110,30 @@
   (when (getenv "E2E_TRACE")
     (with-current-buffer " *fate-lsp stderr*" (write-region nil nil (getenv "E2E_TRACE"))))
   (set-buffer-modified-p nil)
+
+  (when-let* ((file (getenv "E2E_INLINE_MOD"))
+              (created (concat (file-name-sans-extension file) "/tests.rs")))
+    (switch-to-buffer (find-file-noselect file))
+    (fate-lsp-mode 1)
+    (e2e-wait "second buffer ready" (lambda () (fate-lsp--feature-p "code-action")))
+    (goto-char (point-min))
+    (search-forward "mod tests {")
+    (backward-char 4)
+    (unwind-protect
+        (progn
+          (cl-letf (((symbol-function 'completing-read)
+                     (lambda (_ choices &rest _)
+                       (car (cl-find-if (lambda (c) (string-match-p "module to file" (car c))) choices)))))
+            (fate-lsp-code-actions (point) (point)))
+          (e2e-wait "code action that creates a file"
+                    (lambda () (and (file-exists-p created)
+                                    (save-excursion (goto-char (point-min))
+                                                    (re-search-forward "^mod tests;" nil t)))))
+          (e2e-check "new file has the module body"
+                     (with-current-buffer (find-file-noselect created) (> (buffer-size) 20))))
+      (when-let* ((buffer (get-file-buffer created)))
+        (with-current-buffer buffer (set-buffer-modified-p nil) (kill-buffer)))
+      (when (file-exists-p created) (delete-file created))
+      (ignore-errors (delete-directory (file-name-directory created)))
+      (set-buffer-modified-p nil)))
   (kill-emacs (min e2e-failures 1)))

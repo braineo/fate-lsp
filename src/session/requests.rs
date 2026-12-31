@@ -232,7 +232,7 @@ impl Session {
                 None => Value::Null,
             },
             "formatting" | "range-formatting" => match first {
-                Some((_, edits, utf8)) => json!({"files": [{"path": job.path, "edits": digest::text_edits(&mut texts, &job.path, edits, *utf8)}], "unsupported": []}),
+                Some((_, edits, utf8)) => json!({"changes": [{"path": job.path, "edits": digest::text_edits(&mut texts, &job.path, edits, *utf8)}]}),
                 None => Value::Null,
             },
             "code-action" => {

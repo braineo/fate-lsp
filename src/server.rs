@@ -180,7 +180,7 @@ impl Server {
                 "window": {"workDoneProgress": true},
                 "workspace": {
                     "applyEdit": true,
-                    "workspaceEdit": {"documentChanges": true},
+                    "workspaceEdit": {"documentChanges": true, "resourceOperations": ["create", "rename", "delete"], "failureHandling": "abort"},
                     "configuration": true,
                     "workspaceFolders": true,
                     "symbol": {"dynamicRegistration": true},

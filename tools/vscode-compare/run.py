@@ -83,10 +83,10 @@ def sig():
     s = q("signature-help", spec["sig"]); return {"label": s["label"], "param": s["param"]}
 t("signature-help", sig)
 t("inlay-hint", lambda: [[h["pos"][0], h["pos"][1], h["text"]] for h in q("inlay-hint", [0, 0], [80, 0]) or []])
-t("rename", lambda: [[f["path"], [e["start"] + e["end"] + [e["text"]] for e in f["edits"]]] for f in q("rename", spec["p0"], args={"name": "on_note"})["files"]])
+t("rename", lambda: [[f["path"], [e["start"] + e["end"] + [e["text"]] for e in f["edits"]]] for f in q("rename", spec["p0"], args={"name": "on_note"})["changes"]])
 t("code-action", lambda: [[a["title"], a["kind"]] for a in q("code-action", spec["p0"], spec["p0"]) or []])
 def fmt():
-    r = q("formatting", args={"tabSize": 4, "insertSpaces": True}); return len(r["files"][0]["edits"]) if r else 0
+    r = q("formatting", args={"tabSize": 4, "insertSpaces": True}); return len(r["changes"][0]["edits"]) if r else 0
 t("formatting", fmt)
 change([spec["line"], 0], [spec["line"], 0], spec["insert"]); time.sleep(1.5)
 def comp():

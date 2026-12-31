@@ -128,34 +128,47 @@ pub fn text_edits(texts: &mut Texts, path: &str, edits: &Value, utf8: bool) -> V
         .collect()
 }
 
-/// A WorkspaceEdit as {files: [{path, edits}], unsupported: [..]}.
-/// File create/rename/delete operations are reported, never silently dropped.
+/// A WorkspaceEdit as {changes: [..]}, to be applied in order. An entry is
+/// {path, edits} or a file operation: {op: "create", path, overwrite, lenient},
+/// {op: "rename", from, path, overwrite, lenient} or
+/// {op: "delete", path, recursive, lenient}. `lenient` means a file that is
+/// already there (or already gone) is not an error.
 pub fn workspace_edit(texts: &mut Texts, edit: &Value, utf8: bool) -> Value {
-    let mut files: Vec<(String, Vec<Value>)> = vec![];
-    let mut unsupported = vec![];
-    let mut add = |path: String, edits: Vec<Value>| match files.iter_mut().find(|(p, _)| *p == path) {
-        Some((_, existing)) => existing.extend(edits),
-        None => files.push((path, edits)),
-    };
-    if let Some(changes) = edit["documentChanges"].as_array() {
-        for change in changes {
-            if let Some(kind) = change["kind"].as_str() {
-                unsupported.push(format!("{kind} file"));
-            } else if let Some(path) = path_of(&change["textDocument"]["uri"]) {
-                let edits = text_edits(texts, &path, &change["edits"], utf8);
-                add(path, edits);
+    let mut changes: Vec<Value> = vec![];
+    // All text edits for one file refer to the text as it is now, so they are
+    // kept together even when the server splits them up.
+    fn add(changes: &mut Vec<Value>, path: String, edits: Vec<Value>) {
+        match changes.iter_mut().find(|c| c["op"].is_null() && c["path"] == path.as_str()) {
+            Some(existing) => existing["edits"].as_array_mut().expect("edits entry").extend(edits),
+            None => changes.push(json!({"path": path, "edits": edits})),
+        }
+    }
+    if let Some(list) = edit["documentChanges"].as_array() {
+        for change in list {
+            let options = &change["options"];
+            let file = |key: &str| path_of(&change[key]);
+            match change["kind"].as_str() {
+                None => {
+                    if let Some(path) = path_of(&change["textDocument"]["uri"]) {
+                        let edits = text_edits(texts, &path, &change["edits"], utf8);
+                        add(&mut changes, path, edits);
+                    }
+                }
+                Some("create") => changes.extend(file("uri").map(|path| json!({"op": "create", "path": path, "overwrite": options["overwrite"] == true, "lenient": options["ignoreIfExists"] == true}))),
+                Some("rename") => changes.extend(file("oldUri").zip(file("newUri")).map(|(from, path)| json!({"op": "rename", "from": from, "path": path, "overwrite": options["overwrite"] == true, "lenient": options["ignoreIfExists"] == true}))),
+                Some("delete") => changes.extend(file("uri").map(|path| json!({"op": "delete", "path": path, "recursive": options["recursive"] == true, "lenient": options["ignoreIfNotExists"] == true}))),
+                Some(other) => changes.push(json!({"op": other})), // Emacs refuses what it does not know
             }
         }
-    } else if let Some(changes) = edit["changes"].as_object() {
-        for (uri, edits) in changes {
+    } else if let Some(map) = edit["changes"].as_object() {
+        for (uri, edits) in map {
             if let Some(path) = path_of(&json!(uri)) {
                 let edits = text_edits(texts, &path, edits, utf8);
-                add(path, edits);
+                add(&mut changes, path, edits);
             }
         }
     }
-    let files: Vec<Value> = files.into_iter().map(|(path, edits)| json!({"path": path, "edits": edits})).collect();
-    json!({"files": files, "unsupported": unsupported})
+    json!({"changes": changes})
 }
 
 /// DocumentSymbol[] (nested) or SymbolInformation[] (flat) for one document.
@@ -241,15 +254,22 @@ mod tests {
     }
 
     #[test]
-    fn workspace_edit_groups_files_and_reports_file_operations() {
+    fn workspace_edit_keeps_order_and_groups_text_edits() {
         let docs = HashMap::new();
+        let insert = |text: &str| json!({"textDocument": {"uri": "file:///nonexistent/a.rs", "version": 1}, "edits": [{"range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 0}}, "newText": text}]});
         let edit = json!({"documentChanges": [
-            {"textDocument": {"uri": "file:///nonexistent/a.rs", "version": 1}, "edits": [{"range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 0}}, "newText": "x"}]},
+            {"kind": "create", "uri": "file:///nonexistent/a.rs", "options": {"ignoreIfExists": true}},
+            insert("x"),
             {"kind": "rename", "oldUri": "file:///a", "newUri": "file:///b"},
+            insert("y"),
+            {"kind": "delete", "uri": "file:///c", "options": {"recursive": true}},
         ]});
         let out = workspace_edit(&mut Texts::new(&docs), &edit, true);
-        assert_eq!(out["files"][0]["path"], "/nonexistent/a.rs");
-        assert_eq!(out["files"][0]["edits"][0]["text"], "x");
-        assert_eq!(out["unsupported"], json!(["rename file"]));
+        let changes = out["changes"].as_array().unwrap();
+        assert_eq!(changes.len(), 4);
+        assert_eq!(changes[0], json!({"op": "create", "path": "/nonexistent/a.rs", "overwrite": false, "lenient": true}));
+        assert_eq!(changes[1]["edits"].as_array().unwrap().len(), 2);
+        assert_eq!((&changes[2]["from"], &changes[2]["path"]), (&json!("/a"), &json!("/b")));
+        assert_eq!(changes[3]["recursive"], true);
     }
 }

@@ -16,8 +16,8 @@ Status: early, usable. With several servers per language:
 |---|---|
 | Completion with fuzzy matching, snippets, documentation, auto-import | `completion-at-point-functions` (Corfu, built-in) |
 | Diagnostics, pushed and pulled | Flycheck or Flymake; shown once typing pauses (`fate-lsp-diagnostics-delay`) |
-| Documentation of the thing at point | `fate-lsp-hover`: a popup at point (with [posframe](https://github.com/tumashu/posframe)), else a window |
-| Signature help | a popup above the call, opened by `(` or `,`, with the parameter's and the function's documentation; `M-n`/`M-p` go through overloads while it is shown. Without posframe, or with `fate-lsp-signature-popup` off: one line in ElDoc |
+| Documentation of the thing at point | `fate-lsp-hover`: a popup at point, drawn with [posframe](https://github.com/tumashu/posframe); a window in a terminal |
+| Signature help | a popup above the call, opened by `(` or `,`, with the parameter's and the function's documentation; `M-n`/`M-p` go through overloads while it is shown. In a terminal, or with `fate-lsp-signature-popup` off: one line in ElDoc |
 | Who calls a function, what it calls | `fate-lsp-incoming-calls`, `fate-lsp-outgoing-calls`, shown by Xref |
 | Definition, references, workspace symbols | Xref (`M-.`, `M-?`, `xref-find-apropos`) |
 | Implementation, type definition, declaration | `fate-lsp-find-implementation`, `-type-definition`, `-declaration` |
@@ -42,6 +42,10 @@ as "not implemented in fate-lsp yet". See [docs/DESIGN.md](docs/DESIGN.md).
   :vc (:url "https://github.com/braineo/fate-lsp")
   :hook (rust-ts-mode . fate-lsp-mode))
 ```
+
+Needs Emacs 31.1. posframe is installed with it. Documentation is rendered
+by the built-in `markdown-ts-mode`, which needs the `markdown` and
+`markdown-inline` tree-sitter grammars; without them it is shown as written.
 
 The core is a Rust program. The first time the mode starts it offers to
 download the prebuilt one for your system from the GitHub release (Linux
@@ -222,7 +226,7 @@ is ignored.
 ## Working on fate-lsp
 
 Needs a nightly Rust toolchain (edition 2024 and a few recent library
-functions), Emacs 29.1 or later, and Python 3. `make` formats, lints
+functions), Emacs 31.1 or later, and Python 3. `make` formats, lints
 (clippy with warnings as errors, and `typos`) and runs the tests below.
 [docs/DESIGN.md](docs/DESIGN.md) explains the structure, says what is built
 and what is not, and ends with the order of the next work.

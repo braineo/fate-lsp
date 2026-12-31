@@ -1,6 +1,6 @@
 ;;; fate-lsp-mode.el --- LSP client that never blocks typing  -*- lexical-binding: t -*-
 
-;; Package-Requires: ((emacs "29.1"))
+;; Package-Requires: ((emacs "31.1") (posframe "1.4.0"))
 ;; Version: 0.1.0
 ;; SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -158,8 +158,8 @@ LEVEL is 1 for an error, 2 for a warning; a server that is fine is absent.")
 (defvar fate-lsp-semantic-tokens-mode)
 (defvar fate-lsp-highlight-mode)
 (defvar imenu-create-index-function)
-(defvar markdown-fontify-code-blocks-natively)
-(declare-function gfm-view-mode "ext:markdown-mode")
+(defvar markdown-ts-hide-markup)
+(declare-function markdown-ts-view-mode "markdown-ts-mode")
 (defvar flycheck-checker)
 (declare-function corfu-quit "ext:corfu")
 (declare-function yas-minor-mode "ext:yasnippet")
@@ -970,20 +970,24 @@ ONLY, a list of kinds such as (\"quickfix\"), restricts what servers offer."
 ;;;; Hover and signatures (ElDoc)
 
 (defun fate-lsp--render-markdown (text)
-  "Return TEXT, markdown from a server, fontified when markdown-mode is installed."
-  (if (not (fboundp 'gfm-view-mode))
+  "Return TEXT, markdown from a server, fontified and without its markup.
+As is where the tree-sitter grammars of `markdown-ts-mode' are missing."
+  (if (not (and (treesit-language-available-p 'markdown)
+                (treesit-language-available-p 'markdown-inline)))
       text
     (with-temp-buffer
-      (setq-local markdown-fontify-code-blocks-natively t)
       (insert text)
-      (let ((inhibit-message t) (message-log-max nil) (delay-mode-hooks t))
-        (ignore-errors (gfm-view-mode))
-        (ignore-errors (font-lock-ensure)))
-      ;; Drop the markup that the view mode merely hides.
+      (let ((inhibit-message t) (message-log-max nil))
+        (ignore-errors
+          (require 'markdown-ts-mode)   ; its view mode is not autoloaded
+          (delay-mode-hooks (markdown-ts-view-mode))
+          (setq-local markdown-ts-hide-markup t)
+          (font-lock-ensure)))
+      ;; Drop the markup that the mode merely hides.
       (let ((pos (point-min)) parts)
         (while (< pos (point-max))
           (let ((next (next-single-char-property-change pos 'invisible)))
-            (unless (invisible-p pos) (push (buffer-substring pos next) parts))
+            (unless (get-text-property pos 'invisible) (push (buffer-substring pos next) parts))
             (setq pos next)))
         (string-trim (apply #'concat (nreverse parts)))))))
 

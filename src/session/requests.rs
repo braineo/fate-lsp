@@ -530,7 +530,7 @@ impl Session {
                 None => Value::Null,
             },
             "code-action" => {
-                self.actions = parts
+                let actions: Vec<(usize, Value)> = parts
                     .iter()
                     .flat_map(|(server, result, _)| {
                         result
@@ -541,11 +541,17 @@ impl Session {
                     })
                     .filter(|(_, action)| action["disabled"].is_null())
                     .collect();
-                self.actions
+                let listed = actions
                     .iter()
                     .enumerate()
                     .map(|(index, (server, a))| json!({"index": index, "title": a["title"], "kind": a["kind"], "preferred": a["isPreferred"] == true, "server": self.servers[*server].name}))
-                    .collect()
+                    .collect();
+                // A look (the hint that a fix exists) must not replace the
+                // actions the user is choosing from: they are run by index.
+                if job.args["peek"] != true {
+                    self.actions = actions;
+                }
+                listed
             }
             "incoming-calls" | "outgoing-calls" => {
                 let Some((server, items, utf8)) = first else {

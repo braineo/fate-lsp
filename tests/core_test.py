@@ -143,6 +143,9 @@ class Core(unittest.TestCase):
 
     def test_code_action_command_and_apply_edit_round_trip(self):
         actions = self.ask("code-action", [0, 0], [0, 0])["value"]
+        # A look at what is there leaves the actions on offer as they are.
+        looked = self.ask("code-action", [0, 0], [0, 0], args={"peek": True, "only": ["source.organizeImports"]})["value"]
+        self.assertEqual([a["kind"] for a in looked], ["source.organizeImports"] * 2)
         self.assertEqual([(a["server"], a["title"]) for a in actions][::2], [("one", "one: insert a line"), ("two", "two: insert a line")])
         self.ask("execute-action", args={"index": 2}, wait=False)
         edit = self.wait(lambda m: m["m"] == "apply-edit")

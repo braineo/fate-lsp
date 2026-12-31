@@ -78,7 +78,8 @@ The VS Code extensions for those add client-side logic of their own.
 | Signature help | popup on trigger characters | the same, above the call, with posframe; the server is not told which overload is being looked at. Otherwise one line in the echo area, through ElDoc |
 | Diagnostics while typing | drawn as they arrive | held until typing pauses for `fate-lsp-diagnostics-delay`, so that text does not move where errors are drawn as lines of their own |
 | Semantic highlighting | on; the whole file, then deltas and ranges | `fate-lsp-semantic-tokens-mode`; the whole file each time, asked for when typing pauses. While the text is newer than the tokens, changed lines keep the major mode's colours. Token types the mode already colours well (keywords, strings, comments, numbers) are left to it |
-| Code actions | requested on every cursor move | requested by `fate-lsp-code-actions` |
+| Code actions | requested on every cursor move, a light bulb where there are any | requested by `fate-lsp-code-actions`. The mark in the fringe is for quick fixes only, asked for when Emacs is idle and only on a line with a diagnostic; none in a terminal |
+| Code actions on save | `editor.codeActionsOnSave`, off by default | `fate-lsp-code-actions-on-save`, off by default; they run before the format, each waiting `fate-lsp-format-on-save-timeout` at most |
 | Document symbols | kept current for the outline | requested when Imenu is used |
 | Noisy servers | every `$/progress` and message reaches the UI thread | coalesced in the core; logs stay out of Emacs |
 | Completion filtering | in the editor, on the full list | in the core; Emacs receives at most 100 ranked items |

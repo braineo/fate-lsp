@@ -164,6 +164,12 @@ def handle(method, params):
             return []
         return [{"range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 0}}, "newText": "// formatted by %s\n" % name}]
     if method == "textDocument/codeAction":
+        only = params["context"].get("only")
+        if only == ["source.organizeImports"]:
+            if docs[uri].startswith("// organized"):
+                return []
+            return [{"title": "%s: organize" % name, "kind": "source.organizeImports", "edit": {"changes": {uri: [
+                {"range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 0}}, "newText": "// organized by %s\n" % name}]}}}]
         return [{"title": "%s: insert a line" % name, "command": {"title": "x", "command": "fake.applyEdit", "arguments": [uri]}},
                 {"title": "%s: crash" % name, "command": {"title": "x", "command": "fake.crash"}}]
     if method == "workspace/executeCommand":

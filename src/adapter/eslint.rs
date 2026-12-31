@@ -20,8 +20,13 @@ impl Adapter for Eslint {
             Value::Null => default,
             found => found.clone(),
         };
-        let uri = url::Url::from_file_path(root).map(String::from).unwrap_or_default();
-        let name = root.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        let uri = url::Url::from_file_path(root)
+            .map(String::from)
+            .unwrap_or_default();
+        let name = root
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
         let mut out = json!({
             // ponytail: the extension also consults `eslint.validate` and
             // `eslint.probe` per language; here the language's server list
@@ -54,13 +59,20 @@ impl Adapter for Eslint {
         // server resolves the library differently when one is given.
         for (key, value) in [
             ("useFlatConfig", get("useFlatConfig", Value::Null)),
-            ("workingDirectory", working_directory(&get("workingDirectories", Value::Null), root, file).unwrap_or(Value::Null)),
+            (
+                "workingDirectory",
+                working_directory(&get("workingDirectories", Value::Null), root, file)
+                    .unwrap_or(Value::Null),
+            ),
         ] {
             if !value.is_null() {
                 out[key] = value;
             }
         }
-        for (key, to) in [("codeActionsOnSave.rules", "rules"), ("codeActionsOnSave.options", "options")] {
+        for (key, to) in [
+            ("codeActionsOnSave.rules", "rules"),
+            ("codeActionsOnSave.options", "options"),
+        ] {
             let value = get(key, Value::Null);
             if !value.is_null() {
                 out["codeActionOnSave"][to] = value;
@@ -74,12 +86,33 @@ impl Adapter for Eslint {
     }
 
     fn request(&self, method: &str, params: &Value) -> Option<(Value, Vec<Effect>)> {
-        let warn = |what: &str, uri: &Value| vec![Effect::Status { level: 2, text: format!("{what} {}", crate::digest::path_of(uri).unwrap_or_default()) }];
+        let warn = |what: &str, uri: &Value| {
+            vec![Effect::Status {
+                level: 2,
+                text: format!("{what} {}", crate::digest::path_of(uri).unwrap_or_default()),
+            }]
+        };
         Some(match method {
-            "eslint/openDoc" => (json!({}), params["url"].as_str().map(|url| Effect::OpenUrl(url.to_string())).into_iter().collect()),
-            "eslint/noLibrary" => (json!({}), warn("no eslint library found for", &params["source"]["uri"])),
-            "eslint/noConfig" => (json!({}), warn("no ESLint configuration for", &params["document"]["uri"])),
-            "eslint/probeFailed" => (json!({}), warn("ESLint is not set up for", &params["textDocument"]["uri"])),
+            "eslint/openDoc" => (
+                json!({}),
+                params["url"]
+                    .as_str()
+                    .map(|url| Effect::OpenUrl(url.to_string()))
+                    .into_iter()
+                    .collect(),
+            ),
+            "eslint/noLibrary" => (
+                json!({}),
+                warn("no eslint library found for", &params["source"]["uri"]),
+            ),
+            "eslint/noConfig" => (
+                json!({}),
+                warn("no ESLint configuration for", &params["document"]["uri"]),
+            ),
+            "eslint/probeFailed" => (
+                json!({}),
+                warn("ESLint is not set up for", &params["textDocument"]["uri"]),
+            ),
             _ => return None,
         })
     }
@@ -121,15 +154,27 @@ fn working_directory(entries: &Value, root: &Path, file: Option<&Path>) -> Optio
             chosen = Some(entry.clone());
             continue;
         }
-        let Some(directory) = entry.as_str().or(entry["directory"].as_str()) else { continue };
+        let Some(directory) = entry.as_str().or(entry["directory"].as_str()) else {
+            continue;
+        };
         // Relative to the workspace folder, and always ending in a separator.
-        let directory = format!("{}/", root.join(directory).to_string_lossy().trim_end_matches('/'));
+        let directory = format!(
+            "{}/",
+            root.join(directory).to_string_lossy().trim_end_matches('/')
+        );
         if !file.is_some_and(|f| f.to_string_lossy().starts_with(&directory)) {
             continue;
         }
         // The old spelling says when to change directory, the new one when not to.
-        let stay = entry["!cwd"].as_bool().or(entry["changeProcessCWD"].as_bool().map(|change| !change)).unwrap_or(false);
-        let longer = chosen.as_ref().is_none_or(|c| c["directory"].as_str().is_none_or(|d| d.len() < directory.len()));
+        let stay = entry["!cwd"]
+            .as_bool()
+            .or(entry["changeProcessCWD"].as_bool().map(|change| !change))
+            .unwrap_or(false);
+        let longer = chosen.as_ref().is_none_or(|c| {
+            c["directory"]
+                .as_str()
+                .is_none_or(|d| d.len() < directory.len())
+        });
         if longer {
             chosen = Some(json!({"directory": directory, "!cwd": stay}));
         }
@@ -152,29 +197,75 @@ mod tests {
             tree
         };
         // Nothing set: what the extension sends by default.
-        assert_eq!(settings(Value::Null, "/repo/x.ts"), json!({
+        assert_eq!(
+            settings(Value::Null, "/repo/x.ts"),
+            json!({
             "validate": "on", "packageManager": "npm", "useESLintClass": false, "useRealpaths": false,
             "experimental": {"useFlatConfig": false}, "codeActionOnSave": {"mode": "all"}, "format": false, "quiet": false,
             "bulkSuppression": {"enable": false, "severity": "info"}, "onIgnoredFiles": "off", "options": {}, "rulesCustomizations": [],
             "run": "onType", "problems": {"shortenToSingleLine": false}, "nodePath": null,
             "workspaceFolder": {"uri": "file:///repo", "name": "repo"},
-            "codeAction": {"disableRuleComment": {"enable": true, "location": "separateLine", "commentStyle": "line"}, "showDocumentation": {"enable": true}}}));
+            "codeAction": {"disableRuleComment": {"enable": true, "location": "separateLine", "commentStyle": "line"}, "showDocumentation": {"enable": true}}})
+        );
         // The user's `eslint.*` keys, under the names the server uses.
-        let set = settings(json!({"format": {"enable": true}, "enabled": false, "run": "onSave", "useFlatConfig": true,
-            "codeActionsOnSave": {"mode": "problems", "rules": ["a"]}, "rules": {"customizations": [{"rule": "x", "severity": "off"}]}}), "/repo/x.ts");
-        assert_eq!((&set["format"], &set["validate"], &set["run"], &set["useFlatConfig"]), (&json!(true), &json!("off"), &json!("onSave"), &json!(true)));
-        assert_eq!(set["codeActionOnSave"], json!({"mode": "problems", "rules": ["a"]}));
-        assert_eq!(set["rulesCustomizations"], json!([{"rule": "x", "severity": "off"}]));
+        let set = settings(
+            json!({"format": {"enable": true}, "enabled": false, "run": "onSave", "useFlatConfig": true,
+            "codeActionsOnSave": {"mode": "problems", "rules": ["a"]}, "rules": {"customizations": [{"rule": "x", "severity": "off"}]}}),
+            "/repo/x.ts",
+        );
+        assert_eq!(
+            (
+                &set["format"],
+                &set["validate"],
+                &set["run"],
+                &set["useFlatConfig"]
+            ),
+            (&json!(true), &json!("off"), &json!("onSave"), &json!(true))
+        );
+        assert_eq!(
+            set["codeActionOnSave"],
+            json!({"mode": "problems", "rules": ["a"]})
+        );
+        assert_eq!(
+            set["rulesCustomizations"],
+            json!([{"rule": "x", "severity": "off"}])
+        );
         // Working directories: the longest one holding the file, with a separator.
         let dirs = json!(["packages/a", {"directory": "packages/a/deep", "changeProcessCWD": true}, {"directory": "packages/b", "!cwd": true}]);
-        let wd = |list: &Value, file: &str| settings(json!({"workingDirectories": list}), file)["workingDirectory"].clone();
-        assert_eq!(wd(&dirs, "/repo/packages/a/deep/x.ts"), json!({"directory": "/repo/packages/a/deep/", "!cwd": false}));
-        assert_eq!(wd(&dirs, "/repo/packages/a/x.ts"), json!({"directory": "/repo/packages/a/", "!cwd": false}));
-        assert_eq!(wd(&dirs, "/repo/packages/b/x.ts"), json!({"directory": "/repo/packages/b/", "!cwd": true}));
+        let wd = |list: &Value, file: &str| {
+            settings(json!({"workingDirectories": list}), file)["workingDirectory"].clone()
+        };
+        assert_eq!(
+            wd(&dirs, "/repo/packages/a/deep/x.ts"),
+            json!({"directory": "/repo/packages/a/deep/", "!cwd": false})
+        );
+        assert_eq!(
+            wd(&dirs, "/repo/packages/a/x.ts"),
+            json!({"directory": "/repo/packages/a/", "!cwd": false})
+        );
+        assert_eq!(
+            wd(&dirs, "/repo/packages/b/x.ts"),
+            json!({"directory": "/repo/packages/b/", "!cwd": true})
+        );
         assert_eq!(wd(&dirs, "/repo/packages/abc/x.ts"), Value::Null); // not a prefix match on names
         // A mode stands unless a directory listed after it matches.
-        assert_eq!(wd(&json!([{"mode": "auto"}, "packages/a"]), "/repo/other/x.ts"), json!({"mode": "auto"}));
-        assert_eq!(wd(&json!([{"mode": "auto"}, "packages/a"]), "/repo/packages/a/x.ts"), json!({"directory": "/repo/packages/a/", "!cwd": false}));
-        assert_eq!(wd(&json!(["packages/a", {"mode": "auto"}]), "/repo/packages/a/x.ts"), json!({"mode": "auto"}));
+        assert_eq!(
+            wd(&json!([{"mode": "auto"}, "packages/a"]), "/repo/other/x.ts"),
+            json!({"mode": "auto"})
+        );
+        assert_eq!(
+            wd(
+                &json!([{"mode": "auto"}, "packages/a"]),
+                "/repo/packages/a/x.ts"
+            ),
+            json!({"directory": "/repo/packages/a/", "!cwd": false})
+        );
+        assert_eq!(
+            wd(
+                &json!(["packages/a", {"mode": "auto"}]),
+                "/repo/packages/a/x.ts"
+            ),
+            json!({"mode": "auto"})
+        );
     }
 }

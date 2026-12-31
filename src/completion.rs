@@ -36,7 +36,13 @@ fn rank(text: &str, prefix: &str, lower_prefix: &str) -> Option<u8> {
 /// Convert one server's completion result, keeping what matches `prefix`.
 /// `position` turns an LSP position into an editor one; `start` is where the
 /// prefix begins.
-pub fn convert(result: &Value, prefix: &str, server: usize, start: Pos, position: impl Fn(&Value) -> Pos) -> (Vec<Candidate>, bool) {
+pub fn convert(
+    result: &Value,
+    prefix: &str,
+    server: usize,
+    start: Pos,
+    position: impl Fn(&Value) -> Pos,
+) -> (Vec<Candidate>, bool) {
     let (items, incomplete) = match result {
         Value::Array(items) => (items.as_slice(), false),
         Value::Object(_) => (
@@ -55,19 +61,31 @@ pub fn convert(result: &Value, prefix: &str, server: usize, start: Pos, position
             }
             let filter = item["filterText"].as_str().unwrap_or(label);
             let rank = rank(filter, prefix, &lower_prefix)?;
-            let insert = item["textEdit"]["newText"].as_str().or(item["insertText"].as_str());
+            let insert = item["textEdit"]["newText"]
+                .as_str()
+                .or(item["insertText"].as_str());
             let snippet = item["insertTextFormat"] == 2 && insert.is_some();
-            let from = Some(&item["textEdit"]["range"]["start"]).filter(|p| p.is_object()).map(&position).filter(|p| *p != start);
+            let from = Some(&item["textEdit"]["range"]["start"])
+                .filter(|p| p.is_object())
+                .map(&position)
+                .filter(|p| *p != start);
             Some(Candidate {
                 // Match tier, then the server's order; servers often give a whole
                 // group one sortText, and there the shortest name is the closest match.
-                sort: format!("{rank}{}\0{:04}", item["sortText"].as_str().unwrap_or(label), filter.len()),
+                sort: format!(
+                    "{rank}{}\0{:04}",
+                    item["sortText"].as_str().unwrap_or(label),
+                    filter.len()
+                ),
                 server,
                 raw: item.clone(),
                 item: Item {
                     label: label.to_string(),
                     kind: item["kind"].as_u64().unwrap_or(0) as u8,
-                    detail: item["labelDetails"]["detail"].as_str().or(item["detail"].as_str()).map(String::from),
+                    detail: item["labelDetails"]["detail"]
+                        .as_str()
+                        .or(item["detail"].as_str())
+                        .map(String::from),
                     insert: insert.filter(|text| *text != label).map(String::from),
                     snippet,
                     from,
@@ -84,7 +102,14 @@ pub fn finish(mut candidates: Vec<&Candidate>) -> (Vec<Item>, bool) {
     let mut seen = std::collections::HashSet::new();
     candidates.retain(|c| seen.insert(c.item.label.as_str()));
     let truncated = candidates.len() > MAX_ITEMS;
-    (candidates.into_iter().take(MAX_ITEMS).map(|c| c.item.clone()).collect(), truncated)
+    (
+        candidates
+            .into_iter()
+            .take(MAX_ITEMS)
+            .map(|c| c.item.clone())
+            .collect(),
+        truncated,
+    )
 }
 
 #[cfg(test)]
@@ -107,12 +132,21 @@ mod tests {
         let (items, truncated) = finish(candidates.iter().chain(&other).collect());
         let labels: Vec<_> = items.iter().map(|i| i.label.as_str()).collect();
         assert_eq!(labels, ["push", "push_str", "Push"]);
-        assert_eq!((items[0].insert.as_deref(), items[0].snippet), (Some("push($0)"), true));
+        assert_eq!(
+            (items[0].insert.as_deref(), items[0].snippet),
+            (Some("push($0)"), true)
+        );
         assert_eq!(items[2].insert, None);
         assert!(!truncated);
         // Fuzzy: a subsequence starting on the same character, ranked after prefixes.
         let (fuzzy, _) = convert(&result, "pt", 0, (0, 0), |_| (0, 0));
-        assert_eq!(fuzzy.iter().map(|c| c.item.label.as_str()).collect::<Vec<_>>(), ["push_str"]);
+        assert_eq!(
+            fuzzy
+                .iter()
+                .map(|c| c.item.label.as_str())
+                .collect::<Vec<_>>(),
+            ["push_str"]
+        );
         assert!(fuzzy[0].sort.starts_with('2'));
         // Equal sortText: the shorter name first.
         let tied = json!([{"label": "document_by_path", "sortText": "x"}, {"label": "documents", "sortText": "x"}]);

@@ -7,14 +7,14 @@ use std::fmt::Write as _;
 use std::path::Path;
 use std::time::Duration;
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use tokio::time::Instant;
 use url::Url;
 
-use crate::caps::{feature, Source, COMPLETION, DIAGNOSTICS, FEATURES, PULL_DIAGNOSTICS};
+use crate::caps::{COMPLETION, DIAGNOSTICS, FEATURES, PULL_DIAGNOSTICS, Source, feature};
 use crate::completion::{self, Candidate};
-use crate::config::{find_root, Config};
+use crate::config::{Config, find_root};
 use crate::document::Document;
 use crate::server::{Pending, Server, State};
 use crate::wire::{Diag, FromEmacs, Pos, ServerInfo, ToEmacs};
@@ -86,13 +86,42 @@ pub struct Session {
 }
 
 impl Session {
-    pub fn new(config: Config, events: UnboundedSender<Event>, out: UnboundedSender<String>) -> Session {
-        Session { config, events, out, servers: vec![], docs: HashMap::new(), round: None, reported: Default::default(), outbox: HashMap::new(), pulls: HashMap::new(), jobs: vec![], actions: vec![], applies: HashMap::new(), next_apply: 0, asks: HashMap::new(), watched: Default::default(), file_changes: HashMap::new(), files_due: None, settings: Default::default() }
+    pub fn new(
+        config: Config,
+        events: UnboundedSender<Event>,
+        out: UnboundedSender<String>,
+    ) -> Session {
+        Session {
+            config,
+            events,
+            out,
+            servers: vec![],
+            docs: HashMap::new(),
+            round: None,
+            reported: Default::default(),
+            outbox: HashMap::new(),
+            pulls: HashMap::new(),
+            jobs: vec![],
+            actions: vec![],
+            applies: HashMap::new(),
+            next_apply: 0,
+            asks: HashMap::new(),
+            watched: Default::default(),
+            file_changes: HashMap::new(),
+            files_due: None,
+            settings: Default::default(),
+        }
     }
 
     pub async fn run(mut self, mut rx: UnboundedReceiver<Event>) {
         loop {
-            let due = self.outbox.values().map(|(at, _)| *at).chain(self.pulls.values().copied()).chain(self.files_due).min();
+            let due = self
+                .outbox
+                .values()
+                .map(|(at, _)| *at)
+                .chain(self.pulls.values().copied())
+                .chain(self.files_due)
+                .min();
             tokio::select! {
                 event = rx.recv() => match event {
                     None | Some(Event::EmacsClosed) => break,
@@ -115,8 +144,12 @@ impl Session {
         while waiting > 0 {
             match tokio::time::timeout_at(deadline, rx.recv()).await {
                 Ok(Some(Event::Server(id, message))) => {
-                    let request = message["id"].as_i64().filter(|_| message["method"].is_null());
-                    if let Some(Pending::Shutdown) = request.and_then(|r| self.servers[id].pending.remove(&r)) {
+                    let request = message["id"]
+                        .as_i64()
+                        .filter(|_| message["method"].is_null());
+                    if let Some(Pending::Shutdown) =
+                        request.and_then(|r| self.servers[id].pending.remove(&r))
+                    {
                         self.servers[id].notify("exit", Value::Null);
                         waiting -= 1;
                     }
@@ -134,15 +167,34 @@ impl Session {
         match event {
             Event::Emacs(FromEmacs::Open { path, text, pins }) => self.open(path, text, pins),
             Event::Emacs(FromEmacs::SettingsChanged) => self.settings_changed(),
-            Event::Emacs(FromEmacs::Change { path, version, start, end, text }) => self.change(&path, version, start, end, &text),
+            Event::Emacs(FromEmacs::Change {
+                path,
+                version,
+                start,
+                end,
+                text,
+            }) => self.change(&path, version, start, end, &text),
             Event::Emacs(FromEmacs::Close { path }) => self.close(&path),
             Event::Emacs(FromEmacs::Save { path }) => self.save(&path),
-            Event::Emacs(FromEmacs::Complete { path, version, pos, id }) => self.complete(path, version, pos, id),
+            Event::Emacs(FromEmacs::Complete {
+                path,
+                version,
+                pos,
+                id,
+            }) => self.complete(path, version, pos, id),
             Event::Emacs(FromEmacs::Describe { path, formatter }) => {
                 let text = self.describe(&path, formatter.as_deref());
                 self.send(ToEmacs::Describe { path, text });
             }
-            Event::Emacs(FromEmacs::Request { id, path, version, kind, start, end, args }) => self.request(id, path, version, kind, start, end, args),
+            Event::Emacs(FromEmacs::Request {
+                id,
+                path,
+                version,
+                kind,
+                start,
+                end,
+                args,
+            }) => self.request(id, path, version, kind, start, end, args),
             Event::Emacs(FromEmacs::Applied { id, ok }) => self.applied(id, ok),
             Event::Emacs(FromEmacs::Answer { id, choice }) => {
                 if let Some((server, mut choices)) = self.asks.remove(&id) {
@@ -152,7 +204,9 @@ impl Session {
                 }
             }
             Event::Emacs(FromEmacs::Verify { path, text }) => match self.docs.get(&path) {
-                Some(doc) if doc.text == text.as_str() => self.message(3, format!("in sync: {path}")),
+                Some(doc) if doc.text == text.as_str() => {
+                    self.message(3, format!("in sync: {path}"))
+                }
                 Some(_) => self.message(1, format!("OUT OF SYNC: {path}")),
                 None => self.message(2, format!("not managed: {path}")),
             },
@@ -160,13 +214,23 @@ impl Session {
             Event::ServerLog(id, line) => self.servers[id].log(line),
             Event::ServerExit(id) => self.server_exit(id),
             Event::Files(changes) => {
-                if changes.iter().any(|(path, _)| path.ends_with(crate::settings::VSCODE_FILE)) {
+                if changes
+                    .iter()
+                    .any(|(path, _)| path.ends_with(crate::settings::VSCODE_FILE))
+                {
                     self.settings_changed();
                 }
                 for (path, change) in changes {
                     // Created then changed is still news of a creation.
                     let known = self.file_changes.get(&path).copied();
-                    self.file_changes.insert(path, if known == Some(crate::watch::CREATED) && change == crate::watch::CHANGED { known.unwrap() } else { change });
+                    self.file_changes.insert(
+                        path,
+                        if known == Some(crate::watch::CREATED) && change == crate::watch::CHANGED {
+                            known.unwrap()
+                        } else {
+                            change
+                        },
+                    );
                 }
                 self.files_due.get_or_insert(Instant::now() + FILES_DELAY);
             }
@@ -177,20 +241,30 @@ impl Session {
     // ---- output to Emacs
 
     fn send(&self, message: ToEmacs) {
-        let _ = self.out.send(serde_json::to_string(&message).expect("serializable"));
+        let _ = self
+            .out
+            .send(serde_json::to_string(&message).expect("serializable"));
     }
 
     /// Queue `message` under `key`. A newer message for the same key replaces
     /// it without pushing the deadline back, so Emacs sees at most one update
     /// per `delay` and never waits longer than `delay`.
     fn schedule(&mut self, key: String, delay: Duration, message: ToEmacs) {
-        let at = self.outbox.get(&key).map_or_else(|| Instant::now() + delay, |(at, _)| *at);
+        let at = self
+            .outbox
+            .get(&key)
+            .map_or_else(|| Instant::now() + delay, |(at, _)| *at);
         self.outbox.insert(key, (at, message));
     }
 
     fn flush(&mut self) {
         let now = Instant::now();
-        let due: Vec<String> = self.outbox.iter().filter(|(_, (at, _))| *at <= now).map(|(k, _)| k.clone()).collect();
+        let due: Vec<String> = self
+            .outbox
+            .iter()
+            .filter(|(_, (at, _))| *at <= now)
+            .map(|(k, _)| k.clone())
+            .collect();
         for key in due {
             let (_, message) = self.outbox.remove(&key).expect("key just listed");
             self.send(message);
@@ -198,18 +272,30 @@ impl Session {
         if self.files_due.is_some_and(|at| at <= now) {
             self.files_due = None;
             let changes = std::mem::take(&mut self.file_changes);
-            for server in self.servers.iter().filter(|s| s.state == State::Ready && !s.interests.is_empty()) {
+            for server in self
+                .servers
+                .iter()
+                .filter(|s| s.state == State::Ready && !s.interests.is_empty())
+            {
                 let wanted: Vec<Value> = changes
                     .iter()
                     .filter(|(path, change)| crate::watch::wanted(&server.interests, path, **change))
                     .filter_map(|(path, change)| Some(json!({"uri": Url::from_file_path(path).ok()?.as_str(), "type": change})))
                     .collect();
                 if !wanted.is_empty() {
-                    server.notify("workspace/didChangeWatchedFiles", json!({"changes": wanted}));
+                    server.notify(
+                        "workspace/didChangeWatchedFiles",
+                        json!({"changes": wanted}),
+                    );
                 }
             }
         }
-        let due: Vec<String> = self.pulls.iter().filter(|(_, at)| **at <= now).map(|(path, _)| path.clone()).collect();
+        let due: Vec<String> = self
+            .pulls
+            .iter()
+            .filter(|(_, at)| **at <= now)
+            .map(|(path, _)| path.clone())
+            .collect();
         for path in due {
             self.pulls.remove(&path);
             self.pull(&path);
@@ -225,8 +311,17 @@ impl Session {
     fn open(&mut self, path: String, text: String, pins: crate::config::Pins) {
         self.close(&path);
         let file = Path::new(&path);
-        let (Some(lang), Ok(uri)) = (self.config.language_for(file).cloned(), Url::from_file_path(file)) else {
-            self.send(ToEmacs::Buffer { path, servers: vec![], features: vec![], triggers: vec![], commands: vec![] });
+        let (Some(lang), Ok(uri)) = (
+            self.config.language_for(file).cloned(),
+            Url::from_file_path(file),
+        ) else {
+            self.send(ToEmacs::Buffer {
+                path,
+                servers: vec![],
+                features: vec![],
+                triggers: vec![],
+                commands: vec![],
+            });
             return;
         };
         let mut servers = vec![];
@@ -246,7 +341,11 @@ impl Session {
                     continue;
                 }
             };
-            let id = self.servers.iter().position(|s| &s.name == name && s.root == root).unwrap_or(self.servers.len());
+            let id = self
+                .servers
+                .iter()
+                .position(|s| &s.name == name && s.root == root)
+                .unwrap_or(self.servers.len());
             filters.insert(id, server_ref.clone());
             if id == self.servers.len() || self.servers[id].state == State::Exited {
                 match Server::spawn(id, name, root, config, self.events.clone()) {
@@ -262,7 +361,12 @@ impl Session {
             // Settings files from the repository down to this root.
             let root = self.servers[id].root.clone();
             let top = crate::config::repository(&root).unwrap_or(&root);
-            let dirs: Vec<std::path::PathBuf> = root.ancestors().take_while(|d| d.starts_with(top)).filter(|d| self.watched.insert(d.join(".vscode"))).map(Path::to_path_buf).collect();
+            let dirs: Vec<std::path::PathBuf> = root
+                .ancestors()
+                .take_while(|d| d.starts_with(top))
+                .filter(|d| self.watched.insert(d.join(".vscode")))
+                .map(Path::to_path_buf)
+                .collect();
             if !dirs.is_empty() {
                 crate::watch::watch_settings(dirs, self.events.clone());
             }
@@ -289,7 +393,12 @@ impl Session {
                 self.message(1, format!("{name} is not available: {reason}"));
             }
         }
-        let ready: Vec<usize> = doc.servers.iter().copied().filter(|id| self.servers[*id].state == State::Ready).collect();
+        let ready: Vec<usize> = doc
+            .servers
+            .iter()
+            .copied()
+            .filter(|id| self.servers[*id].state == State::Ready)
+            .collect();
         self.docs.insert(path.clone(), doc);
         for id in ready {
             self.did_open(id, &path);
@@ -298,7 +407,9 @@ impl Session {
     }
 
     fn did_open(&mut self, server: usize, path: &str) {
-        let Some(doc) = self.docs.get_mut(path) else { return };
+        let Some(doc) = self.docs.get_mut(path) else {
+            return;
+        };
         self.servers[server].notify(
             "textDocument/didOpen",
             json!({"textDocument": {"uri": doc.uri.as_str(), "languageId": doc.language, "version": doc.version, "text": doc.text.to_string()}}),
@@ -308,12 +419,20 @@ impl Session {
     }
 
     fn change(&mut self, path: &str, version: i32, start: Pos, end: Pos, text: &str) {
-        let Some(doc) = self.docs.get_mut(path) else { return };
+        let Some(doc) = self.docs.get_mut(path) else {
+            return;
+        };
         // Ranges must be converted against the text as it was before the edit.
         let ranges: Vec<(usize, (u32, u32), (u32, u32))> = doc
             .opened_on
             .iter()
-            .map(|id| (*id, doc.to_lsp(start, self.servers[*id].utf8), doc.to_lsp(end, self.servers[*id].utf8)))
+            .map(|id| {
+                (
+                    *id,
+                    doc.to_lsp(start, self.servers[*id].utf8),
+                    doc.to_lsp(end, self.servers[*id].utf8),
+                )
+            })
             .collect();
         doc.apply(start, end, text);
         doc.version = version;
@@ -323,7 +442,9 @@ impl Session {
         for (id, s, e) in ranges {
             let server = &self.servers[id];
             let change = match server.caps.sync_kind() {
-                2 => json!({"range": {"start": {"line": s.0, "character": s.1}, "end": {"line": e.0, "character": e.1}}, "text": text}),
+                2 => {
+                    json!({"range": {"start": {"line": s.0, "character": s.1}, "end": {"line": e.0, "character": e.1}}, "text": text})
+                }
                 1 => json!({"text": doc.text.to_string()}),
                 _ => continue,
             };
@@ -334,9 +455,14 @@ impl Session {
     }
 
     fn close(&mut self, path: &str) {
-        let Some(doc) = self.docs.remove(path) else { return };
+        let Some(doc) = self.docs.remove(path) else {
+            return;
+        };
         for id in &doc.opened_on {
-            self.servers[*id].notify("textDocument/didClose", json!({"textDocument": {"uri": doc.uri.as_str()}}));
+            self.servers[*id].notify(
+                "textDocument/didClose",
+                json!({"textDocument": {"uri": doc.uri.as_str()}}),
+            );
         }
         self.cancel_jobs("the buffer was closed", |j| j.path == path);
         self.outbox.remove(&format!("diagnostics:{path}"));
@@ -344,7 +470,9 @@ impl Session {
     }
 
     fn save(&mut self, path: &str) {
-        let Some(doc) = self.docs.get(path) else { return };
+        let Some(doc) = self.docs.get(path) else {
+            return;
+        };
         for id in &doc.opened_on {
             let save = &self.servers[*id].caps.fixed["textDocumentSync"]["save"];
             if !save.is_null() && save != &Value::Bool(false) {
@@ -364,26 +492,53 @@ impl Session {
             .iter()
             .filter(|id| doc.opened_on.contains(id) && doc.allows(**id, feat))
             .filter_map(|id| {
-                let (source, options) = self.servers[*id].caps.provides(feature(feat), &doc.language)?;
+                let (source, options) = self.servers[*id]
+                    .caps
+                    .provides(feature(feat), &doc.language)?;
                 Some((*id, source, options.clone()))
             })
             .collect()
     }
 
     fn push_buffer(&mut self, path: &str) {
-        let Some(doc) = self.docs.get(path) else { return };
-        let servers = doc.servers.iter().map(|id| ServerInfo { name: self.servers[*id].name.clone(), state: self.servers[*id].state.name(), root: self.servers[*id].root.display().to_string() }).collect();
-        let features = FEATURES.iter().filter(|f| f.implemented && !self.providers(doc, f.name).is_empty()).map(|f| f.name).collect();
+        let Some(doc) = self.docs.get(path) else {
+            return;
+        };
+        let servers = doc
+            .servers
+            .iter()
+            .map(|id| ServerInfo {
+                name: self.servers[*id].name.clone(),
+                state: self.servers[*id].state.name(),
+                root: self.servers[*id].root.display().to_string(),
+            })
+            .collect();
+        let features = FEATURES
+            .iter()
+            .filter(|f| f.implemented && !self.providers(doc, f.name).is_empty())
+            .map(|f| f.name)
+            .collect();
         let mut triggers: Vec<String> = self
             .providers(doc, COMPLETION)
             .iter()
-            .flat_map(|(_, _, options)| options["triggerCharacters"].as_array().cloned().unwrap_or_default())
+            .flat_map(|(_, _, options)| {
+                options["triggerCharacters"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default()
+            })
             .filter_map(|c| c.as_str().map(String::from))
             .collect();
         triggers.sort();
         triggers.dedup();
         let commands = self.commands(doc);
-        self.send(ToEmacs::Buffer { path: path.to_string(), servers, features, triggers, commands });
+        self.send(ToEmacs::Buffer {
+            path: path.to_string(),
+            servers,
+            features,
+            triggers,
+            commands,
+        });
     }
 
     /// The commands the buffer's servers say they can execute, now.
@@ -398,18 +553,45 @@ impl Session {
                 if commands.iter().any(|known| known.id == c.id) {
                     continue;
                 }
-                commands.push(crate::wire::CommandInfo { id: c.id.to_string(), title: c.title.to_string(), server: server.name.clone(), needs: c.needs });
+                commands.push(crate::wire::CommandInfo {
+                    id: c.id.to_string(),
+                    title: c.title.to_string(),
+                    server: server.name.clone(),
+                    needs: c.needs,
+                });
             }
-            let dynamic = server.caps.dynamic.iter().filter(|(_, method, _)| method == "workspace/executeCommand").map(|(_, _, options)| options);
-            for options in std::iter::once(&server.caps.fixed["executeCommandProvider"]).chain(dynamic) {
-                for command in options["commands"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+            let dynamic = server
+                .caps
+                .dynamic
+                .iter()
+                .filter(|(_, method, _)| method == "workspace/executeCommand")
+                .map(|(_, _, options)| options);
+            for options in
+                std::iter::once(&server.caps.fixed["executeCommandProvider"]).chain(dynamic)
+            {
+                for command in options["commands"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                {
                     if commands.iter().any(|c| c.id == command) || server.adapter.hides(command) {
                         continue; // the first server in the language's list keeps the id
                     }
-                    let title = server.config.commands.get(command).and_then(|c| c.title.clone()).unwrap_or_else(|| command.to_string());
+                    let title = server
+                        .config
+                        .commands
+                        .get(command)
+                        .and_then(|c| c.title.clone())
+                        .unwrap_or_else(|| command.to_string());
                     // ponytail: every command takes its arguments from the document;
                     // "position" and "range" arrive with the adapters.
-                    commands.push(crate::wire::CommandInfo { id: command.to_string(), title, server: server.name.clone(), needs: "nothing" });
+                    commands.push(crate::wire::CommandInfo {
+                        id: command.to_string(),
+                        title,
+                        server: server.name.clone(),
+                        needs: "nothing",
+                    });
                 }
             }
         }
@@ -417,7 +599,12 @@ impl Session {
     }
 
     fn push_buffers_of(&mut self, server: usize) {
-        let paths: Vec<String> = self.docs.values().filter(|d| d.servers.contains(&server)).map(|d| d.path.clone()).collect();
+        let paths: Vec<String> = self
+            .docs
+            .values()
+            .filter(|d| d.servers.contains(&server))
+            .map(|d| d.path.clone())
+            .collect();
         for path in paths {
             self.push_buffer(&path);
             self.schedule_pull(&path); // what the server offers may have changed
@@ -433,12 +620,22 @@ impl Session {
                 self.servers[server].cancel(request);
             }
         }
-        let Some(doc) = self.docs.get(&path).filter(|d| d.version == version) else { return };
+        let Some(doc) = self.docs.get(&path).filter(|d| d.version == version) else {
+            return;
+        };
         let (start, prefix) = doc.prefix(pos);
-        let before = doc.char_idx(pos).checked_sub(1).map(|i| doc.text.char(i).to_string());
+        let before = doc
+            .char_idx(pos)
+            .checked_sub(1)
+            .map(|i| doc.text.char(i).to_string());
         let mut requests = vec![];
         for (server, _, options) in self.providers(doc, COMPLETION) {
-            let trigger = before.as_ref().filter(|c| prefix.is_empty() && options["triggerCharacters"].as_array().is_some_and(|t| t.iter().any(|x| x.as_str() == Some(c.as_str()))));
+            let trigger = before.as_ref().filter(|c| {
+                prefix.is_empty()
+                    && options["triggerCharacters"]
+                        .as_array()
+                        .is_some_and(|t| t.iter().any(|x| x.as_str() == Some(c.as_str())))
+            });
             if prefix.is_empty() && trigger.is_none() {
                 continue;
             }
@@ -449,9 +646,22 @@ impl Session {
             };
             requests.push((server, json!({"textDocument": {"uri": doc.uri.as_str()}, "position": {"line": line, "character": character}, "context": context})));
         }
-        let mut round = Round { id, path, version, start, prefix, waiting: vec![], candidates: vec![], incomplete: false };
+        let mut round = Round {
+            id,
+            path,
+            version,
+            start,
+            prefix,
+            waiting: vec![],
+            candidates: vec![],
+            incomplete: false,
+        };
         for (server, params) in requests {
-            let request = self.servers[server].request("textDocument/completion", params, Pending::Completion { round: id });
+            let request = self.servers[server].request(
+                "textDocument/completion",
+                params,
+                Pending::Completion { round: id },
+            );
             round.waiting.push((server, request));
         }
         if round.waiting.is_empty() {
@@ -462,13 +672,26 @@ impl Session {
     }
 
     fn completion_response(&mut self, server: usize, request: i64, round_id: u64, result: &Value) {
-        let Some(mut round) = self.round.take().filter(|r| r.id == round_id) else { return };
+        let Some(mut round) = self.round.take().filter(|r| r.id == round_id) else {
+            return;
+        };
         round.waiting.retain(|w| *w != (server, request));
         // Each server's answer is shown as it lands; a slow server never holds back a fast one.
-        if let Some(doc) = self.docs.get(&round.path).filter(|d| d.version == round.version) {
+        if let Some(doc) = self
+            .docs
+            .get(&round.path)
+            .filter(|d| d.version == round.version)
+        {
             let utf8 = self.servers[server].utf8;
-            let position = |p: &Value| doc.from_lsp(p["line"].as_u64().unwrap_or(0) as u32, p["character"].as_u64().unwrap_or(0) as u32, utf8);
-            let (candidates, incomplete) = completion::convert(result, &round.prefix, server, round.start, position);
+            let position = |p: &Value| {
+                doc.from_lsp(
+                    p["line"].as_u64().unwrap_or(0) as u32,
+                    p["character"].as_u64().unwrap_or(0) as u32,
+                    utf8,
+                )
+            };
+            let (candidates, incomplete) =
+                completion::convert(result, &round.prefix, server, round.start, position);
             round.candidates.extend(candidates);
             round.incomplete |= incomplete;
             self.send_completion(&round);
@@ -494,14 +717,22 @@ impl Session {
     fn server_message(&mut self, id: usize, message: Value) {
         let method = message["method"].as_str();
         match (method, message.get("id")) {
-            (Some(method), Some(request)) => self.server_request(id, method, request, &message["params"]),
+            (Some(method), Some(request)) => {
+                self.server_request(id, method, request, &message["params"])
+            }
             (Some(method), None) => self.server_notification(id, method, &message["params"]),
             (None, Some(response)) => {
-                let Some(request) = response.as_i64() else { return };
+                let Some(request) = response.as_i64() else {
+                    return;
+                };
                 match self.servers[id].pending.remove(&request) {
                     Some(Pending::Initialize) => self.initialized(id, &message),
-                    Some(Pending::Completion { round }) => self.completion_response(id, request, round, &message["result"]),
-                    Some(Pending::Diagnostics { path, version }) => self.pull_response(id, request, &path, version, &message),
+                    Some(Pending::Completion { round }) => {
+                        self.completion_response(id, request, round, &message["result"])
+                    }
+                    Some(Pending::Diagnostics { path, version }) => {
+                        self.pull_response(id, request, &path, version, &message)
+                    }
                     Some(Pending::Job { id: job }) => self.job_response(id, request, job, &message),
                     Some(Pending::Shutdown) => {}
                     None => {} // cancelled or unknown: the answer is no longer wanted
@@ -513,7 +744,13 @@ impl Session {
 
     fn initialized(&mut self, id: usize, response: &Value) {
         if !response["error"].is_null() {
-            self.message(1, format!("{}: initialize failed: {}", self.servers[id].name, response["error"]["message"]));
+            self.message(
+                1,
+                format!(
+                    "{}: initialize failed: {}",
+                    self.servers[id].name, response["error"]["message"]
+                ),
+            );
             return;
         }
         let server = &mut self.servers[id];
@@ -524,8 +761,16 @@ impl Session {
         // Sent even when empty: some servers (pyright) do not start analysing
         // until they have seen one, and every mainstream client sends it.
         let settings = self.resolved_settings(id, None);
-        self.servers[id].notify("workspace/didChangeConfiguration", json!({"settings": settings}));
-        let paths: Vec<String> = self.docs.values().filter(|d| d.servers.contains(&id)).map(|d| d.path.clone()).collect();
+        self.servers[id].notify(
+            "workspace/didChangeConfiguration",
+            json!({"settings": settings}),
+        );
+        let paths: Vec<String> = self
+            .docs
+            .values()
+            .filter(|d| d.servers.contains(&id))
+            .map(|d| d.path.clone())
+            .collect();
         for path in paths {
             self.did_open(id, &path);
             self.push_buffer(&path);
@@ -559,7 +804,11 @@ impl Session {
             self.servers[id].respond(request, Ok(Value::Array(answers)));
             // The server has just read its settings: what it showed may be out
             // of date, and not every server says so.
-            return self.schedule("refresh:inlay-hint".into(), PROGRESS_DELAY, ToEmacs::Refresh { kind: "inlay-hint" });
+            return self.schedule(
+                "refresh:inlay-hint".into(),
+                PROGRESS_DELAY,
+                ToEmacs::Refresh { kind: "inlay-hint" },
+            );
         }
         if let Some((result, effects)) = self.servers[id].adapter.request(method, params) {
             self.servers[id].respond(request, Ok(result));
@@ -577,7 +826,9 @@ impl Session {
                 Ok(Value::Null)
             }
             "workspace/diagnostic/refresh" => Ok(Value::Null),
-            "workspace/workspaceFolders" => Ok(json!([{"uri": Url::from_file_path(&server.root).map(String::from).unwrap_or_default(), "name": server.name}])),
+            "workspace/workspaceFolders" => Ok(
+                json!([{"uri": Url::from_file_path(&server.root).map(String::from).unwrap_or_default(), "name": server.name}]),
+            ),
             "workspace/inlayHint/refresh" => Ok(Value::Null),
             // ponytail: the question is shown but no button can be chosen;
             // answer through Emacs when a server turns out to need the choice.
@@ -590,7 +841,12 @@ impl Session {
         server.respond(request, result);
         if method.starts_with("client/") {
             let server = &mut self.servers[id];
-            let watchers = server.caps.dynamic.iter().filter(|(_, method, _)| method == "workspace/didChangeWatchedFiles").map(|(_, _, options)| options);
+            let watchers = server
+                .caps
+                .dynamic
+                .iter()
+                .filter(|(_, method, _)| method == "workspace/didChangeWatchedFiles")
+                .map(|(_, _, options)| options);
             server.interests = crate::watch::interests(watchers, &server.root);
             // The watcher starts with the first server that asks for one.
             if !server.interests.is_empty() && self.watched.insert(server.root.clone()) {
@@ -601,8 +857,14 @@ impl Session {
             self.push_buffers_of(id);
         }
         match method {
-            "workspace/inlayHint/refresh" => self.schedule("refresh:inlay-hint".into(), PROGRESS_DELAY, ToEmacs::Refresh { kind: "inlay-hint" }),
-            "window/showMessageRequest" => self.server_notification(id, "window/showMessage", params),
+            "workspace/inlayHint/refresh" => self.schedule(
+                "refresh:inlay-hint".into(),
+                PROGRESS_DELAY,
+                ToEmacs::Refresh { kind: "inlay-hint" },
+            ),
+            "window/showMessageRequest" => {
+                self.server_notification(id, "window/showMessage", params)
+            }
             _ => {}
         }
     }
@@ -614,7 +876,10 @@ impl Session {
                 let value = &params["value"];
                 let text = (value["kind"] != "end").then(|| {
                     let mut text = String::new();
-                    for part in [value["title"].as_str(), value["message"].as_str()].into_iter().flatten() {
+                    for part in [value["title"].as_str(), value["message"].as_str()]
+                        .into_iter()
+                        .flatten()
+                    {
                         text += part;
                         text.push(' ');
                     }
@@ -624,16 +889,28 @@ impl Session {
                     text.trim().to_string()
                 });
                 let name = self.servers[id].name.clone();
-                self.schedule(format!("progress:{id}"), PROGRESS_DELAY, ToEmacs::Progress { server: name, text });
+                self.schedule(
+                    format!("progress:{id}"),
+                    PROGRESS_DELAY,
+                    ToEmacs::Progress { server: name, text },
+                );
             }
             "window/logMessage" => {
                 let line = params["message"].as_str().unwrap_or_default().to_string();
                 self.servers[id].log(line);
             }
             "window/showMessage" => {
-                let text = format!("{}: {}", self.servers[id].name, params["message"].as_str().unwrap_or_default());
+                let text = format!(
+                    "{}: {}",
+                    self.servers[id].name,
+                    params["message"].as_str().unwrap_or_default()
+                );
                 let level = params["type"].as_u64().unwrap_or(3) as u8;
-                self.schedule(format!("message:{id}"), PROGRESS_DELAY, ToEmacs::Message { level, text });
+                self.schedule(
+                    format!("message:{id}"),
+                    PROGRESS_DELAY,
+                    ToEmacs::Message { level, text },
+                );
             }
             _ => match self.servers[id].adapter.notification(method, params) {
                 Some(effects) => self.effects(id, effects),
@@ -646,28 +923,45 @@ impl Session {
 
     fn diagnostics(&mut self, server: usize, params: &Value) {
         let utf8 = self.servers[server].utf8;
-        let Some(doc) = params["uri"].as_str().and_then(|uri| self.docs.values_mut().find(|d| d.uri.as_str() == uri)) else { return };
+        let Some(doc) = params["uri"]
+            .as_str()
+            .and_then(|uri| self.docs.values_mut().find(|d| d.uri.as_str() == uri))
+        else {
+            return;
+        };
         if !doc.allows(server, DIAGNOSTICS) {
             return;
         }
-        if params["version"].as_i64().is_some_and(|v| v != doc.version as i64) {
+        if params["version"]
+            .as_i64()
+            .is_some_and(|v| v != doc.version as i64)
+        {
             return; // computed for text the user has already changed
         }
         let items = convert_diagnostics(doc, utf8, &params["diagnostics"]);
         doc.diagnostics.insert(server, items);
-        doc.raw_diagnostics.insert(server, params["diagnostics"].as_array().cloned().unwrap_or_default());
+        doc.raw_diagnostics.insert(
+            server,
+            params["diagnostics"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default(),
+        );
         let path = doc.path.clone();
         self.schedule_diagnostics(&path);
     }
 
     /// (Re)start the quiet-time countdown before pulling diagnostics for `path`.
     fn schedule_pull(&mut self, path: &str) {
-        self.pulls.insert(path.to_string(), Instant::now() + PULL_DELAY);
+        self.pulls
+            .insert(path.to_string(), Instant::now() + PULL_DELAY);
     }
 
     /// Ask every server that only hands out diagnostics on request.
     fn pull(&mut self, path: &str) {
-        let Some(doc) = self.docs.get(path) else { return };
+        let Some(doc) = self.docs.get(path) else {
+            return;
+        };
         let targets = self.providers(doc, PULL_DIAGNOSTICS);
         let (uri, version) = (doc.uri.to_string(), doc.version);
         for (id, _, options) in targets {
@@ -675,7 +969,14 @@ impl Session {
             if let Some(identifier) = options["identifier"].as_str() {
                 params["identifier"] = json!(identifier);
             }
-            let request = self.servers[id].request("textDocument/diagnostic", params, Pending::Diagnostics { path: path.to_string(), version });
+            let request = self.servers[id].request(
+                "textDocument/diagnostic",
+                params,
+                Pending::Diagnostics {
+                    path: path.to_string(),
+                    version,
+                },
+            );
             let doc = self.docs.get_mut(path).expect("checked above");
             if let Some(old) = doc.pulling.insert(id, request) {
                 self.servers[id].cancel(old);
@@ -683,9 +984,18 @@ impl Session {
         }
     }
 
-    fn pull_response(&mut self, server: usize, request: i64, path: &str, version: i32, message: &Value) {
+    fn pull_response(
+        &mut self,
+        server: usize,
+        request: i64,
+        path: &str,
+        version: i32,
+        message: &Value,
+    ) {
         let utf8 = self.servers[server].utf8;
-        let Some(doc) = self.docs.get_mut(path) else { return };
+        let Some(doc) = self.docs.get_mut(path) else {
+            return;
+        };
         if doc.pulling.get(&server) == Some(&request) {
             doc.pulling.remove(&server);
         }
@@ -700,14 +1010,28 @@ impl Session {
         } else if message["result"]["kind"] != "unchanged" {
             let items = convert_diagnostics(doc, utf8, &message["result"]["items"]);
             doc.diagnostics.insert(server, items);
-            doc.raw_diagnostics.insert(server, message["result"]["items"].as_array().cloned().unwrap_or_default());
+            doc.raw_diagnostics.insert(
+                server,
+                message["result"]["items"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default(),
+            );
             self.schedule_diagnostics(path);
         }
     }
 
     fn schedule_diagnostics(&mut self, path: &str) {
-        let Some(doc) = self.docs.get_mut(path) else { return };
-        let mut items: Vec<Diag> = doc.servers.iter().filter_map(|id| doc.diagnostics.get(id)).flatten().cloned().collect();
+        let Some(doc) = self.docs.get_mut(path) else {
+            return;
+        };
+        let mut items: Vec<Diag> = doc
+            .servers
+            .iter()
+            .filter_map(|id| doc.diagnostics.get(id))
+            .flatten()
+            .cloned()
+            .collect();
         items.sort_by_key(|d| (d.start, d.sev));
         let key = format!("diagnostics:{path}");
         if items == doc.sent_diagnostics {
@@ -717,7 +1041,11 @@ impl Session {
         // `sent_diagnostics` is updated here, not at flush: the queued message
         // can only be replaced by a newer one, never lost.
         doc.sent_diagnostics = items.clone();
-        let message = ToEmacs::Diagnostics { path: path.to_string(), version: doc.version, items };
+        let message = ToEmacs::Diagnostics {
+            path: path.to_string(),
+            version: doc.version,
+            items,
+        };
         self.schedule(key, DIAGNOSTICS_DELAY, message);
     }
 
@@ -728,7 +1056,12 @@ impl Session {
         if let Some(round) = &mut self.round {
             round.waiting.retain(|(server, _)| *server != id);
         }
-        let paths: Vec<String> = self.docs.values().filter(|d| d.servers.contains(&id)).map(|d| d.path.clone()).collect();
+        let paths: Vec<String> = self
+            .docs
+            .values()
+            .filter(|d| d.servers.contains(&id))
+            .map(|d| d.path.clone())
+            .collect();
         for path in &paths {
             let doc = self.docs.get_mut(path).expect("listed above");
             doc.opened_on.remove(&id);
@@ -742,11 +1075,20 @@ impl Session {
         self.outbox.remove(&format!("progress:{id}"));
         let (name, root, config, restarts, mut crashes) = {
             let s = &mut self.servers[id];
-            (s.name.clone(), s.root.clone(), s.config.clone(), s.restarts, std::mem::take(&mut s.crashes))
+            (
+                s.name.clone(),
+                s.root.clone(),
+                s.config.clone(),
+                s.restarts,
+                std::mem::take(&mut s.crashes),
+            )
         };
         crashes.push(std::time::Instant::now());
         crashes.retain(|at| at.elapsed() < CRASH_WINDOW);
-        self.send(ToEmacs::Progress { server: name.clone(), text: None });
+        self.send(ToEmacs::Progress {
+            server: name.clone(),
+            text: None,
+        });
         // A server that died during startup would only die again.
         if was_ready && crashes.len() <= MAX_CRASHES && !paths.is_empty() {
             match Server::spawn(id, &name, root, config, self.events.clone()) {
@@ -762,7 +1104,10 @@ impl Session {
         } else if was_ready && !paths.is_empty() {
             self.message(1, format!("{name} crashed {} times in 3 minutes and will not be restarted; see M-x fate-lsp-describe", crashes.len()));
         } else {
-            self.message(1, format!("{name} exited; see M-x fate-lsp-describe for its log"));
+            self.message(
+                1,
+                format!("{name} exited; see M-x fate-lsp-describe for its log"),
+            );
         }
         for path in &paths {
             self.push_buffer(path);
@@ -773,11 +1118,21 @@ impl Session {
 
     /// The settings layers for `server` and the file `scope` (or its project
     /// root when there is none), in merge order.
-    fn settings_layers(&mut self, server: usize, scope: Option<&str>) -> Vec<crate::settings::Layer> {
+    fn settings_layers(
+        &mut self,
+        server: usize,
+        scope: Option<&str>,
+    ) -> Vec<crate::settings::Layer> {
         let s = &self.servers[server];
         let mut errors = vec![];
-        let mut layers = vec![crate::settings::Layer { name: format!("server definition of {}", s.name), tree: s.config.settings.clone() }];
-        layers.extend(self.settings.layers(&s.root, scope.map(Path::new), &mut errors));
+        let mut layers = vec![crate::settings::Layer {
+            name: format!("server definition of {}", s.name),
+            tree: s.config.settings.clone(),
+        }];
+        layers.extend(
+            self.settings
+                .layers(&s.root, scope.map(Path::new), &mut errors),
+        );
         for error in errors {
             if self.reported.insert(error.clone()) {
                 self.message(1, format!("settings ignored: {error}"));
@@ -790,7 +1145,11 @@ impl Session {
     fn settings_tree(&mut self, server: usize, scope: Option<&str>) -> Value {
         let mut tree = json!({});
         // A layer without settings is null, which must not erase the others.
-        for layer in self.settings_layers(server, scope).iter().filter(|l| !l.tree.is_null()) {
+        for layer in self
+            .settings_layers(server, scope)
+            .iter()
+            .filter(|l| !l.tree.is_null())
+        {
             crate::settings::merge(&mut tree, &layer.tree);
         }
         tree
@@ -813,26 +1172,56 @@ impl Session {
                     // Servers repeat themselves after every check: only a change is news.
                     if self.servers[server].status.as_ref() != Some(&(level, text.clone())) {
                         self.servers[server].status = Some((level, text.clone()));
-                        self.send(ToEmacs::Status { server: self.servers[server].name.clone(), level, text });
+                        self.send(ToEmacs::Status {
+                            server: self.servers[server].name.clone(),
+                            level,
+                            text,
+                        });
                     }
                 }
-                Effect::ShowText { title, text, language } => self.send(ToEmacs::ShowText { title, text, language }),
+                Effect::ShowText {
+                    title,
+                    text,
+                    language,
+                } => self.send(ToEmacs::ShowText {
+                    title,
+                    text,
+                    language,
+                }),
                 Effect::OpenUrl(url) => self.send(ToEmacs::OpenUrl { url }),
                 Effect::Goto(value) => {
-                    let places = crate::digest::locations(&mut crate::digest::Texts::new(&self.docs), &[(value, self.servers[server].utf8)]);
+                    let places = crate::digest::locations(
+                        &mut crate::digest::Texts::new(&self.docs),
+                        &[(value, self.servers[server].utf8)],
+                    );
                     self.send(ToEmacs::Goto { places });
                 }
-                Effect::Message { level, text } => self.message(level, format!("{}: {text}", self.servers[server].name)),
-                Effect::Run { program, mut args, cwd, env } => {
+                Effect::Message { level, text } => {
+                    self.message(level, format!("{}: {text}", self.servers[server].name))
+                }
+                Effect::Run {
+                    program,
+                    mut args,
+                    cwd,
+                    env,
+                } => {
                     args.insert(0, program);
-                    self.send(ToEmacs::Run { command: args, cwd, env });
+                    self.send(ToEmacs::Run {
+                        command: args,
+                        cwd,
+                        env,
+                    });
                 }
                 Effect::Ask { question, choices } => {
                     // Emacs always answers, with no choice when the user quits.
                     self.next_apply += 1;
                     let (labels, effects) = choices.into_iter().unzip();
                     self.asks.insert(self.next_apply, (server, effects));
-                    self.send(ToEmacs::Ask { id: self.next_apply, question, choices: labels });
+                    self.send(ToEmacs::Ask {
+                        id: self.next_apply,
+                        question,
+                        choices: labels,
+                    });
                 }
             }
         }
@@ -844,7 +1233,10 @@ impl Session {
         for id in 0..self.servers.len() {
             if self.servers[id].state == State::Ready {
                 let settings = self.resolved_settings(id, None);
-                self.servers[id].notify("workspace/didChangeConfiguration", json!({"settings": settings}));
+                self.servers[id].notify(
+                    "workspace/didChangeConfiguration",
+                    json!({"settings": settings}),
+                );
             }
         }
     }
@@ -854,22 +1246,48 @@ impl Session {
     fn describe(&mut self, path: &str, formatter: Option<&str>) -> String {
         let mut out = String::new();
         let Some(doc) = self.docs.get(path) else {
-            return format!("{path}\n\nNot managed: no language in the configuration matches this file.\n");
+            return format!(
+                "{path}\n\nNot managed: no language in the configuration matches this file.\n"
+            );
         };
-        let _ = writeln!(out, "{path}\nlanguage: {}   version: {}\n", doc.language, doc.version);
+        let _ = writeln!(
+            out,
+            "{path}\nlanguage: {}   version: {}\n",
+            doc.language, doc.version
+        );
         for id in &doc.servers {
             let s = &self.servers[*id];
             let encoding = if s.utf8 { "utf-8" } else { "utf-16" };
-            let _ = writeln!(out, "server {}   state: {}   root: {}   positions: {encoding}   restarts: {}", s.name, s.state.name(), s.root.display(), s.restarts);
+            let _ = writeln!(
+                out,
+                "server {}   state: {}   root: {}   positions: {encoding}   restarts: {}",
+                s.name,
+                s.state.name(),
+                s.root.display(),
+                s.restarts
+            );
             let _ = writeln!(out, "    root chosen by: {}", s.root_why);
             if let Some(adapter) = &s.config.adapter {
                 let _ = writeln!(out, "    adapter: {adapter}");
             }
             if let Some((level, text)) = &s.status {
-                let _ = writeln!(out, "    says: {}{}", ["", "error", "warning", "fine"][(*level as usize).min(3)], if text.is_empty() { String::new() } else { format!(", {text}") });
+                let _ = writeln!(
+                    out,
+                    "    says: {}{}",
+                    ["", "error", "warning", "fine"][(*level as usize).min(3)],
+                    if text.is_empty() {
+                        String::new()
+                    } else {
+                        format!(", {text}")
+                    }
+                );
             }
             if !s.unhandled.is_empty() {
-                let _ = writeln!(out, "    not handled (an adapter would have to): {}", s.unhandled.iter().cloned().collect::<Vec<_>>().join(", "));
+                let _ = writeln!(
+                    out,
+                    "    not handled (an adapter would have to): {}",
+                    s.unhandled.iter().cloned().collect::<Vec<_>>().join(", ")
+                );
             }
         }
         for (name, reason) in &doc.unavailable {
@@ -893,8 +1311,16 @@ impl Session {
                     Some(format!("{} ({how})", s.name))
                 })
                 .collect();
-            let who = if providers.is_empty() { "no server".to_string() } else { providers.join(", ") };
-            let note = if f.implemented || providers.is_empty() { "" } else { "   [not implemented in fate-lsp yet]" };
+            let who = if providers.is_empty() {
+                "no server".to_string()
+            } else {
+                providers.join(", ")
+            };
+            let note = if f.implemented || providers.is_empty() {
+                ""
+            } else {
+                "   [not implemented in fate-lsp yet]"
+            };
             let _ = writeln!(out, "{:<18}{who}{note}", f.name);
         }
         let pushing: Vec<String> = doc
@@ -903,11 +1329,28 @@ impl Session {
             .filter(|id| doc.allows(**id, DIAGNOSTICS))
             .map(|id| {
                 let s = &self.servers[*id];
-                let how = if s.caps.provides(feature(PULL_DIAGNOSTICS), &doc.language).is_some() { "pulled" } else { "pushed" };
+                let how = if s
+                    .caps
+                    .provides(feature(PULL_DIAGNOSTICS), &doc.language)
+                    .is_some()
+                {
+                    "pulled"
+                } else {
+                    "pushed"
+                };
                 format!("{} ({how})", s.name)
             })
             .collect();
-        let _ = writeln!(out, "{:<18}{}", DIAGNOSTICS, if pushing.is_empty() { "no server".to_string() } else { pushing.join(", ") });
+        let _ = writeln!(
+            out,
+            "{:<18}{}",
+            DIAGNOSTICS,
+            if pushing.is_empty() {
+                "no server".to_string()
+            } else {
+                pushing.join(", ")
+            }
+        );
         let servers = doc.servers.clone();
         let all_commands = self.commands(doc);
         for id in &servers {
@@ -917,38 +1360,90 @@ impl Session {
                 let mut flat = vec![];
                 crate::settings::leaves(&layer.tree, "", &mut flat);
                 for (key, value) in flat.into_iter().filter(|(key, _)| !key.is_empty()) {
-                    values.retain(|(k, _, _)| k != &key && !k.starts_with(&format!("{key}.")) && !key.starts_with(&format!("{k}.")));
+                    values.retain(|(k, _, _)| {
+                        k != &key
+                            && !k.starts_with(&format!("{key}."))
+                            && !key.starts_with(&format!("{k}."))
+                    });
                     values.push((key, value, layer.name.clone()));
                 }
             }
             values.sort_by(|a, b| a.0.cmp(&b.0));
-            let commands: Vec<_> = all_commands.iter().filter(|c| c.server == self.servers[*id].name).collect();
-            let _ = writeln!(out, "\n--- commands of {}{}", self.servers[*id].name, if commands.is_empty() { ": none" } else { "   (M-x fate-lsp-run-command)" });
-            for c in commands {
-                let title = if c.title == c.id { String::new() } else { format!("\"{}\"   ", c.title) };
-                if self.servers[*id].adapter.commands().iter().any(|a| a.id == c.id) {
-                    let _ = writeln!(out, "{}   {title}from the adapter, needs: {}", c.id, c.needs);
+            let commands: Vec<_> = all_commands
+                .iter()
+                .filter(|c| c.server == self.servers[*id].name)
+                .collect();
+            let _ = writeln!(
+                out,
+                "\n--- commands of {}{}",
+                self.servers[*id].name,
+                if commands.is_empty() {
+                    ": none"
                 } else {
-                    let shape = self.servers[*id].config.commands.get(&c.id).map(|k| k.arguments).unwrap_or_default();
+                    "   (M-x fate-lsp-run-command)"
+                }
+            );
+            for c in commands {
+                let title = if c.title == c.id {
+                    String::new()
+                } else {
+                    format!("\"{}\"   ", c.title)
+                };
+                if self.servers[*id]
+                    .adapter
+                    .commands()
+                    .iter()
+                    .any(|a| a.id == c.id)
+                {
+                    let _ = writeln!(
+                        out,
+                        "{}   {title}from the adapter, needs: {}",
+                        c.id, c.needs
+                    );
+                } else {
+                    let shape = self.servers[*id]
+                        .config
+                        .commands
+                        .get(&c.id)
+                        .map(|k| k.arguments)
+                        .unwrap_or_default();
                     let _ = writeln!(out, "{}   {title}arguments: {shape:?}", c.id);
                 }
             }
-            let _ = writeln!(out, "\n--- settings sent to {} for this file{}", self.servers[*id].name, if values.is_empty() { ": none" } else { "" });
+            let _ = writeln!(
+                out,
+                "\n--- settings sent to {} for this file{}",
+                self.servers[*id].name,
+                if values.is_empty() { ": none" } else { "" }
+            );
             for (key, value, layer) in values {
                 let _ = writeln!(out, "{key} = {value}   [{layer}]");
             }
         }
-        let Some(doc) = self.docs.get(path) else { return out };
-        let (language, candidates) = (doc.language.clone(), self.providers(doc, "formatting").iter().map(|p| p.0).collect::<Vec<_>>());
+        let Some(doc) = self.docs.get(path) else {
+            return out;
+        };
+        let (language, candidates) = (
+            doc.language.clone(),
+            self.providers(doc, "formatting")
+                .iter()
+                .map(|p| p.0)
+                .collect::<Vec<_>>(),
+        );
         if !candidates.is_empty() {
             let line = match self.formatter(path, &language, &candidates, formatter, false) {
                 Ok(server) => server.map_or(String::new(), |id| self.servers[id].name.clone()),
-                Err(Ok(choice)) => format!("not chosen yet; M-x fate-lsp-choose-formatter offers {}", choice["choose"]["options"]),
+                Err(Ok(choice)) => format!(
+                    "not chosen yet; M-x fate-lsp-choose-formatter offers {}",
+                    choice["choose"]["options"]
+                ),
                 Err(Err(problem)) => problem,
             };
             let _ = writeln!(out, "\nformatter: {line}");
         }
-        let Some(doc) = self.docs.get(path) else { return out };
+        let Some(doc) = self.docs.get(path) else {
+            return out;
+        };
         for id in &doc.servers {
             let s = &self.servers[*id];
             let _ = writeln!(out, "\n--- {} log (last {} lines)", s.name, s.log.len());
@@ -961,7 +1456,13 @@ impl Session {
 }
 
 fn convert_diagnostics(doc: &Document, utf8: bool, items: &Value) -> Vec<Diag> {
-    let position = |p: &Value| doc.from_lsp(p["line"].as_u64().unwrap_or(0) as u32, p["character"].as_u64().unwrap_or(0) as u32, utf8);
+    let position = |p: &Value| {
+        doc.from_lsp(
+            p["line"].as_u64().unwrap_or(0) as u32,
+            p["character"].as_u64().unwrap_or(0) as u32,
+            utf8,
+        )
+    };
     items
         .as_array()
         .into_iter()

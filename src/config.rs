@@ -102,8 +102,13 @@ impl ServerConfig {
 /// Replace ${root}, ${rootUri}, ${rootName} and VS Code's ${workspaceFolder}
 /// in every string; the string "${null}" becomes JSON null.
 pub fn fill_placeholders(value: &mut serde_json::Value, root: &Path) {
-    let uri = url::Url::from_file_path(root).map(String::from).unwrap_or_default();
-    let name = root.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    let uri = url::Url::from_file_path(root)
+        .map(String::from)
+        .unwrap_or_default();
+    let name = root
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_default();
     let path = root.to_str().unwrap_or_default();
     fn expand(value: &mut serde_json::Value, vars: &[(&str, &str)]) {
         match value {
@@ -119,7 +124,15 @@ pub fn fill_placeholders(value: &mut serde_json::Value, root: &Path) {
             _ => {}
         }
     }
-    expand(value, &[("${rootUri}", uri.as_str()), ("${rootName}", name.as_str()), ("${root}", path), ("${workspaceFolder}", path)]);
+    expand(
+        value,
+        &[
+            ("${rootUri}", uri.as_str()),
+            ("${rootName}", name.as_str()),
+            ("${root}", path),
+            ("${workspaceFolder}", path),
+        ],
+    );
 }
 
 /// A language's use of a server: just its name, or its name plus the
@@ -148,7 +161,8 @@ impl ServerRef {
         match self {
             ServerRef::Name(_) => true,
             ServerRef::Filtered { only, except, .. } => {
-                (only.is_empty() || only.iter().any(|f| f == feature)) && !except.iter().any(|f| f == feature)
+                (only.is_empty() || only.iter().any(|f| f == feature))
+                    && !except.iter().any(|f| f == feature)
             }
         }
     }
@@ -184,11 +198,17 @@ pub struct Config {
 
 impl Config {
     pub fn load(user: Option<&Path>) -> Result<Config> {
-        let base: File = toml::from_str(include_str!("../languages.toml")).context("built-in languages.toml")?;
-        let mut config = Config { servers: base.server, languages: base.language };
+        let base: File =
+            toml::from_str(include_str!("../languages.toml")).context("built-in languages.toml")?;
+        let mut config = Config {
+            servers: base.server,
+            languages: base.language,
+        };
         if let Some(path) = user {
-            let text = std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
-            let user: File = toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
+            let text = std::fs::read_to_string(path)
+                .with_context(|| format!("reading {}", path.display()))?;
+            let user: File =
+                toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
             config.servers.extend(user.server);
             for lang in user.language {
                 config.languages.retain(|l| l.name != lang.name);
@@ -198,8 +218,15 @@ impl Config {
         // A typo in a filter would silently enable or disable a feature.
         for lang in &config.languages {
             for name in lang.servers.iter().flat_map(ServerRef::features) {
-                if name != DIAGNOSTICS && !FEATURES.iter().any(|f| f.name == name && f.name != PULL_DIAGNOSTICS) {
-                    anyhow::bail!("language `{}`: unknown feature `{name}` in a server filter", lang.name);
+                if name != DIAGNOSTICS
+                    && !FEATURES
+                        .iter()
+                        .any(|f| f.name == name && f.name != PULL_DIAGNOSTICS)
+                {
+                    anyhow::bail!(
+                        "language `{}`: unknown feature `{name}` in a server filter",
+                        lang.name
+                    );
                 }
             }
         }
@@ -208,7 +235,9 @@ impl Config {
 
     pub fn language_for(&self, path: &Path) -> Option<&Language> {
         let ext = path.extension()?.to_str()?;
-        self.languages.iter().find(|l| l.extensions.iter().any(|e| e == ext))
+        self.languages
+            .iter()
+            .find(|l| l.extensions.iter().any(|e| e == ext))
     }
 }
 
@@ -222,32 +251,72 @@ pub fn repository(path: &Path) -> Option<&Path> {
 
 /// The project root of server `name` for `file`, and why it was chosen.
 /// `Err` when the server needs its marker file and there is none.
-pub fn find_root(name: &str, server: &ServerConfig, file: &Path, pins: &Pins) -> Result<(PathBuf, String), String> {
+pub fn find_root(
+    name: &str,
+    server: &ServerConfig,
+    file: &Path,
+    pins: &Pins,
+) -> Result<(PathBuf, String), String> {
     let dir = file.parent().unwrap_or(Path::new("/"));
     let repo = repository(dir);
     // A pinned root that contains the file wins; the deepest one if several do.
     if let Some(pin) = pins.server_roots.get(name).filter(|p| dir.starts_with(p)) {
         return Ok((pin.clone(), format!("pinned for {name} in .dir-locals.el")));
     }
-    if let Some(pin) = pins.roots.iter().filter(|p| dir.starts_with(p)).max_by_key(|p| p.components().count()) {
+    if let Some(pin) = pins
+        .roots
+        .iter()
+        .filter(|p| dir.starts_with(p))
+        .max_by_key(|p| p.components().count())
+    {
         return Ok((pin.clone(), "pinned in .dir-locals.el".to_string()));
     }
     // Nothing above the repository is looked at.
     let marked = |d: &Path| server.roots.iter().any(|n| d.join(n).exists());
-    let marker = |d: &Path| server.roots.iter().find(|n| d.join(n).exists()).cloned().unwrap_or_default();
-    let within: Vec<&Path> = dir.ancestors().take_while(|d| repo.is_none_or(|r| d.starts_with(r))).collect();
+    let marker = |d: &Path| {
+        server
+            .roots
+            .iter()
+            .find(|n| d.join(n).exists())
+            .cloned()
+            .unwrap_or_default()
+    };
+    let within: Vec<&Path> = dir
+        .ancestors()
+        .take_while(|d| repo.is_none_or(|r| d.starts_with(r)))
+        .collect();
     let found = match (server.root, repo) {
-        (RootChoice::Outermost, Some(_)) => within.iter().rev().copied().find(|d| marked(d)).map(|d| (d, "outermost")),
+        (RootChoice::Outermost, Some(_)) => within
+            .iter()
+            .rev()
+            .copied()
+            .find(|d| marked(d))
+            .map(|d| (d, "outermost")),
         // ponytail: outside a repository there is no upper bound, so the
         // outermost marker could be anywhere up to /; the nearest is used.
-        _ => within.iter().copied().find(|d| marked(d)).map(|d| (d, "nearest")),
+        _ => within
+            .iter()
+            .copied()
+            .find(|d| marked(d))
+            .map(|d| (d, "nearest")),
     };
     match (found, repo) {
         (Some((d, which)), _) => Ok((d.to_path_buf(), format!("{which} {}", marker(d)))),
-        (None, _) if server.requires_root => Err(format!("needs one of {} between the file and the repository root", server.roots.join(", "))),
-        (None, Some(repo)) if server.roots.is_empty() => Ok((repo.to_path_buf(), "repository root".to_string())),
-        (None, Some(repo)) => Ok((repo.to_path_buf(), format!("repository root, no {} found", server.roots.join(" or ")))),
-        (None, None) => Ok((dir.to_path_buf(), "the file's directory, not in a repository".to_string())),
+        (None, _) if server.requires_root => Err(format!(
+            "needs one of {} between the file and the repository root",
+            server.roots.join(", ")
+        )),
+        (None, Some(repo)) if server.roots.is_empty() => {
+            Ok((repo.to_path_buf(), "repository root".to_string()))
+        }
+        (None, Some(repo)) => Ok((
+            repo.to_path_buf(),
+            format!("repository root, no {} found", server.roots.join(" or ")),
+        )),
+        (None, None) => Ok((
+            dir.to_path_buf(),
+            "the file's directory, not in a repository".to_string(),
+        )),
     }
 }
 
@@ -265,36 +334,109 @@ mod tests {
         };
         // A marker above the repository, a repository with a Go module in a
         // subfolder, nested packages, and a submodule (.git is a file).
-        for p in ["go.mod", "package.json", "repo/.git/HEAD", "repo/go/go.mod", "repo/go/cmd/main.go", "repo/package.json",
-                  "repo/web/package.json", "repo/web/src/a.ts", "repo/c/x.c", "repo/sub/.git", "repo/sub/lib/y.go", "loose/z.go"] {
+        for p in [
+            "go.mod",
+            "package.json",
+            "repo/.git/HEAD",
+            "repo/go/go.mod",
+            "repo/go/cmd/main.go",
+            "repo/package.json",
+            "repo/web/package.json",
+            "repo/web/src/a.ts",
+            "repo/c/x.c",
+            "repo/sub/.git",
+            "repo/sub/lib/y.go",
+            "loose/z.go",
+        ] {
             mk(p);
         }
         let server = |roots: &[&str], root: &str, required: bool| -> ServerConfig {
-            toml::from_str(&format!("command = \"x\"\nroots = {roots:?}\nroot = \"{root}\"\nrequires-root = {required}")).unwrap()
+            toml::from_str(&format!(
+                "command = \"x\"\nroots = {roots:?}\nroot = \"{root}\"\nrequires-root = {required}"
+            ))
+            .unwrap()
         };
         let none = Pins::default();
-        let root = |cfg: &ServerConfig, file: &str, pins: &Pins| find_root("s", cfg, &top.join(file), pins).map(|(p, why)| (p.strip_prefix(&top).unwrap().to_str().unwrap().to_string(), why));
+        let root = |cfg: &ServerConfig, file: &str, pins: &Pins| {
+            find_root("s", cfg, &top.join(file), pins).map(|(p, why)| {
+                (
+                    p.strip_prefix(&top).unwrap().to_str().unwrap().to_string(),
+                    why,
+                )
+            })
+        };
         let ok = |p: &str, why: &str| Ok((p.to_string(), why.to_string()));
 
         let go = server(&["go.work", "go.mod"], "nearest", false);
-        assert_eq!(root(&go, "repo/go/cmd/main.go", &none), ok("repo/go", "nearest go.mod"));
+        assert_eq!(
+            root(&go, "repo/go/cmd/main.go", &none),
+            ok("repo/go", "nearest go.mod")
+        );
         // The submodule is its own repository: the go.mod above it is not seen.
-        assert_eq!(root(&go, "repo/sub/lib/y.go", &none), ok("repo/sub", "repository root, no go.work or go.mod found"));
+        assert_eq!(
+            root(&go, "repo/sub/lib/y.go", &none),
+            ok("repo/sub", "repository root, no go.work or go.mod found")
+        );
         let ts = server(&["package.json"], "outermost", false);
         // Outermost inside the repository, never the one above it.
-        assert_eq!(root(&ts, "repo/web/src/a.ts", &none), ok("repo", "outermost package.json"));
-        assert_eq!(root(&server(&["package.json"], "nearest", false), "repo/web/src/a.ts", &none), ok("repo/web", "nearest package.json"));
-        assert_eq!(root(&server(&[], "nearest", false), "repo/c/x.c", &none), ok("repo", "repository root"));
+        assert_eq!(
+            root(&ts, "repo/web/src/a.ts", &none),
+            ok("repo", "outermost package.json")
+        );
+        assert_eq!(
+            root(
+                &server(&["package.json"], "nearest", false),
+                "repo/web/src/a.ts",
+                &none
+            ),
+            ok("repo/web", "nearest package.json")
+        );
+        assert_eq!(
+            root(&server(&[], "nearest", false), "repo/c/x.c", &none),
+            ok("repo", "repository root")
+        );
         // A server that needs its own file does not start without it.
-        assert!(root(&server(&["tailwind.config.js"], "nearest", true), "repo/web/src/a.ts", &none).unwrap_err().contains("tailwind.config.js"));
+        assert!(
+            root(
+                &server(&["tailwind.config.js"], "nearest", true),
+                "repo/web/src/a.ts",
+                &none
+            )
+            .unwrap_err()
+            .contains("tailwind.config.js")
+        );
         // Outside a repository: the nearest marker, else the file's directory.
-        assert_eq!(root(&server(&["go.mod"], "outermost", false), "loose/z.go", &none), ok("", "nearest go.mod"));
-        assert_eq!(root(&server(&["nothing"], "nearest", false), "loose/z.go", &none), ok("loose", "the file's directory, not in a repository"));
+        assert_eq!(
+            root(
+                &server(&["go.mod"], "outermost", false),
+                "loose/z.go",
+                &none
+            ),
+            ok("", "nearest go.mod")
+        );
+        assert_eq!(
+            root(&server(&["nothing"], "nearest", false), "loose/z.go", &none),
+            ok("loose", "the file's directory, not in a repository")
+        );
         // Pins win, a server's own pin first; a pin elsewhere does not apply.
-        let pins = Pins { roots: vec![top.join("repo/web"), top.join("repo/go")], server_roots: HashMap::from([("s".to_string(), top.join("repo/web/src"))]) };
-        assert_eq!(root(&ts, "repo/web/src/a.ts", &pins), ok("repo/web/src", "pinned for s in .dir-locals.el"));
-        assert_eq!(find_root("other", &ts, &top.join("repo/web/src/a.ts"), &pins).unwrap().1, "pinned in .dir-locals.el");
-        assert_eq!(root(&ts, "repo/c/x.c", &pins), ok("repo", "outermost package.json"));
+        let pins = Pins {
+            roots: vec![top.join("repo/web"), top.join("repo/go")],
+            server_roots: HashMap::from([("s".to_string(), top.join("repo/web/src"))]),
+        };
+        assert_eq!(
+            root(&ts, "repo/web/src/a.ts", &pins),
+            ok("repo/web/src", "pinned for s in .dir-locals.el")
+        );
+        assert_eq!(
+            find_root("other", &ts, &top.join("repo/web/src/a.ts"), &pins)
+                .unwrap()
+                .1,
+            "pinned in .dir-locals.el"
+        );
+        assert_eq!(
+            root(&ts, "repo/c/x.c", &pins),
+            ok("repo", "outermost package.json")
+        );
         std::fs::remove_dir_all(&top).unwrap();
     }
 
@@ -307,7 +449,10 @@ mod tests {
         assert_eq!(config.settings["folder"]["uri"], "file:///work/app");
         assert_eq!(config.settings["folder"]["name"], "app");
         assert_eq!(config.settings["n"], 1);
-        assert!(config.settings.as_object().unwrap().contains_key("nothing") && config.settings["nothing"].is_null());
+        assert!(
+            config.settings.as_object().unwrap().contains_key("nothing")
+                && config.settings["nothing"].is_null()
+        );
     }
 
     #[test]

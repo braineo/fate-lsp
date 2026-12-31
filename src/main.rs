@@ -30,7 +30,9 @@ async fn main() -> Result<()> {
                 println!("{}", env!("CARGO_PKG_VERSION"));
                 return Ok(());
             }
-            other => anyhow::bail!("unknown argument `{other}` (usage: fate-lsp [--config FILE] [--snippets])"),
+            other => anyhow::bail!(
+                "unknown argument `{other}` (usage: fate-lsp [--config FILE] [--snippets])"
+            ),
         }
     }
     let config = config::Config::load(user_config.as_deref())?;

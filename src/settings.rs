@@ -42,12 +42,15 @@ pub fn expand(flat: &Value) -> Value {
     for (key, value) in flat.as_object().into_iter().flatten() {
         if key.starts_with('[') {
             for language in key.split(['[', ']']).filter(|l| !l.is_empty()) {
-                let block = Value::Object(Map::from_iter([(format!("[{language}]"), expand(value))]));
+                let block =
+                    Value::Object(Map::from_iter([(format!("[{language}]"), expand(value))]));
                 merge(&mut tree, &block);
             }
             continue;
         }
-        let nested = key.rsplit('.').fold(value.clone(), |inner, part| Value::Object(Map::from_iter([(part.to_string(), inner)])));
+        let nested = key.rsplit('.').fold(value.clone(), |inner, part| {
+            Value::Object(Map::from_iter([(part.to_string(), inner)]))
+        });
         merge(&mut tree, &nested);
     }
     tree
@@ -62,19 +65,28 @@ pub fn for_server(mut tree: Value) -> Value {
 }
 
 pub fn user_file() -> Option<PathBuf> {
-    let config = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
+    let config = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
     Some(config.join("fate-lsp/settings.json"))
 }
 
 /// Like `expand`, for a server definition, where nested tables and dotted
 /// keys may be mixed and null means "no settings".
 pub fn expand_mixed(settings: &Value) -> Value {
-    if settings.is_object() { expand(settings) } else { settings.clone() }
+    if settings.is_object() {
+        expand(settings)
+    } else {
+        settings.clone()
+    }
 }
 
 /// The part of `tree` a server asks for with `section` ("" is everything).
 pub fn section<'a>(tree: &'a Value, section: &str) -> &'a Value {
-    section.split('.').filter(|k| !k.is_empty()).fold(tree, |v, k| &v[k])
+    section
+        .split('.')
+        .filter(|k| !k.is_empty())
+        .fold(tree, |v, k| &v[k])
 }
 
 /// VS Code's settings files allow comments and trailing commas.
@@ -123,7 +135,15 @@ pub fn leaves(tree: &Value, prefix: &str, out: &mut Vec<(String, Value)>) {
     match tree.as_object() {
         Some(map) if !map.is_empty() => {
             for (key, value) in map {
-                leaves(value, &if prefix.is_empty() { key.clone() } else { format!("{prefix}.{key}") }, out);
+                leaves(
+                    value,
+                    &if prefix.is_empty() {
+                        key.clone()
+                    } else {
+                        format!("{prefix}.{key}")
+                    },
+                    out,
+                );
             }
         }
         _ => out.push((prefix.to_string(), tree.clone())),
@@ -140,11 +160,15 @@ pub struct Files {
 
 impl Files {
     fn read(&mut self, path: &Path) -> Option<&Result<Value, String>> {
-        let modified = std::fs::metadata(path).and_then(|m| Ok((m.modified()?, m.len()))).ok()?;
+        let modified = std::fs::metadata(path)
+            .and_then(|m| Ok((m.modified()?, m.len())))
+            .ok()?;
         if self.cache.get(path).is_none_or(|(at, _)| *at != modified) {
             let parsed = std::fs::read_to_string(path)
                 .map_err(|e| e.to_string())
-                .and_then(|text| serde_json::from_str::<Value>(&strip_jsonc(&text)).map_err(|e| e.to_string()))
+                .and_then(|text| {
+                    serde_json::from_str::<Value>(&strip_jsonc(&text)).map_err(|e| e.to_string())
+                })
                 .map(|flat| expand(&flat));
             self.cache.insert(path.to_path_buf(), (modified, parsed));
         }
@@ -153,21 +177,39 @@ impl Files {
 
     /// The file layers that apply to `file` (or to the root itself) in a
     /// project at `root`, in merge order. Broken files are reported in `errors`.
-    pub fn layers(&mut self, root: &Path, file: Option<&Path>, errors: &mut Vec<String>) -> Vec<Layer> {
+    pub fn layers(
+        &mut self,
+        root: &Path,
+        file: Option<&Path>,
+        errors: &mut Vec<String>,
+    ) -> Vec<Layer> {
         // Directories from the repository (or, outside one, the server's
         // root) down to the file's own; without a file, down to the root.
-        let leaf = file.and_then(Path::parent).filter(|d| d.starts_with(root)).unwrap_or(root);
-        let top = crate::config::repository(leaf).filter(|repo| leaf.starts_with(repo)).unwrap_or(root);
-        let mut dirs: Vec<&Path> = leaf.ancestors().take_while(|d| d.starts_with(top)).collect();
+        let leaf = file
+            .and_then(Path::parent)
+            .filter(|d| d.starts_with(root))
+            .unwrap_or(root);
+        let top = crate::config::repository(leaf)
+            .filter(|repo| leaf.starts_with(repo))
+            .unwrap_or(root);
+        let mut dirs: Vec<&Path> = leaf
+            .ancestors()
+            .take_while(|d| d.starts_with(top))
+            .collect();
         dirs.reverse();
-        let candidates = user_file().into_iter().chain(dirs.iter().map(|d| d.join(VSCODE_FILE)));
+        let candidates = user_file()
+            .into_iter()
+            .chain(dirs.iter().map(|d| d.join(VSCODE_FILE)));
         let mut layers = vec![];
         for path in candidates {
             match self.read(&path) {
                 Some(Ok(tree)) => {
                     let mut tree = tree.clone();
                     crate::config::fill_placeholders(&mut tree, root);
-                    layers.push(Layer { name: path.display().to_string(), tree });
+                    layers.push(Layer {
+                        name: path.display().to_string(),
+                        tree,
+                    });
                 }
                 Some(Err(e)) => errors.push(format!("{}: {e}", path.display())),
                 None => {}
@@ -193,14 +235,23 @@ mod tests {
         }));
         assert_eq!(tree["[python]"], json!({"editor": {"tabSize": 4}}));
         let tree = for_server(tree);
-        assert_eq!(tree, json!({"python": {"analysis": {"typeCheckingMode": "strict", "extraPaths": ["a"]}, "pythonPath": "/usr/bin/python"}, "eslint": {"run": "onType"}}));
+        assert_eq!(
+            tree,
+            json!({"python": {"analysis": {"typeCheckingMode": "strict", "extraPaths": ["a"]}, "pythonPath": "/usr/bin/python"}, "eslint": {"run": "onType"}})
+        );
         assert_eq!(section(&tree, "python.analysis.typeCheckingMode"), "strict");
         assert_eq!(section(&tree, ""), &tree);
         assert!(section(&tree, "nothing.here").is_null());
 
         let mut merged = tree.clone();
-        merge(&mut merged, &expand(&json!({"python.analysis.extraPaths": ["b"], "eslint": "off"})));
-        assert_eq!(merged["python"]["analysis"], json!({"typeCheckingMode": "strict", "extraPaths": ["b"]}));
+        merge(
+            &mut merged,
+            &expand(&json!({"python.analysis.extraPaths": ["b"], "eslint": "off"})),
+        );
+        assert_eq!(
+            merged["python"]["analysis"],
+            json!({"typeCheckingMode": "strict", "extraPaths": ["b"]})
+        );
         assert_eq!(merged["eslint"], "off");
 
         let mut flat = vec![];
@@ -210,9 +261,14 @@ mod tests {
 
     #[test]
     fn language_blocks() {
-        let tree = expand(&json!({"editor.defaultFormatter": "a.b", "[x][y]": {"editor.defaultFormatter": "c.d"}}));
+        let tree = expand(
+            &json!({"editor.defaultFormatter": "a.b", "[x][y]": {"editor.defaultFormatter": "c.d"}}),
+        );
         assert_eq!(tree["[y]"]["editor"]["defaultFormatter"], "c.d");
-        assert_eq!(for_server(tree), json!({"editor": {"defaultFormatter": "a.b"}}));
+        assert_eq!(
+            for_server(tree),
+            json!({"editor": {"defaultFormatter": "a.b"}})
+        );
     }
 
     #[test]
@@ -224,6 +280,9 @@ mod tests {
             "c": "trailing \" , }",
         }"#;
         let parsed: Value = serde_json::from_str(&strip_jsonc(text)).unwrap();
-        assert_eq!(parsed, json!({"a": "http://not/a//comment", "b": [1, 2], "c": "trailing \" , }"}));
+        assert_eq!(
+            parsed,
+            json!({"a": "http://not/a//comment", "b": [1, 2], "c": "trailing \" , }"})
+        );
     }
 }

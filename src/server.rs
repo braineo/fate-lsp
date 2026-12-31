@@ -6,10 +6,10 @@ use std::path::PathBuf;
 use std::process::Stdio;
 
 use anyhow::{Context, Result};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, Command};
-use tokio::sync::mpsc::{unbounded_channel, UnboundedSender};
+use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 
 use crate::caps::Capabilities;
 use crate::config::ServerConfig;
@@ -105,10 +105,21 @@ fn trace(id: usize, direction: &str, body: &str) {
 }
 
 impl Server {
-    pub fn spawn(id: usize, name: &str, root: PathBuf, config: ServerConfig, events: UnboundedSender<Event>) -> Result<Server> {
+    pub fn spawn(
+        id: usize,
+        name: &str,
+        root: PathBuf,
+        config: ServerConfig,
+        events: UnboundedSender<Event>,
+    ) -> Result<Server> {
         let config = config.for_root(&root);
-        let adapter = crate::adapter::by_name(config.adapter.as_deref())
-            .with_context(|| format!("no adapter named `{}` (there are: {})", config.adapter.as_deref().unwrap_or_default(), crate::adapter::NAMES))?;
+        let adapter = crate::adapter::by_name(config.adapter.as_deref()).with_context(|| {
+            format!(
+                "no adapter named `{}` (there are: {})",
+                config.adapter.as_deref().unwrap_or_default(),
+                crate::adapter::NAMES
+            )
+        })?;
         let mut child = Command::new(&config.command)
             .args(&config.args)
             .current_dir(&root)
@@ -128,7 +139,8 @@ impl Server {
                 let body = message.to_string();
                 trace(id, "->", &body);
                 let frame = format!("Content-Length: {}\r\n\r\n{}", body.len(), body);
-                if stdin.write_all(frame.as_bytes()).await.is_err() || stdin.flush().await.is_err() {
+                if stdin.write_all(frame.as_bytes()).await.is_err() || stdin.flush().await.is_err()
+                {
                     break;
                 }
             }
@@ -140,7 +152,9 @@ impl Server {
                 trace(id, "<-", &String::from_utf8_lossy(&body));
                 match serde_json::from_slice(&body) {
                     Ok(message) => drop(out.send(Event::Server(id, message))),
-                    Err(e) => drop(out.send(Event::ServerLog(id, format!("unparseable message: {e}")))),
+                    Err(e) => {
+                        drop(out.send(Event::ServerLog(id, format!("unparseable message: {e}"))))
+                    }
                 }
             }
             let _ = out.send(Event::ServerExit(id));
@@ -176,8 +190,14 @@ impl Server {
     }
 
     fn initialize(&mut self) {
-        let uri = url::Url::from_file_path(&self.root).map(String::from).unwrap_or_default();
-        let name = self.root.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        let uri = url::Url::from_file_path(&self.root)
+            .map(String::from)
+            .unwrap_or_default();
+        let name = self
+            .root
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
         // Advertise only what the core really handles.
         let markup = json!(["markdown", "plaintext"]);
         let mut params = json!({
@@ -252,18 +272,24 @@ impl Server {
     pub fn request(&mut self, method: &str, params: Value, pending: Pending) -> i64 {
         self.next_id += 1;
         self.pending.insert(self.next_id, pending);
-        let _ = self.tx.send(json!({"jsonrpc": "2.0", "id": self.next_id, "method": method, "params": params}));
+        let _ = self.tx.send(
+            json!({"jsonrpc": "2.0", "id": self.next_id, "method": method, "params": params}),
+        );
         self.next_id
     }
 
     pub fn notify(&self, method: &str, params: Value) {
-        let _ = self.tx.send(json!({"jsonrpc": "2.0", "method": method, "params": params}));
+        let _ = self
+            .tx
+            .send(json!({"jsonrpc": "2.0", "method": method, "params": params}));
     }
 
     pub fn respond(&self, id: &Value, result: std::result::Result<Value, (i64, &str)>) {
         let _ = self.tx.send(match result {
             Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
-            Err((code, message)) => json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}}),
+            Err((code, message)) => {
+                json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
+            }
         });
     }
 

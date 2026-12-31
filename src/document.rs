@@ -32,7 +32,11 @@ impl Document {
     /// Whether the configuration lets `server` serve `feature` for this document.
     pub fn allows(&self, server: usize, feature: &str) -> bool {
         // Pushed and pulled diagnostics are one feature to the user.
-        let feature = if feature == crate::caps::PULL_DIAGNOSTICS { crate::caps::DIAGNOSTICS } else { feature };
+        let feature = if feature == crate::caps::PULL_DIAGNOSTICS {
+            crate::caps::DIAGNOSTICS
+        } else {
+            feature
+        };
         self.filters.get(&server).is_some_and(|f| f.allows(feature))
     }
 
@@ -52,10 +56,16 @@ impl Document {
     pub fn to_lsp(&self, pos: Pos, utf8: bool) -> (u32, u32) {
         let line = self.line(pos.0);
         if utf8 {
-            return (line as u32, pos.1.min(self.text.line(line).len_bytes() as u32));
+            return (
+                line as u32,
+                pos.1.min(self.text.line(line).len_bytes() as u32),
+            );
         }
         let cu = |c| self.text.char_to_utf16_cu(c);
-        (line as u32, (cu(self.char_idx(pos)) - cu(self.text.line_to_char(line))) as u32)
+        (
+            line as u32,
+            (cu(self.char_idx(pos)) - cu(self.text.line_to_char(line))) as u32,
+        )
     }
 
     /// LSP (line, character) in the server's encoding -> editor position.
@@ -68,7 +78,10 @@ impl Document {
         let start = self.text.line_to_char(line);
         let cu = self.text.char_to_utf16_cu(start) + character as usize;
         let c = self.text.utf16_cu_to_char(cu.min(self.text.len_utf16_cu()));
-        let col = self.text.char_to_byte(c).saturating_sub(self.text.line_to_byte(line));
+        let col = self
+            .text
+            .char_to_byte(c)
+            .saturating_sub(self.text.line_to_byte(line));
         (line as u32, col.min(len) as u32)
     }
 

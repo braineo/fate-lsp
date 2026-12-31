@@ -19,10 +19,25 @@ pub enum FromEmacs {
     },
     /// Settings files changed: re-read them and tell the servers.
     SettingsChanged,
-    Change { path: String, version: i32, start: Pos, end: Pos, text: String },
-    Close { path: String },
-    Save { path: String },
-    Complete { path: String, version: i32, pos: Pos, id: u64 },
+    Change {
+        path: String,
+        version: i32,
+        start: Pos,
+        end: Pos,
+        text: String,
+    },
+    Close {
+        path: String,
+    },
+    Save {
+        path: String,
+    },
+    Complete {
+        path: String,
+        version: i32,
+        pos: Pos,
+        id: u64,
+    },
     Describe {
         path: String,
         /// The server Emacs is configured to format this buffer with.
@@ -43,11 +58,20 @@ pub enum FromEmacs {
         args: Value,
     },
     /// Answer to `ask`: the index of the chosen choice, or none.
-    Answer { id: u64, choice: Option<usize> },
+    Answer {
+        id: u64,
+        choice: Option<usize>,
+    },
     /// Answer to `apply-edit`.
-    Applied { id: u64, ok: bool },
+    Applied {
+        id: u64,
+        ok: bool,
+    },
     /// Debugging aid: does the core's copy of the buffer equal `text`?
-    Verify { path: String, text: String },
+    Verify {
+        path: String,
+        text: String,
+    },
 }
 
 #[derive(Serialize, Debug, Clone, PartialEq)]
@@ -100,23 +124,69 @@ pub struct CommandInfo {
 #[serde(tag = "m", rename_all = "kebab-case")]
 pub enum ToEmacs {
     /// Effective state of one buffer: who serves it and what they provide.
-    Buffer { path: String, servers: Vec<ServerInfo>, features: Vec<&'static str>, triggers: Vec<String>, commands: Vec<CommandInfo> },
-    Completion { id: u64, path: String, version: i32, start: Pos, items: Vec<Item>, incomplete: bool },
-    Diagnostics { path: String, version: i32, items: Vec<Diag> },
-    Progress { server: String, text: Option<String> },
-    Message { level: u8, text: String },
+    Buffer {
+        path: String,
+        servers: Vec<ServerInfo>,
+        features: Vec<&'static str>,
+        triggers: Vec<String>,
+        commands: Vec<CommandInfo>,
+    },
+    Completion {
+        id: u64,
+        path: String,
+        version: i32,
+        start: Pos,
+        items: Vec<Item>,
+        incomplete: bool,
+    },
+    Diagnostics {
+        path: String,
+        version: i32,
+        items: Vec<Diag>,
+    },
+    Progress {
+        server: String,
+        text: Option<String>,
+    },
+    Message {
+        level: u8,
+        text: String,
+    },
     /// What a server says about its own state; empty text at level 3 is "fine".
-    Status { server: String, level: u8, text: String },
+    Status {
+        server: String,
+        level: u8,
+        text: String,
+    },
     /// Text to show in a buffer of its own, in the mode of `language` if any.
-    ShowText { title: String, text: String, language: &'static str },
-    OpenUrl { url: String },
+    ShowText {
+        title: String,
+        text: String,
+        language: &'static str,
+    },
+    OpenUrl {
+        url: String,
+    },
     /// A command line to run in `cwd` where its output can be read.
-    Run { command: Vec<String>, cwd: String, env: Vec<(String, String)> },
+    Run {
+        command: Vec<String>,
+        cwd: String,
+        env: Vec<(String, String)>,
+    },
     /// A question; answered with `answer`.
-    Ask { id: u64, question: String, choices: Vec<String> },
+    Ask {
+        id: u64,
+        question: String,
+        choices: Vec<String>,
+    },
     /// Places to go to: one is visited, several are listed.
-    Goto { places: Value },
-    Describe { path: String, text: String },
+    Goto {
+        places: Value,
+    },
+    Describe {
+        path: String,
+        text: String,
+    },
     Result {
         id: u64,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -124,7 +194,13 @@ pub enum ToEmacs {
         value: Value,
     },
     /// Something the server computes on request is out of date: ask again.
-    Refresh { kind: &'static str },
+    Refresh {
+        kind: &'static str,
+    },
     /// Emacs applies `edit` (see digest::workspace_edit) and answers `applied`.
-    ApplyEdit { id: u64, label: String, edit: Value },
+    ApplyEdit {
+        id: u64,
+        label: String,
+        edit: Value,
+    },
 }

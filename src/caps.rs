@@ -12,8 +12,18 @@ pub struct Feature {
     pub implemented: bool,
 }
 
-const fn f(name: &'static str, method: &'static str, key: &'static str, implemented: bool) -> Feature {
-    Feature { name, method, key, implemented }
+const fn f(
+    name: &'static str,
+    method: &'static str,
+    key: &'static str,
+    implemented: bool,
+) -> Feature {
+    Feature {
+        name,
+        method,
+        key,
+        implemented,
+    }
 }
 
 pub const COMPLETION: &str = "completion";
@@ -23,31 +33,129 @@ pub const DIAGNOSTICS: &str = "diagnostics";
 pub const PULL_DIAGNOSTICS: &str = "pull-diagnostics";
 
 pub const FEATURES: &[Feature] = &[
-    f(COMPLETION, "textDocument/completion", "completionProvider", true),
+    f(
+        COMPLETION,
+        "textDocument/completion",
+        "completionProvider",
+        true,
+    ),
     f("hover", "textDocument/hover", "hoverProvider", true),
-    f("signature-help", "textDocument/signatureHelp", "signatureHelpProvider", true),
-    f("definition", "textDocument/definition", "definitionProvider", true),
-    f("declaration", "textDocument/declaration", "declarationProvider", true),
-    f("type-definition", "textDocument/typeDefinition", "typeDefinitionProvider", true),
-    f("implementation", "textDocument/implementation", "implementationProvider", true),
-    f("references", "textDocument/references", "referencesProvider", true),
+    f(
+        "signature-help",
+        "textDocument/signatureHelp",
+        "signatureHelpProvider",
+        true,
+    ),
+    f(
+        "definition",
+        "textDocument/definition",
+        "definitionProvider",
+        true,
+    ),
+    f(
+        "declaration",
+        "textDocument/declaration",
+        "declarationProvider",
+        true,
+    ),
+    f(
+        "type-definition",
+        "textDocument/typeDefinition",
+        "typeDefinitionProvider",
+        true,
+    ),
+    f(
+        "implementation",
+        "textDocument/implementation",
+        "implementationProvider",
+        true,
+    ),
+    f(
+        "references",
+        "textDocument/references",
+        "referencesProvider",
+        true,
+    ),
     f("rename", "textDocument/rename", "renameProvider", true),
-    f("code-action", "textDocument/codeAction", "codeActionProvider", true),
-    f("formatting", "textDocument/formatting", "documentFormattingProvider", true),
-    f("range-formatting", "textDocument/rangeFormatting", "documentRangeFormattingProvider", true),
-    f("document-symbol", "textDocument/documentSymbol", "documentSymbolProvider", true),
-    f("workspace-symbol", "workspace/symbol", "workspaceSymbolProvider", true),
-    f("inlay-hint", "textDocument/inlayHint", "inlayHintProvider", true),
-    f(PULL_DIAGNOSTICS, "textDocument/diagnostic", "diagnosticProvider", true),
-    f("document-highlight", "textDocument/documentHighlight", "documentHighlightProvider", true),
-    f("semantic-tokens", "textDocument/semanticTokens", "semanticTokensProvider", false),
-    f("code-lens", "textDocument/codeLens", "codeLensProvider", false),
-    f("folding-range", "textDocument/foldingRange", "foldingRangeProvider", false),
-    f("call-hierarchy", "textDocument/prepareCallHierarchy", "callHierarchyProvider", false),
+    f(
+        "code-action",
+        "textDocument/codeAction",
+        "codeActionProvider",
+        true,
+    ),
+    f(
+        "formatting",
+        "textDocument/formatting",
+        "documentFormattingProvider",
+        true,
+    ),
+    f(
+        "range-formatting",
+        "textDocument/rangeFormatting",
+        "documentRangeFormattingProvider",
+        true,
+    ),
+    f(
+        "document-symbol",
+        "textDocument/documentSymbol",
+        "documentSymbolProvider",
+        true,
+    ),
+    f(
+        "workspace-symbol",
+        "workspace/symbol",
+        "workspaceSymbolProvider",
+        true,
+    ),
+    f(
+        "inlay-hint",
+        "textDocument/inlayHint",
+        "inlayHintProvider",
+        true,
+    ),
+    f(
+        PULL_DIAGNOSTICS,
+        "textDocument/diagnostic",
+        "diagnosticProvider",
+        true,
+    ),
+    f(
+        "document-highlight",
+        "textDocument/documentHighlight",
+        "documentHighlightProvider",
+        true,
+    ),
+    f(
+        "semantic-tokens",
+        "textDocument/semanticTokens",
+        "semanticTokensProvider",
+        false,
+    ),
+    f(
+        "code-lens",
+        "textDocument/codeLens",
+        "codeLensProvider",
+        false,
+    ),
+    f(
+        "folding-range",
+        "textDocument/foldingRange",
+        "foldingRangeProvider",
+        false,
+    ),
+    f(
+        "call-hierarchy",
+        "textDocument/prepareCallHierarchy",
+        "callHierarchyProvider",
+        false,
+    ),
 ];
 
 pub fn feature(name: &str) -> &'static Feature {
-    FEATURES.iter().find(|f| f.name == name).expect("known feature")
+    FEATURES
+        .iter()
+        .find(|f| f.name == name)
+        .expect("known feature")
 }
 
 #[derive(Default)]
@@ -68,7 +176,8 @@ impl Capabilities {
     pub fn register(&mut self, params: &Value) {
         for r in params["registrations"].as_array().into_iter().flatten() {
             if let (Some(id), Some(method)) = (r["id"].as_str(), r["method"].as_str()) {
-                self.dynamic.push((id.into(), method.into(), r["registerOptions"].clone()));
+                self.dynamic
+                    .push((id.into(), method.into(), r["registerOptions"].clone()));
             }
         }
     }
@@ -76,7 +185,8 @@ impl Capabilities {
     pub fn unregister(&mut self, params: &Value) {
         // The spec really spells this key "unregisterations".
         for u in params["unregisterations"].as_array().into_iter().flatten() {
-            self.dynamic.retain(|(id, _, _)| Some(id.as_str()) != u["id"].as_str());
+            self.dynamic
+                .retain(|(id, _, _)| Some(id.as_str()) != u["id"].as_str());
         }
     }
 
@@ -88,14 +198,18 @@ impl Capabilities {
         }
         self.dynamic
             .iter()
-            .find(|(_, method, opts)| method == feat.method && selector_matches(&opts["documentSelector"], language))
+            .find(|(_, method, opts)| {
+                method == feat.method && selector_matches(&opts["documentSelector"], language)
+            })
             .map(|(_, _, opts)| (Source::Dynamic, opts))
     }
 
     /// 0 none, 1 full, 2 incremental.
     pub fn sync_kind(&self) -> u64 {
         let sync = &self.fixed["textDocumentSync"];
-        sync.as_u64().or_else(|| sync["change"].as_u64()).unwrap_or(0)
+        sync.as_u64()
+            .or_else(|| sync["change"].as_u64())
+            .unwrap_or(0)
     }
 }
 
@@ -105,7 +219,9 @@ impl Capabilities {
 fn selector_matches(selector: &Value, language: &str) -> bool {
     match selector.as_array() {
         None => true,
-        Some(filters) => filters.iter().any(|f| f["language"].as_str().map_or(true, |l| l == language)),
+        Some(filters) => filters
+            .iter()
+            .any(|f| f["language"].as_str().map_or(true, |l| l == language)),
     }
 }
 
@@ -116,8 +232,14 @@ mod tests {
 
     #[test]
     fn static_and_dynamic_providers() {
-        let mut caps = Capabilities { fixed: json!({"hoverProvider": true, "renameProvider": false}), dynamic: vec![] };
-        assert_eq!(caps.provides(feature("hover"), "rust").map(|p| p.0), Some(Source::Static));
+        let mut caps = Capabilities {
+            fixed: json!({"hoverProvider": true, "renameProvider": false}),
+            dynamic: vec![],
+        };
+        assert_eq!(
+            caps.provides(feature("hover"), "rust").map(|p| p.0),
+            Some(Source::Static)
+        );
         assert!(caps.provides(feature("rename"), "rust").is_none());
         assert!(caps.provides(feature(COMPLETION), "rust").is_none());
 
@@ -125,9 +247,14 @@ mod tests {
             "registerOptions": {"documentSelector": [{"language": "python"}], "triggerCharacters": ["."]}}]}));
         assert!(caps.provides(feature(COMPLETION), "rust").is_none());
         let (source, opts) = caps.provides(feature(COMPLETION), "python").unwrap();
-        assert_eq!((source, &opts["triggerCharacters"][0]), (Source::Dynamic, &json!(".")));
+        assert_eq!(
+            (source, &opts["triggerCharacters"][0]),
+            (Source::Dynamic, &json!("."))
+        );
 
-        caps.unregister(&json!({"unregisterations": [{"id": "1", "method": "textDocument/completion"}]}));
+        caps.unregister(
+            &json!({"unregisterations": [{"id": "1", "method": "textDocument/completion"}]}),
+        );
         assert!(caps.provides(feature(COMPLETION), "python").is_none());
     }
 }

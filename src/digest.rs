@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use url::Url;
 
 use crate::document::Document;
@@ -18,7 +18,10 @@ pub struct Texts<'a> {
 
 impl<'a> Texts<'a> {
     pub fn new(docs: &'a HashMap<String, Document>) -> Texts<'a> {
-        Texts { docs, disk: HashMap::new() }
+        Texts {
+            docs,
+            disk: HashMap::new(),
+        }
     }
 
     /// The text of line `line` in `path`, without its line ending.
@@ -38,7 +41,9 @@ impl<'a> Texts<'a> {
     /// Like `pos`, plus the column in characters, which is what xref wants.
     pub fn place(&mut self, path: &str, position: &Value, utf8: bool) -> Value {
         let ((line, col), text) = self.pos(path, position, utf8);
-        let chars = text.get(..col as usize).map_or(0, |before| before.chars().count());
+        let chars = text
+            .get(..col as usize)
+            .map_or(0, |before| before.chars().count());
         json!({"path": path, "line": line, "col": col, "chars": chars, "text": text.trim()})
     }
 
@@ -67,14 +72,24 @@ pub fn column_to_bytes(line: &str, character: u32, utf8: bool) -> u32 {
 }
 
 pub fn path_of(uri: &Value) -> Option<String> {
-    Url::parse(uri.as_str()?).ok()?.to_file_path().ok()?.to_str().map(String::from)
+    Url::parse(uri.as_str()?)
+        .ok()?
+        .to_file_path()
+        .ok()?
+        .to_str()
+        .map(String::from)
 }
 
 /// MarkupContent, MarkedString or an array of them, as one markdown string.
 pub fn markup(contents: &Value) -> String {
     match contents {
         Value::String(s) => s.clone(),
-        Value::Array(items) => items.iter().map(markup).filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n\n"),
+        Value::Array(items) => items
+            .iter()
+            .map(markup)
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n\n"),
         Value::Object(_) => match (contents["language"].as_str(), contents["value"].as_str()) {
             (Some(language), Some(value)) => format!("```{language}\n{value}\n```"),
             (None, Some(value)) => value.to_string(),
@@ -118,7 +133,11 @@ pub fn text_edits(texts: &mut Texts, path: &str, edits: &Value, utf8: bool) -> V
         .flatten()
         .map(|edit| {
             // InsertReplaceEdit is never requested, but tolerate it.
-            let range = if edit["range"].is_object() { &edit["range"] } else { &edit["insert"] };
+            let range = if edit["range"].is_object() {
+                &edit["range"]
+            } else {
+                &edit["insert"]
+            };
             json!({
                 "start": texts.pos(path, &range["start"], utf8).0,
                 "end": texts.pos(path, &range["end"], utf8).0,
@@ -138,8 +157,14 @@ pub fn workspace_edit(texts: &mut Texts, edit: &Value, utf8: bool) -> Value {
     // All text edits for one file refer to the text as it is now, so they are
     // kept together even when the server splits them up.
     fn add(changes: &mut Vec<Value>, path: String, edits: Vec<Value>) {
-        match changes.iter_mut().find(|c| c["op"].is_null() && c["path"] == path.as_str()) {
-            Some(existing) => existing["edits"].as_array_mut().expect("edits entry").extend(edits),
+        match changes
+            .iter_mut()
+            .find(|c| c["op"].is_null() && c["path"] == path.as_str())
+        {
+            Some(existing) => existing["edits"]
+                .as_array_mut()
+                .expect("edits entry")
+                .extend(edits),
             None => changes.push(json!({"path": path, "edits": edits})),
         }
     }
@@ -174,9 +199,18 @@ pub fn workspace_edit(texts: &mut Texts, edit: &Value, utf8: bool) -> Value {
 /// DocumentSymbol[] (nested) or SymbolInformation[] (flat) for one document.
 pub fn symbols(doc: &Document, result: &Value, utf8: bool) -> Value {
     fn convert(doc: &Document, symbol: &Value, utf8: bool) -> Value {
-        let range = if symbol["selectionRange"].is_object() { &symbol["selectionRange"] } else { &symbol["location"]["range"] };
+        let range = if symbol["selectionRange"].is_object() {
+            &symbol["selectionRange"]
+        } else {
+            &symbol["location"]["range"]
+        };
         let start = &range["start"];
-        let children: Vec<Value> = symbol["children"].as_array().into_iter().flatten().map(|c| convert(doc, c, utf8)).collect();
+        let children: Vec<Value> = symbol["children"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|c| convert(doc, c, utf8))
+            .collect();
         json!({
             "name": symbol["name"].as_str().unwrap_or_default(),
             "kind": symbol["kind"].as_u64().unwrap_or(0),
@@ -185,27 +219,56 @@ pub fn symbols(doc: &Document, result: &Value, utf8: bool) -> Value {
             "children": children,
         })
     }
-    result.as_array().into_iter().flatten().map(|s| convert(doc, s, utf8)).collect()
+    result
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|s| convert(doc, s, utf8))
+        .collect()
 }
 
 /// The active signature as {label, doc, param: [start, end] in chars or null}.
 pub fn signature(result: &Value) -> Value {
     let active = result["activeSignature"].as_u64().unwrap_or(0) as usize;
-    let Some(sig) = result["signatures"].as_array().and_then(|s| s.get(active).or(s.first())) else { return Value::Null };
+    let Some(sig) = result["signatures"]
+        .as_array()
+        .and_then(|s| s.get(active).or(s.first()))
+    else {
+        return Value::Null;
+    };
     let label = sig["label"].as_str().unwrap_or_default();
-    let index = sig["activeParameter"].as_u64().or(result["activeParameter"].as_u64()).unwrap_or(0) as usize;
-    let param = sig["parameters"].as_array().and_then(|p| p.get(index)).and_then(|p| match &p["label"] {
-        // Offsets are UTF-16 units into the label; Emacs wants characters.
-        Value::Array(range) => {
-            let chars = |units: u64| label.chars().scan(0, |seen, c| { let at = *seen; *seen += c.len_utf16() as u64; Some(at) }).take_while(|at| *at < units).count();
-            Some((chars(range.first()?.as_u64()?), chars(range.get(1)?.as_u64()?)))
-        }
-        Value::String(text) => label.find(text.as_str()).map(|at| {
-            let start = label[..at].chars().count();
-            (start, start + text.chars().count())
-        }),
-        _ => None,
-    });
+    let index = sig["activeParameter"]
+        .as_u64()
+        .or(result["activeParameter"].as_u64())
+        .unwrap_or(0) as usize;
+    let param = sig["parameters"]
+        .as_array()
+        .and_then(|p| p.get(index))
+        .and_then(|p| match &p["label"] {
+            // Offsets are UTF-16 units into the label; Emacs wants characters.
+            Value::Array(range) => {
+                let chars = |units: u64| {
+                    label
+                        .chars()
+                        .scan(0, |seen, c| {
+                            let at = *seen;
+                            *seen += c.len_utf16() as u64;
+                            Some(at)
+                        })
+                        .take_while(|at| *at < units)
+                        .count()
+                };
+                Some((
+                    chars(range.first()?.as_u64()?),
+                    chars(range.get(1)?.as_u64()?),
+                ))
+            }
+            Value::String(text) => label.find(text.as_str()).map(|at| {
+                let start = label[..at].chars().count();
+                (start, start + text.chars().count())
+            }),
+            _ => None,
+        });
     json!({"label": label, "doc": markup(&sig["documentation"]), "param": param})
 }
 
@@ -267,9 +330,15 @@ mod tests {
         let out = workspace_edit(&mut Texts::new(&docs), &edit, true);
         let changes = out["changes"].as_array().unwrap();
         assert_eq!(changes.len(), 4);
-        assert_eq!(changes[0], json!({"op": "create", "path": "/nonexistent/a.rs", "overwrite": false, "lenient": true}));
+        assert_eq!(
+            changes[0],
+            json!({"op": "create", "path": "/nonexistent/a.rs", "overwrite": false, "lenient": true})
+        );
         assert_eq!(changes[1]["edits"].as_array().unwrap().len(), 2);
-        assert_eq!((&changes[2]["from"], &changes[2]["path"]), (&json!("/a"), &json!("/b")));
+        assert_eq!(
+            (&changes[2]["from"], &changes[2]["path"]),
+            (&json!("/a"), &json!("/b"))
+        );
         assert_eq!(changes[3]["recursive"], true);
     }
 }

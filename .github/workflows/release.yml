@@ -10,9 +10,30 @@ on:
   # Run by hand: builds everything and publishes nothing.
   workflow_dispatch:
 
+# One job per kind of machine, each building both processors and adding
+# its files to the release. macOS cannot be cross-compiled from Linux: the
+# file watcher links Apple's CoreFoundation and CoreServices, which only
+# an Apple SDK has.
 jobs:
-  release:
-    runs-on: ubuntu-latest
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # With Zig, which has the C libraries, against glibc 2.35 at
+          # most, so the core runs on older systems than the one here.
+          - os: ubuntu-latest
+            system: linux
+            cargo: zigbuild
+            x86_64: x86_64-unknown-linux-gnu
+            aarch64: aarch64-unknown-linux-gnu
+            glibc: .2.35
+          - os: macos-latest
+            system: macos
+            cargo: build
+            x86_64: x86_64-apple-darwin
+            aarch64: aarch64-apple-darwin
+    runs-on: ${{ matrix.os }}
     permissions:
       contents: write
     steps:
@@ -20,34 +41,31 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@nightly
         with:
-          targets: x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu, x86_64-apple-darwin, aarch64-apple-darwin
+          targets: ${{ matrix.x86_64 }}, ${{ matrix.aarch64 }}
 
       - uses: Swatinem/rust-cache@v2
 
       - name: Install Zig
+        if: matrix.cargo == 'zigbuild'
         uses: mlugg/setup-zig@v2
         with:
           version: 0.14.1
 
-      # Everything is cross-compiled here with Zig, which has the C
-      # libraries; Linux against glibc 2.35 at most, so the core runs on
-      # older systems than the one that built it.
-      - name: Build the core for every system
+      - name: Build the core for both processors
+        shell: bash
         run: |
-          pipx install cargo-zigbuild
+          if [ "${{ matrix.cargo }}" = zigbuild ]; then pipx install cargo-zigbuild; fi
           mkdir release
-          build() {  # platform, target, glibc suffix
-            cargo zigbuild --release --locked --target "$2$3"
-            cp "target/$2/release/fate-lsp" "release/fate-lsp-$1"
-            (cd release && sha256sum "fate-lsp-$1" > "fate-lsp-$1.sha256")
-          }
-          build x86_64-linux  x86_64-unknown-linux-gnu  .2.35
-          build aarch64-linux aarch64-unknown-linux-gnu .2.35
-          build x86_64-macos  x86_64-apple-darwin
-          build aarch64-macos aarch64-apple-darwin
+          for arch in x86_64 aarch64; do
+            if [ $arch = x86_64 ]; then target=${{ matrix.x86_64 }}; else target=${{ matrix.aarch64 }}; fi
+            cargo ${{ matrix.cargo }} --release --locked --target "$target${{ matrix.glibc }}"
+            asset=fate-lsp-$arch-${{ matrix.system }}
+            cp "target/$target/release/fate-lsp" "release/$asset"
+            (cd release && (sha256sum "$asset" 2>/dev/null || shasum -a 256 "$asset") > "$asset.sha256")
+          done
           ls -l release
 
-      - name: Create the release
+      - name: Add them to the release
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:

@@ -191,12 +191,7 @@ impl Capabilities {
     }
 
     /// Options for `feat` if this server provides it for a `language` document at `path`.
-    pub fn provides(
-        &self,
-        feat: &Feature,
-        language: &str,
-        path: &str,
-    ) -> Option<(Source, &Value)> {
+    pub fn provides(&self, feat: &Feature, language: &str, path: &str) -> Option<(Source, &Value)> {
         let fixed = &self.fixed[feat.key];
         if !fixed.is_null() && fixed != &Value::Bool(false) {
             return Some((Source::Static, fixed));
@@ -227,7 +222,9 @@ fn selector_matches(selector: &Value, language: &str, path: &str) -> bool {
         return true;
     };
     filters.iter().any(|f| {
-        f["language"].as_str().is_none_or(|l| language.is_empty() || l == language)
+        f["language"]
+            .as_str()
+            .is_none_or(|l| language.is_empty() || l == language)
             && f["scheme"].as_str().is_none_or(|s| s == "file")
             && (f["pattern"].is_null() || path.is_empty() || glob_matches(&f["pattern"], path))
     })
@@ -267,16 +264,25 @@ mod tests {
             dynamic: vec![],
         };
         assert_eq!(
-            caps.provides(feature("hover"), "rust", "/a.rs").map(|p| p.0),
+            caps.provides(feature("hover"), "rust", "/a.rs")
+                .map(|p| p.0),
             Some(Source::Static)
         );
         assert!(caps.provides(feature("rename"), "rust", "/a.rs").is_none());
-        assert!(caps.provides(feature(COMPLETION), "rust", "/a.rs").is_none());
+        assert!(
+            caps.provides(feature(COMPLETION), "rust", "/a.rs")
+                .is_none()
+        );
 
         caps.register(&json!({"registrations": [{"id": "1", "method": "textDocument/completion",
             "registerOptions": {"documentSelector": [{"language": "python"}], "triggerCharacters": ["."]}}]}));
-        assert!(caps.provides(feature(COMPLETION), "rust", "/a.rs").is_none());
-        let (source, opts) = caps.provides(feature(COMPLETION), "python", "/a.py").unwrap();
+        assert!(
+            caps.provides(feature(COMPLETION), "rust", "/a.rs")
+                .is_none()
+        );
+        let (source, opts) = caps
+            .provides(feature(COMPLETION), "python", "/a.py")
+            .unwrap();
         assert_eq!(
             (source, &opts["triggerCharacters"][0]),
             (Source::Dynamic, &json!("."))
@@ -285,12 +291,16 @@ mod tests {
         caps.unregister(
             &json!({"unregisterations": [{"id": "1", "method": "textDocument/completion"}]}),
         );
-        assert!(caps.provides(feature(COMPLETION), "python", "/a.py").is_none());
+        assert!(
+            caps.provides(feature(COMPLETION), "python", "/a.py")
+                .is_none()
+        );
     }
 
     #[test]
     fn selectors_with_globs_and_schemes() {
-        let fits = |filter: Value, path: &str| selector_matches(&json!([filter]), "typescript", path);
+        let fits =
+            |filter: Value, path: &str| selector_matches(&json!([filter]), "typescript", path);
         // A name alone is matched against the file's name, anywhere.
         assert!(fits(json!({"pattern": "*.ts"}), "/p/src/a.ts"));
         assert!(!fits(json!({"pattern": "*.ts"}), "/p/src/a.tsx"));
@@ -298,13 +308,22 @@ mod tests {
         assert!(fits(json!({"pattern": "src/*.ts"}), "/p/src/a.ts"));
         assert!(!fits(json!({"pattern": "src/*.ts"}), "/p/lib/a.ts"));
         // Every field of a filter must fit.
-        assert!(!fits(json!({"language": "python", "pattern": "*.ts"}), "/p/a.ts"));
+        assert!(!fits(
+            json!({"language": "python", "pattern": "*.ts"}),
+            "/p/a.ts"
+        ));
         assert!(!fits(json!({"scheme": "untitled"}), "/p/a.ts"));
-        assert!(fits(json!({"scheme": "file", "language": "typescript"}), "/p/a.ts"));
+        assert!(fits(
+            json!({"scheme": "file", "language": "typescript"}),
+            "/p/a.ts"
+        ));
         // A pattern under a base, as a URI or a workspace folder.
         let under = |base: Value| json!({"pattern": {"baseUri": base, "pattern": "**/*.ts"}});
         assert!(fits(under(json!("file:///p/src")), "/p/src/x/a.ts"));
-        assert!(!fits(under(json!({"uri": "file:///p/src", "name": "src"})), "/p/lib/a.ts"));
+        assert!(!fits(
+            under(json!({"uri": "file:///p/src", "name": "src"})),
+            "/p/lib/a.ts"
+        ));
         // No document in particular: a glob does not rule the server out.
         assert!(fits(json!({"pattern": "*.py"}), ""));
     }

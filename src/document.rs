@@ -21,6 +21,8 @@ pub struct Document {
     /// Servers that have received didOpen.
     pub opened_on: HashSet<usize>,
     pub diagnostics: HashMap<usize, Vec<Diag>>,
+    /// Diagnostics exactly as each server sent them, for code action requests.
+    pub raw_diagnostics: HashMap<usize, Vec<serde_json::Value>>,
     /// textDocument/diagnostic requests in flight: server -> request id.
     pub pulling: HashMap<usize, i64>,
     pub sent_diagnostics: Vec<Diag>,
@@ -109,6 +111,7 @@ mod tests {
             unavailable: vec![],
             opened_on: HashSet::new(),
             diagnostics: HashMap::new(),
+            raw_diagnostics: HashMap::new(),
             pulling: HashMap::new(),
             sent_diagnostics: vec![],
         }

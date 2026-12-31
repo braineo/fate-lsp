@@ -1,6 +1,7 @@
 mod caps;
 mod completion;
 mod config;
+mod digest;
 mod document;
 mod server;
 mod session;

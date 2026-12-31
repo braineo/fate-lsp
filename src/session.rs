@@ -19,6 +19,8 @@ use crate::document::Document;
 use crate::server::{Pending, Server, State};
 use crate::wire::{Diag, FromEmacs, Pos, ServerInfo, ToEmacs};
 
+mod requests;
+
 pub enum Event {
     Emacs(FromEmacs),
     EmacsClosed,
@@ -32,7 +34,11 @@ const DIAGNOSTICS_DELAY: Duration = Duration::from_millis(150);
 const PROGRESS_DELAY: Duration = Duration::from_millis(250);
 /// Quiet time after the last edit before servers are asked for diagnostics.
 const PULL_DELAY: Duration = Duration::from_millis(200);
-const MAX_RESTARTS: u32 = 3;
+/// VS Code's rule: give up on a server that crashes 5 times within 3 minutes.
+const MAX_CRASHES: usize = 4;
+const CRASH_WINDOW: Duration = Duration::from_secs(180);
+/// How long servers get to answer `shutdown` before they are killed.
+const SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
 
 /// The one completion request Emacs is currently waiting on.
 struct Round {
@@ -60,11 +66,16 @@ pub struct Session {
     outbox: HashMap<String, (Instant, ToEmacs)>,
     /// Documents due a textDocument/diagnostic pull, and when.
     pulls: HashMap<String, Instant>,
+    jobs: Vec<requests::Job>,
+    /// The code actions last listed for Emacs, by index.
+    actions: Vec<(usize, Value)>,
+    applies: requests::Applies,
+    next_apply: u64,
 }
 
 impl Session {
     pub fn new(config: Config, events: UnboundedSender<Event>, out: UnboundedSender<String>) -> Session {
-        Session { config, events, out, servers: vec![], docs: HashMap::new(), round: None, reported: Default::default(), outbox: HashMap::new(), pulls: HashMap::new() }
+        Session { config, events, out, servers: vec![], docs: HashMap::new(), round: None, reported: Default::default(), outbox: HashMap::new(), pulls: HashMap::new(), jobs: vec![], actions: vec![], applies: HashMap::new(), next_apply: 0 }
     }
 
     pub async fn run(mut self, mut rx: UnboundedReceiver<Event>) {
@@ -78,6 +89,33 @@ impl Session {
                 _ = tokio::time::sleep_until(due.unwrap_or_else(Instant::now)), if due.is_some() => self.flush(),
             }
         }
+        self.shutdown(&mut rx).await;
+    }
+
+    /// Emacs is gone: let servers save their state, as the protocol asks.
+    async fn shutdown(&mut self, rx: &mut UnboundedReceiver<Event>) {
+        let mut waiting = 0;
+        for server in self.servers.iter_mut().filter(|s| s.state == State::Ready) {
+            server.request("shutdown", Value::Null, Pending::Shutdown);
+            waiting += 1;
+        }
+        let deadline = Instant::now() + SHUTDOWN_GRACE;
+        while waiting > 0 {
+            match tokio::time::timeout_at(deadline, rx.recv()).await {
+                Ok(Some(Event::Server(id, message))) => {
+                    let request = message["id"].as_i64().filter(|_| message["method"].is_null());
+                    if let Some(Pending::Shutdown) = request.and_then(|r| self.servers[id].pending.remove(&r)) {
+                        self.servers[id].notify("exit", Value::Null);
+                        waiting -= 1;
+                    }
+                }
+                Ok(Some(Event::ServerExit(_))) => waiting -= 1,
+                Ok(Some(_)) => {}
+                Ok(None) | Err(_) => break,
+            }
+        }
+        // Give the writers a moment to flush; whatever is left is killed on drop.
+        tokio::time::sleep(Duration::from_millis(100)).await;
     }
 
     fn handle(&mut self, event: Event) {
@@ -91,6 +129,8 @@ impl Session {
                 let text = self.describe(&path);
                 self.send(ToEmacs::Describe { path, text });
             }
+            Event::Emacs(FromEmacs::Request { id, path, version, kind, start, end, args }) => self.request(id, path, version, kind, start, end, args),
+            Event::Emacs(FromEmacs::Applied { id, ok }) => self.applied(id, ok),
             Event::Emacs(FromEmacs::Verify { path, text }) => match self.docs.get(&path) {
                 Some(doc) if doc.text == text.as_str() => self.message(3, format!("in sync: {path}")),
                 Some(_) => self.message(1, format!("OUT OF SYNC: {path}")),
@@ -179,6 +219,7 @@ impl Session {
             unavailable,
             opened_on: Default::default(),
             diagnostics: HashMap::new(),
+            raw_diagnostics: HashMap::new(),
             pulling: HashMap::new(),
             sent_diagnostics: vec![],
         };
@@ -229,6 +270,7 @@ impl Session {
             server.notify("textDocument/didChange", json!({"textDocument": {"uri": doc.uri.as_str(), "version": version}, "contentChanges": [change]}));
         }
         self.schedule_pull(path);
+        self.cancel_jobs_for_edit(path);
     }
 
     fn close(&mut self, path: &str) {
@@ -236,6 +278,7 @@ impl Session {
         for id in &doc.opened_on {
             self.servers[*id].notify("textDocument/didClose", json!({"textDocument": {"uri": doc.uri.as_str()}}));
         }
+        self.cancel_jobs("the buffer was closed", |j| j.path == path);
         self.outbox.remove(&format!("diagnostics:{path}"));
         self.pulls.remove(path);
     }
@@ -245,7 +288,11 @@ impl Session {
         for id in &doc.opened_on {
             let save = &self.servers[*id].caps.fixed["textDocumentSync"]["save"];
             if !save.is_null() && save != &Value::Bool(false) {
-                self.servers[*id].notify("textDocument/didSave", json!({"textDocument": {"uri": doc.uri.as_str()}}));
+                let mut params = json!({"textDocument": {"uri": doc.uri.as_str()}});
+                if save["includeText"] == true {
+                    params["text"] = json!(doc.text.to_string());
+                }
+                self.servers[*id].notify("textDocument/didSave", params);
             }
         }
         self.schedule_pull(path);
@@ -326,16 +373,17 @@ impl Session {
     fn completion_response(&mut self, server: usize, request: i64, round_id: u64, result: &Value) {
         let Some(mut round) = self.round.take().filter(|r| r.id == round_id) else { return };
         round.waiting.retain(|w| *w != (server, request));
-        let (candidates, incomplete) = completion::convert(result, &round.prefix);
-        round.candidates.extend(candidates);
-        round.incomplete |= incomplete;
         // Each server's answer is shown as it lands; a slow server never holds back a fast one.
-        if self.docs.get(&round.path).is_some_and(|d| d.version == round.version) {
+        if let Some(doc) = self.docs.get(&round.path).filter(|d| d.version == round.version) {
+            let utf8 = self.servers[server].utf8;
+            let position = |p: &Value| doc.from_lsp(p["line"].as_u64().unwrap_or(0) as u32, p["character"].as_u64().unwrap_or(0) as u32, utf8);
+            let (candidates, incomplete) = completion::convert(result, &round.prefix, server, round.start, position);
+            round.candidates.extend(candidates);
+            round.incomplete |= incomplete;
             self.send_completion(&round);
         }
-        if !round.waiting.is_empty() {
-            self.round = Some(round);
-        }
+        // Kept after the last answer: resolve looks candidates up here.
+        self.round = Some(round);
     }
 
     fn send_completion(&self, round: &Round) {
@@ -363,6 +411,8 @@ impl Session {
                     Some(Pending::Initialize) => self.initialized(id, &message),
                     Some(Pending::Completion { round }) => self.completion_response(id, request, round, &message["result"]),
                     Some(Pending::Diagnostics { path, version }) => self.pull_response(id, request, &path, version, &message),
+                    Some(Pending::Job { id: job }) => self.job_response(id, request, job, &message),
+                    Some(Pending::Shutdown) => {}
                     None => {} // cancelled or unknown: the answer is no longer wanted
                 }
             }
@@ -392,6 +442,9 @@ impl Session {
     }
 
     fn server_request(&mut self, id: usize, method: &str, request: &Value, params: &Value) {
+        if method == "workspace/applyEdit" {
+            return self.server_apply_edit(id, request, params);
+        }
         let server = &mut self.servers[id];
         let result = match method {
             "window/workDoneProgress/create" => Ok(Value::Null),
@@ -414,13 +467,20 @@ impl Session {
                 .collect()),
             "workspace/diagnostic/refresh" => Ok(Value::Null),
             "workspace/workspaceFolders" => Ok(json!([{"uri": Url::from_file_path(&server.root).map(String::from).unwrap_or_default(), "name": server.name}])),
-            // Refuse loudly rather than pretend: the server then knows the edit did not happen.
-            "workspace/applyEdit" => Ok(json!({"applied": false, "failureReason": "fate-lsp does not apply workspace edits yet"})),
+            "workspace/inlayHint/refresh" => Ok(Value::Null),
+            // ponytail: the question is shown but no button can be chosen;
+            // answer through Emacs when a server turns out to need the choice.
+            "window/showMessageRequest" => Ok(Value::Null),
             _ => Err((-32601, "method not supported by fate-lsp")),
         };
         server.respond(request, result);
         if method.starts_with("client/") || method == "workspace/diagnostic/refresh" {
             self.push_buffers_of(id);
+        }
+        match method {
+            "workspace/inlayHint/refresh" => self.schedule("refresh:inlay-hint".into(), PROGRESS_DELAY, ToEmacs::Refresh { kind: "inlay-hint" }),
+            "window/showMessageRequest" => self.server_notification(id, "window/showMessage", params),
+            _ => {}
         }
     }
 
@@ -467,6 +527,7 @@ impl Session {
         }
         let items = convert_diagnostics(doc, utf8, &params["diagnostics"]);
         doc.diagnostics.insert(server, items);
+        doc.raw_diagnostics.insert(server, params["diagnostics"].as_array().cloned().unwrap_or_default());
         let path = doc.path.clone();
         self.schedule_diagnostics(&path);
     }
@@ -511,6 +572,7 @@ impl Session {
         } else if message["result"]["kind"] != "unchanged" {
             let items = convert_diagnostics(doc, utf8, &message["result"]["items"]);
             doc.diagnostics.insert(server, items);
+            doc.raw_diagnostics.insert(server, message["result"]["items"].as_array().cloned().unwrap_or_default());
             self.schedule_diagnostics(path);
         }
     }
@@ -543,26 +605,34 @@ impl Session {
             let doc = self.docs.get_mut(path).expect("listed above");
             doc.opened_on.remove(&id);
             doc.diagnostics.remove(&id);
+            doc.raw_diagnostics.remove(&id);
             doc.pulling.remove(&id);
             self.schedule_diagnostics(path);
         }
+        self.jobs_lost_server(id);
+        self.actions.retain(|(server, _)| *server != id);
         self.outbox.remove(&format!("progress:{id}"));
-        let (name, root, config, restarts) = {
-            let s = &self.servers[id];
-            (s.name.clone(), s.root.clone(), s.config.clone(), s.restarts)
+        let (name, root, config, restarts, mut crashes) = {
+            let s = &mut self.servers[id];
+            (s.name.clone(), s.root.clone(), s.config.clone(), s.restarts, std::mem::take(&mut s.crashes))
         };
+        crashes.push(std::time::Instant::now());
+        crashes.retain(|at| at.elapsed() < CRASH_WINDOW);
         self.send(ToEmacs::Progress { server: name.clone(), text: None });
         // A server that died during startup would only die again.
-        if was_ready && restarts < MAX_RESTARTS && !paths.is_empty() {
+        if was_ready && crashes.len() <= MAX_CRASHES && !paths.is_empty() {
             match Server::spawn(id, &name, root, config, self.events.clone()) {
                 Ok(mut server) => {
                     server.restarts = restarts + 1;
+                    server.crashes = crashes;
                     server.log.extend(std::mem::take(&mut self.servers[id].log));
                     self.servers[id] = server;
-                    self.message(2, format!("{name} exited; restarting ({}/{MAX_RESTARTS})", restarts + 1));
+                    self.message(2, format!("{name} exited; restarting"));
                 }
                 Err(e) => self.message(1, format!("{e:#}")),
             }
+        } else if was_ready && !paths.is_empty() {
+            self.message(1, format!("{name} crashed {} times in 3 minutes and will not be restarted; see M-x fate-lsp-describe", crashes.len()));
         } else {
             self.message(1, format!("{name} exited; see M-x fate-lsp-describe for its log"));
         }

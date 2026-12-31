@@ -83,15 +83,103 @@ options, URI schemes, result fix-ups).
 
 ## Latency budget
 
-Measured by typing real code into a real project with completion firing on
-every key (`bench/`):
+Measured with `bench/` on rust-analyzer and a 22k-line Rust project; one run
+per figure, so differences of a few milliseconds are noise.
 
-| Metric | Budget |
+| Metric | Budget | Measured | Met |
+|---|---|---|---|
+| Key to screen, median | within 2 ms of Emacs with no LSP client | 10.4 ms against 3.8 ms (terminal, `-Q`) | no, see below |
+| Key to screen, worst | no key over 50 ms attributable to fate-lsp | 0 of 307 over 50 ms (terminal); 0-1 of 307 in GUI with a full init | yes |
+| Wanted candidate on top when the prefix is typed | 9 of 9 TAB completions, at 100 and 70 ms/key | 9 of 9 at both speeds, typical wait 0 ms, worst 66 ms | yes |
+| Emacs CPU under a 10,000 msg/s log or progress flood | under 10% | 2%, the same as idle | yes |
+| Emacs CPU under 500 publishes/s of 300 diagnostics | (none set) | 13%, no key over 26 ms | - |
+
+The median budget is not met as written, but the comparison is unfair to it:
+the no-client run draws no completion popup at all, and the 6.6 ms difference
+is mostly Corfu drawing one on every key. The budget needs a baseline that
+shows a popup from a local source before it can be judged.
+
+## Status against the goals
+
+| Goal | Status | Evidence, and what is missing |
+|---|---|---|
+| 1. Typing never waits | Met for what exists | No synchronous request anywhere in the client. Floods are absorbed in the core. Every feature added later has to keep this property; hover and xref are where other clients block. |
+| 2. Completion is on time | Met for timing, not for quality | No debounce, stale rounds cancelled, answers shown per server as they land. Matching is prefix-only, there is no `completionItem/resolve` (no documentation, no auto-import), and text edits wider than the prefix are not applied. |
+| 3. Capabilities are explicit | Mostly met | `fate-lsp-describe` shows state, static or dynamic source, config filters, unimplemented features and logs. Dynamic registration is honoured except for glob selectors. Not yet true: "commands say so instead of timing out", because no such commands exist yet. |
+| 4. Several servers is the normal case | Met | One code path. Verified with tsgo + ESLint, pyright + ruff, and servers with different position encodings in one buffer. Merge policy exists only for completion (merge all) and diagnostics (merge all). |
+| 5. Standard Emacs interfaces | Partly | capf, Flycheck, Flymake done. xref, eldoc, imenu not started. Popup refresh on arrival works only with Corfu and uses two of its internal functions. |
+
+## Client design
+
+`fate-lsp-mode.el` is about 400 lines and holds no LSP knowledge: it never
+sees a server name, a capability object, a URI or a UTF-16 offset. Per buffer
+it keeps a version counter, the last `buffer` message (servers, features,
+trigger characters), the latest completion answer and the latest diagnostics.
+
+What is weak today:
+
+- The definition of a word (`[[:alnum:]_]`) is written twice, once in the core
+  and once in the client. The core should send it or own the decision.
+- One process and one global buffer table; no notion of several Emacs frames
+  or remote hosts.
+- Refreshing the popup depends on Corfu internals. Company and plain
+  `completion-at-point` only see new candidates on the next key.
+
+## Server quirks
+
+So far every server difference was absorbed without naming a server in code.
+There is no server name in `src/` or in the client outside comments and tests.
+
+| Server | What it needed | Where it went |
+|---|---|---|
+| pyright | a `didChangeConfiguration` before it analyses | core, for every server (all mainstream clients send it) |
+| tsgo | diagnostics only on request | core, generic pull diagnostics |
+| CSS server | offers completion only to snippet-capable clients | core + client, generic snippet support |
+| ESLint | its workspace folder in the settings, and an explicit `null` | `languages.toml`, via `${rootUri}`, `${rootName}`, `${null}` |
+
+This covers quirks of two kinds: behaviour the protocol allows but few
+clients test, and settings a server insists on. It does not yet cover quirks
+that need code, and none has been attempted:
+
+- non-file URI schemes (`jdt://`, `deno:`, C# metadata),
+- servers that proxy for others (Vue),
+- custom requests and notifications (rust-analyzer macro expansion, Dart
+  closing labels),
+- result fix-ups.
+
+The plan for those is a `quirks` module with fixed hook points, selected by
+server name from configuration. It is a plan, not a proven design.
+
+## Adding things
+
+| To add | Work today |
 |---|---|
-| Key to screen, median | within 2 ms of Emacs without any LSP client |
-| Key to screen, worst | no key over 50 ms attributable to fate-lsp |
-| LSP candidates shown before the next key at 100 ms/key | at least 70% |
-| Emacs CPU under a 10,000 msg/s log or progress flood | under 10% |
+| A server or language | An entry in `languages.toml` or the user file. No code. |
+| A server with unusual settings | The same, with placeholders. No code. |
+| A second server for a language, limited to some features | `only` / `except` in the language entry. No code. |
+| An LSP feature | Too much: a row in `caps.rs`, a message each way in `wire.rs`, a `Pending` variant, a handler and conversion in `session.rs`, a dispatch case and UI in the client. |
+
+The last row is the main structural debt. Most remaining features are the
+same shape (position in, digested result out, pick one server or merge), and
+should become one generic path where a feature is a table row plus a digest
+function.
+
+## Open design decisions
+
+These should be settled before the features that depend on them, because
+each one shapes several features at once:
+
+1. **Generic request path** for position-based features, including the merge
+   policy per feature (first provider, merge all, by priority).
+2. **Edits.** Rename, code actions, formatting and auto-import all end in
+   Emacs applying text edits. That needs a protocol for edits with a version
+   check, and it is the first place the core must wait for Emacs to answer
+   (`workspace/applyEdit`).
+3. **Server requests that need the user** (`showMessageRequest`,
+   `showDocument`): same waiting-on-Emacs mechanism as edits.
+4. **Quirk hooks**, before the first server that needs code.
+5. **Completion frontends**: a refresh mechanism that does not rely on Corfu
+   internals, and the completion style that goes with fuzzy matching.
 
 ## Roadmap
 

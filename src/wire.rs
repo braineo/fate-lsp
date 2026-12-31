@@ -3,6 +3,7 @@
 //! `position-bytes`; the core converts to whatever each server negotiated.
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 pub type Pos = (u32, u32);
 
@@ -15,6 +16,21 @@ pub enum FromEmacs {
     Save { path: String },
     Complete { path: String, version: i32, pos: Pos, id: u64 },
     Describe { path: String },
+    /// Ask for a result; answered by a `result` message with the same id.
+    Request {
+        id: u64,
+        path: String,
+        version: i32,
+        kind: String,
+        #[serde(default)]
+        start: Option<Pos>,
+        #[serde(default)]
+        end: Option<Pos>,
+        #[serde(default)]
+        args: Value,
+    },
+    /// Answer to `apply-edit`.
+    Applied { id: u64, ok: bool },
     /// Debugging aid: does the core's copy of the buffer equal `text`?
     Verify { path: String, text: String },
 }
@@ -31,6 +47,9 @@ pub struct Item {
     /// `insert` is an LSP snippet.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub snippet: bool,
+    /// Where the replaced text starts, when not at the completion's `start`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub from: Option<Pos>,
 }
 
 #[derive(Serialize, Debug, Clone, PartialEq)]
@@ -60,4 +79,14 @@ pub enum ToEmacs {
     Progress { server: String, text: Option<String> },
     Message { level: u8, text: String },
     Describe { path: String, text: String },
+    Result {
+        id: u64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+        value: Value,
+    },
+    /// Something the server computes on request is out of date: ask again.
+    Refresh { kind: &'static str },
+    /// Emacs applies `edit` (see digest::workspace_edit) and answers `applied`.
+    ApplyEdit { id: u64, label: String, edit: Value },
 }

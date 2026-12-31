@@ -1,0 +1,357 @@
+//! Requests Emacs makes on the user's behalf: hover, navigation, rename,
+//! formatting, code actions, symbols, inlay hints, completion resolve.
+//!
+//! Each becomes a `Job`: one LSP request per chosen server, answered to Emacs
+//! with a single digested `result` once every server has replied. Editing the
+//! buffer cancels the jobs computed for the old text.
+
+use std::collections::HashMap;
+
+use serde_json::{json, Value};
+
+use super::Session;
+use crate::caps::feature;
+use crate::digest::{self, Texts};
+use crate::server::Pending;
+use crate::wire::{Pos, ToEmacs};
+
+pub(super) struct Job {
+    id: u64,
+    kind: String,
+    pub(super) path: String,
+    args: Value,
+    waiting: Vec<(usize, i64)>,
+    /// One entry per server that has answered.
+    parts: Vec<(usize, Result<Value, String>)>,
+}
+
+/// An edit Emacs has been asked to apply, and what happens once it answers.
+pub(super) enum Apply {
+    /// The server asked with workspace/applyEdit and wants to know the outcome.
+    ServerRequest { server: usize, request: Value },
+    /// A code action's edit; its command, if any, runs afterwards.
+    Action { id: u64, path: String, server: usize, command: Value },
+}
+
+/// Requests sent to every provider and merged; the others go to the first
+/// provider in the language's server list.
+fn merged(kind: &str) -> bool {
+    matches!(kind, "hover" | "definition" | "declaration" | "type-definition" | "implementation" | "references" | "code-action" | "inlay-hint" | "workspace-symbol")
+}
+
+/// Jobs whose answer does not describe the text they were asked about.
+fn survives_edits(kind: &str) -> bool {
+    matches!(kind, "command" | "workspace-symbol" | "resolve")
+}
+
+fn position(p: (u32, u32)) -> Value {
+    json!({"line": p.0, "character": p.1})
+}
+
+/// Errors that mean "this answer is no longer wanted", not "something broke".
+fn is_cancellation(error: &Value) -> bool {
+    matches!(error["code"].as_i64(), Some(-32800 | -32801 | -32802))
+}
+
+impl Session {
+    fn finish(&self, id: u64, value: Value) {
+        self.send(ToEmacs::Result { id, error: None, value });
+    }
+
+    fn fail(&self, id: u64, error: impl Into<String>) {
+        self.send(ToEmacs::Result { id, error: Some(error.into()), value: Value::Null });
+    }
+
+    /// Stop the jobs matching `which`; Emacs is told so its callbacks do not leak.
+    pub(super) fn cancel_jobs(&mut self, why: &str, which: impl Fn(&Job) -> bool) {
+        let (stopped, kept) = std::mem::take(&mut self.jobs).into_iter().partition(|j| which(j));
+        self.jobs = kept;
+        for job in stopped {
+            for (server, request) in job.waiting {
+                self.servers[server].cancel(request);
+            }
+            self.fail(job.id, why);
+        }
+    }
+
+    pub(super) fn cancel_jobs_for_edit(&mut self, path: &str) {
+        self.cancel_jobs("superseded by an edit", |j| j.path == path && !survives_edits(&j.kind));
+    }
+
+    pub(super) fn request(&mut self, id: u64, path: String, version: i32, kind: String, start: Option<Pos>, end: Option<Pos>, args: Value) {
+        self.cancel_jobs("superseded", |j| j.kind == kind && j.path == path);
+        let Some(doc) = self.docs.get(&path) else { return self.fail(id, "this buffer has no language server") };
+        match kind.as_str() {
+            "resolve" => return self.resolve_completion(id, path, &args),
+            _ if doc.version != version => return self.fail(id, "superseded by an edit"),
+            "execute-action" => return self.execute_action(id, path, &args),
+            _ => {}
+        }
+        let Some(feat) = crate::caps::FEATURES.iter().find(|f| f.name == kind && f.implemented) else {
+            return self.fail(id, format!("unknown request `{kind}`"));
+        };
+        let mut providers = self.providers(doc, feat.name);
+        if providers.is_empty() {
+            return self.fail(id, format!("no server provides {} here", feat.name));
+        }
+        if !merged(&kind) {
+            providers.truncate(1);
+        }
+        let mut requests = vec![];
+        for (server, _, _) in providers {
+            let utf8 = self.servers[server].utf8;
+            let at = |p: Option<Pos>| position(doc.to_lsp(p.unwrap_or((0, 0)), utf8));
+            let range = json!({"start": at(start), "end": at(end.or(start))});
+            let mut params = json!({"textDocument": {"uri": doc.uri.as_str()}});
+            match kind.as_str() {
+                "document-symbol" => {}
+                "workspace-symbol" => params = json!({"query": args["query"].as_str().unwrap_or_default()}),
+                "formatting" => params["options"] = args.clone(),
+                "range-formatting" => {
+                    params["options"] = args.clone();
+                    params["range"] = range;
+                }
+                "inlay-hint" => params["range"] = range,
+                "code-action" => {
+                    // ponytail: diagnostics keep the range the server last reported;
+                    // they are not shifted by edits made since.
+                    let overlapping: Vec<&Value> = doc
+                        .raw_diagnostics
+                        .get(&server)
+                        .into_iter()
+                        .flatten()
+                        .filter(|d| {
+                            let key = |p: &Value| (p["line"].as_u64(), p["character"].as_u64());
+                            key(&d["range"]["start"]) <= key(&range["end"]) && key(&d["range"]["end"]) >= key(&range["start"])
+                        })
+                        .collect();
+                    let mut context = json!({"diagnostics": overlapping, "triggerKind": 1});
+                    if args["only"].is_array() {
+                        context["only"] = args["only"].clone();
+                    }
+                    params["range"] = range;
+                    params["context"] = context;
+                }
+                _ => {
+                    params["position"] = at(start);
+                    match kind.as_str() {
+                        "references" => params["context"] = json!({"includeDeclaration": true}),
+                        "signature-help" => params["context"] = json!({"triggerKind": 1, "isRetrigger": false}),
+                        "rename" => params["newName"] = args["name"].clone(),
+                        _ => {}
+                    }
+                }
+            }
+            requests.push((server, params));
+        }
+        self.start_job(id, kind, path, args, feat.method, requests);
+    }
+
+    fn start_job(&mut self, id: u64, kind: impl Into<String>, path: String, args: Value, method: &str, requests: Vec<(usize, Value)>) {
+        let waiting = requests.into_iter().map(|(server, params)| (server, self.servers[server].request(method, params, Pending::Job { id }))).collect();
+        self.jobs.push(Job { id, kind: kind.into(), path, args, waiting, parts: vec![] });
+    }
+
+    pub(super) fn job_response(&mut self, server: usize, request: i64, id: u64, message: &Value) {
+        let Some(job) = self.jobs.iter_mut().find(|j| j.id == id) else { return };
+        job.waiting.retain(|w| *w != (server, request));
+        let error = &message["error"];
+        let part = if error.is_null() || is_cancellation(error) {
+            Ok(message["result"].clone())
+        } else {
+            let text = error["message"].as_str().unwrap_or("request failed").to_string();
+            self.servers[server].log(format!("{} failed: {text}", job.kind));
+            Err(text)
+        };
+        job.parts.push((server, part));
+        self.finish_job_if_done(id);
+    }
+
+    /// A server died: its outstanding answers will never come.
+    pub(super) fn jobs_lost_server(&mut self, server: usize) {
+        let ids: Vec<u64> = self.jobs.iter().filter(|j| j.waiting.iter().any(|(s, _)| *s == server)).map(|j| j.id).collect();
+        for id in ids {
+            let job = self.jobs.iter_mut().find(|j| j.id == id).expect("listed above");
+            job.waiting.retain(|(s, _)| *s != server);
+            job.parts.push((server, Err("the server exited".to_string())));
+            self.finish_job_if_done(id);
+        }
+    }
+
+    fn finish_job_if_done(&mut self, id: u64) {
+        let Some(index) = self.jobs.iter().position(|j| j.id == id && j.waiting.is_empty()) else { return };
+        let mut job = self.jobs.remove(index);
+        if let Some(doc) = self.docs.get(&job.path) {
+            // Merge in the order the language lists its servers, not arrival order.
+            job.parts.sort_by_key(|(server, _)| doc.servers.iter().position(|s| s == server));
+        }
+        let mut errors = vec![];
+        // (server, result, server uses UTF-8 positions)
+        let mut parts: Vec<(usize, Value, bool)> = vec![];
+        for (server, part) in job.parts {
+            match part {
+                Ok(value) if !value.is_null() => parts.push((server, value, self.servers[server].utf8)),
+                Ok(_) => {}
+                Err(e) => errors.push(e),
+            }
+        }
+        if parts.is_empty() && !errors.is_empty() {
+            return self.fail(id, errors.remove(0));
+        }
+        let pairs: Vec<(Value, bool)> = parts.iter().map(|(_, value, utf8)| (value.clone(), *utf8)).collect();
+        let first = parts.first();
+        let mut texts = Texts::new(&self.docs);
+        let value = match job.kind.as_str() {
+            "hover" => {
+                let text: Vec<String> = parts.iter().map(|(_, v, _)| digest::markup(&v["contents"])).filter(|s| !s.trim().is_empty()).collect();
+                if text.is_empty() { Value::Null } else { json!(text.join("\n\n---\n\n")) }
+            }
+            "signature-help" => first.map_or(Value::Null, |(_, v, _)| digest::signature(v)),
+            "definition" | "declaration" | "type-definition" | "implementation" | "references" => digest::locations(&mut texts, &pairs),
+            "document-symbol" => match (first, self.docs.get(&job.path)) {
+                (Some((_, v, utf8)), Some(doc)) => digest::symbols(doc, v, *utf8),
+                _ => json!([]),
+            },
+            "workspace-symbol" => {
+                let mut out = vec![];
+                for (_, result, utf8) in &parts {
+                    for symbol in result.as_array().into_iter().flatten() {
+                        let Some(path) = digest::path_of(&symbol["location"]["uri"]) else { continue };
+                        let ((line, col), _) = texts.pos(&path, &symbol["location"]["range"]["start"], *utf8);
+                        out.push(json!({"name": symbol["name"], "kind": symbol["kind"], "container": symbol["containerName"], "path": path, "line": line, "col": col}));
+                    }
+                }
+                Value::Array(out)
+            }
+            "inlay-hint" => self.docs.get(&job.path).map_or(json!([]), |doc| digest::inlay_hints(doc, &pairs)),
+            "rename" => match first {
+                Some((_, edit, _)) if !self.edit_is_current(edit) => return self.fail(id, "the buffer changed while the server was working"),
+                Some((_, edit, utf8)) => digest::workspace_edit(&mut texts, edit, *utf8),
+                None => Value::Null,
+            },
+            "formatting" | "range-formatting" => match first {
+                Some((_, edits, utf8)) => json!({"files": [{"path": job.path, "edits": digest::text_edits(&mut texts, &job.path, edits, *utf8)}], "unsupported": []}),
+                None => Value::Null,
+            },
+            "code-action" => {
+                self.actions = parts
+                    .iter()
+                    .flat_map(|(server, result, _)| result.as_array().into_iter().flatten().map(|a| (*server, a.clone())))
+                    .filter(|(_, action)| action["disabled"].is_null())
+                    .collect();
+                self.actions
+                    .iter()
+                    .enumerate()
+                    .map(|(index, (server, a))| json!({"index": index, "title": a["title"], "kind": a["kind"], "preferred": a["isPreferred"] == true, "server": self.servers[*server].name}))
+                    .collect()
+            }
+            "action-resolve" => {
+                let server = job.args["server"].as_u64().unwrap_or(0) as usize;
+                let action = first.map_or(job.args["action"].clone(), |(_, v, _)| v.clone());
+                return self.apply_action(id, job.path, server, &action);
+            }
+            "command" => json!(true),
+            "resolve" => {
+                let item = first.map_or(job.args["item"].clone(), |(_, v, _)| v.clone());
+                let utf8 = job.args["utf8"] == true;
+                json!({
+                    "doc": digest::markup(&item["documentation"]),
+                    "detail": item["detail"],
+                    "edits": digest::text_edits(&mut texts, &job.path, &item["additionalTextEdits"], utf8),
+                })
+            }
+            other => return self.fail(id, format!("unknown request `{other}`")),
+        };
+        self.finish(id, value);
+    }
+
+    /// Versioned edits must be for the text Emacs has now, or they would land
+    /// in the wrong place.
+    fn edit_is_current(&self, edit: &Value) -> bool {
+        edit["documentChanges"].as_array().into_iter().flatten().all(|change| {
+            let doc = digest::path_of(&change["textDocument"]["uri"]).and_then(|p| self.docs.get(&p));
+            match (doc, change["textDocument"]["version"].as_i64()) {
+                (Some(doc), Some(version)) => version == doc.version as i64,
+                _ => true,
+            }
+        })
+    }
+
+    // ---- completion resolve
+
+    fn resolve_completion(&mut self, id: u64, path: String, args: &Value) {
+        let label = args["label"].as_str().unwrap_or_default();
+        let candidate = self.round.as_ref().filter(|r| r.path == path).and_then(|r| r.candidates.iter().filter(|c| c.item.label == label).min_by(|a, b| a.sort.cmp(&b.sort)));
+        let Some(candidate) = candidate else { return self.fail(id, "no such completion candidate") };
+        let (server, item) = (candidate.server, candidate.raw.clone());
+        let args = json!({"item": item, "utf8": self.servers[server].utf8});
+        let resolves = self.servers[server].caps.provides(feature(crate::caps::COMPLETION), "").is_some_and(|(_, o)| o["resolveProvider"] == true);
+        let requests = if resolves && self.servers[server].state == crate::server::State::Ready { vec![(server, item)] } else { vec![] };
+        self.start_job(id, "resolve", path, args, "completionItem/resolve", requests);
+        self.finish_job_if_done(id);
+    }
+
+    // ---- code actions: resolve, then edit, then command
+
+    fn execute_action(&mut self, id: u64, path: String, args: &Value) {
+        let Some((server, action)) = args["index"].as_u64().and_then(|i| self.actions.get(i as usize)).cloned() else {
+            return self.fail(id, "no such code action");
+        };
+        let lazy = action["edit"].is_null() && !action["command"].is_string();
+        let resolves = self.servers[server].caps.provides(feature("code-action"), "").is_some_and(|(_, o)| o["resolveProvider"] == true);
+        if lazy && resolves {
+            let args = json!({"server": server, "action": action});
+            self.start_job(id, "action-resolve", path, args, "codeAction/resolve", vec![(server, action)]);
+        } else {
+            self.apply_action(id, path, server, &action);
+        }
+    }
+
+    fn apply_action(&mut self, id: u64, path: String, server: usize, action: &Value) {
+        // A bare Command has its name in "command"; a CodeAction has an object there.
+        let command = if action["command"].is_string() { action.clone() } else { action["command"].clone() };
+        let edit = &action["edit"];
+        if edit.is_null() {
+            return self.run_command(id, path, server, &command);
+        }
+        if !self.edit_is_current(edit) {
+            return self.fail(id, "the buffer changed while the server was working");
+        }
+        let converted = digest::workspace_edit(&mut Texts::new(&self.docs), edit, self.servers[server].utf8);
+        self.next_apply += 1;
+        self.applies.insert(self.next_apply, Apply::Action { id, path, server, command });
+        self.send(ToEmacs::ApplyEdit { id: self.next_apply, label: action["title"].as_str().unwrap_or("code action").to_string(), edit: converted });
+    }
+
+    fn run_command(&mut self, id: u64, path: String, server: usize, command: &Value) {
+        if command.is_null() {
+            return self.finish(id, json!(true));
+        }
+        let params = json!({"command": command["command"], "arguments": command["arguments"]});
+        self.start_job(id, "command", path, Value::Null, "workspace/executeCommand", vec![(server, params)]);
+    }
+
+    // ---- workspace edits
+
+    /// workspace/applyEdit: the answer goes back once Emacs has tried.
+    pub(super) fn server_apply_edit(&mut self, server: usize, request: &Value, params: &Value) {
+        if !self.edit_is_current(&params["edit"]) {
+            return self.servers[server].respond(request, Ok(json!({"applied": false, "failureReason": "document changed"})));
+        }
+        let edit = digest::workspace_edit(&mut Texts::new(&self.docs), &params["edit"], self.servers[server].utf8);
+        self.next_apply += 1;
+        self.applies.insert(self.next_apply, Apply::ServerRequest { server, request: request.clone() });
+        self.send(ToEmacs::ApplyEdit { id: self.next_apply, label: params["label"].as_str().unwrap_or(&self.servers[server].name).to_string(), edit });
+    }
+
+    pub(super) fn applied(&mut self, apply: u64, ok: bool) {
+        match self.applies.remove(&apply) {
+            Some(Apply::ServerRequest { server, request }) => self.servers[server].respond(&request, Ok(json!({"applied": ok}))),
+            Some(Apply::Action { id, .. }) if !ok => self.fail(id, "the edit could not be applied"),
+            Some(Apply::Action { id, path, server, command }) => self.run_command(id, path, server, &command),
+            None => {}
+        }
+    }
+}
+
+pub(super) type Applies = HashMap<u64, Apply>;

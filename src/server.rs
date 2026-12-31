@@ -37,6 +37,8 @@ pub enum Pending {
     Initialize,
     Completion { round: u64 },
     Diagnostics { path: String, version: i32 },
+    Job { id: u64 },
+    Shutdown,
 }
 
 pub struct Server {
@@ -52,6 +54,8 @@ pub struct Server {
     /// Recent stderr and window/logMessage lines, kept out of Emacs.
     pub log: VecDeque<String>,
     pub restarts: u32,
+    /// When this server last died unexpectedly, oldest first.
+    pub crashes: Vec<std::time::Instant>,
     next_id: i64,
     tx: UnboundedSender<Value>,
     _child: Child,
@@ -148,6 +152,7 @@ impl Server {
             pending: HashMap::new(),
             log: VecDeque::new(),
             restarts: 0,
+            crashes: vec![],
             next_id: 0,
             tx,
             _child: child,
@@ -160,6 +165,7 @@ impl Server {
         let uri = url::Url::from_file_path(&self.root).map(String::from).unwrap_or_default();
         let name = self.root.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
         // Advertise only what the core really handles.
+        let markup = json!(["markdown", "plaintext"]);
         let params = json!({
             "processId": std::process::id(),
             "clientInfo": {"name": "fate-lsp", "version": env!("CARGO_PKG_VERSION")},
@@ -169,14 +175,52 @@ impl Server {
             "capabilities": {
                 "general": {"positionEncodings": ["utf-8", "utf-16"]},
                 "window": {"workDoneProgress": true},
-                "workspace": {"configuration": true, "workspaceFolders": true, "diagnostics": {"refreshSupport": true}},
+                "workspace": {
+                    "applyEdit": true,
+                    "workspaceEdit": {"documentChanges": true},
+                    "configuration": true,
+                    "workspaceFolders": true,
+                    "symbol": {"dynamicRegistration": true},
+                    "executeCommand": {"dynamicRegistration": true},
+                    "diagnostics": {"refreshSupport": true},
+                    "inlayHint": {"refreshSupport": true},
+                },
                 "textDocument": {
                     "synchronization": {"dynamicRegistration": true, "didSave": true},
                     "completion": {
                         "dynamicRegistration": true,
                         "contextSupport": true,
-                        "completionItem": {"snippetSupport": SNIPPETS.get().copied().unwrap_or(false), "insertReplaceSupport": false},
+                        "completionItem": {
+                            "snippetSupport": SNIPPETS.get().copied().unwrap_or(false),
+                            "insertReplaceSupport": false,
+                            "documentationFormat": markup,
+                            "labelDetailsSupport": true,
+                            "resolveSupport": {"properties": ["documentation", "detail", "additionalTextEdits"]},
+                        },
                     },
+                    "hover": {"dynamicRegistration": true, "contentFormat": markup},
+                    "signatureHelp": {
+                        "dynamicRegistration": true,
+                        "signatureInformation": {"documentationFormat": markup, "parameterInformation": {"labelOffsetSupport": true}, "activeParameterSupport": true},
+                    },
+                    "definition": {"dynamicRegistration": true, "linkSupport": true},
+                    "declaration": {"dynamicRegistration": true, "linkSupport": true},
+                    "typeDefinition": {"dynamicRegistration": true, "linkSupport": true},
+                    "implementation": {"dynamicRegistration": true, "linkSupport": true},
+                    "references": {"dynamicRegistration": true},
+                    "documentSymbol": {"dynamicRegistration": true, "hierarchicalDocumentSymbolSupport": true},
+                    "codeAction": {
+                        "dynamicRegistration": true,
+                        "codeActionLiteralSupport": {"codeActionKind": {"valueSet": ["", "quickfix", "refactor", "refactor.extract", "refactor.inline", "refactor.rewrite", "source", "source.organizeImports", "source.fixAll"]}},
+                        "isPreferredSupport": true,
+                        "disabledSupport": true,
+                        "dataSupport": true,
+                        "resolveSupport": {"properties": ["edit"]},
+                    },
+                    "formatting": {"dynamicRegistration": true},
+                    "rangeFormatting": {"dynamicRegistration": true},
+                    "rename": {"dynamicRegistration": true, "prepareSupport": false},
+                    "inlayHint": {"dynamicRegistration": true},
                     "publishDiagnostics": {"versionSupport": true},
                     "diagnostic": {"dynamicRegistration": true, "relatedDocumentSupport": false},
                 },

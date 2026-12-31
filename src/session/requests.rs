@@ -535,7 +535,14 @@ impl Session {
                 let Some((server, items, utf8)) = first else {
                     return self.finish(id, json!([]));
                 };
-                let method = format!("callHierarchy/{}", if job.kind == "incoming-calls" { "incomingCalls" } else { "outgoingCalls" });
+                let method = format!(
+                    "callHierarchy/{}",
+                    if job.kind == "incoming-calls" {
+                        "incomingCalls"
+                    } else {
+                        "outgoingCalls"
+                    }
+                );
                 let requests = items
                     .as_array()
                     .into_iter()
@@ -558,10 +565,16 @@ impl Session {
                     let sites: Vec<&Value> = call["fromRanges"]
                         .as_array()
                         .filter(|ranges| incoming && !ranges.is_empty())
-                        .map_or(vec![&item["selectionRange"]], |ranges| ranges.iter().collect());
+                        .map_or(vec![&item["selectionRange"]], |ranges| {
+                            ranges.iter().collect()
+                        });
                     for range in sites {
                         let mut place = texts.place(&path, &range["start"], utf8);
-                        if seen.insert((path.clone(), place["line"].as_u64(), place["col"].as_u64())) {
+                        if seen.insert((
+                            path.clone(),
+                            place["line"].as_u64(),
+                            place["col"].as_u64(),
+                        )) {
                             place["name"] = item["name"].clone();
                             out.push(place);
                         }

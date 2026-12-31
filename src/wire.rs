@@ -96,6 +96,12 @@ pub struct Item {
     /// How many characters after the cursor that is.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub after: Option<usize>,
+    /// `to` is the end of a plain edit: what is before it is always replaced.
+    #[serde(skip)]
+    pub whole: bool,
+    /// How many characters after the cursor a plain edit replaces.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tail: Option<usize>,
     /// Characters that accept this candidate and are then typed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub commit: Option<String>,

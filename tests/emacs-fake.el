@@ -22,7 +22,7 @@
     (insert-file-contents (concat fake-dir "server.log"))
     (let (found)
       (while (not (eobp))
-        (let ((entry (json-parse-buffer :object-type 'plist)))
+        (let ((entry (json-parse-buffer :object-type 'plist :false-object :false)))
           (when (equal (plist-get (plist-get entry :msg) :method) method)
             (push (plist-get entry :msg) found)))
         (skip-chars-forward "\n"))
@@ -112,6 +112,30 @@
     (insert "plain\n")
     (save-buffer)
     (should (equal (buffer-string) "plain\n"))))
+
+(ert-deftest fake-settings-from-emacs-and-files ()
+  (write-region "{\"demo.from\": \"file\", \"demo.kept\": true}" nil (concat fake-dir ".fate-lsp.json") nil 'silent)
+  (setq-default fate-lsp-settings (lambda () (list :demo.from "emacs" :demo.buffer (buffer-name))))
+  (unwind-protect
+      (fake-with-buffer
+        (fate-lsp-describe)
+        (should (fake-wait (lambda () (get-buffer "*fate-lsp*"))))
+        (with-current-buffer "*fate-lsp*"
+          (should (string-match-p "demo\\.from = \"emacs\"   \\[fate-lsp-settings\\]" (buffer-string)))
+          (should (string-match-p "demo\\.buffer = \"a\\.fake\"" (buffer-string)))
+          (should (string-match-p "demo\\.kept = true   \\[.*\\.fate-lsp\\.json\\]" (buffer-string))))
+        ;; Saving a settings file tells the servers.
+        (let ((before (length (fake-log "workspace/didChangeConfiguration"))))
+          (with-current-buffer (find-file-noselect (concat fake-dir ".fate-lsp.json"))
+            (erase-buffer)
+            (insert "{\"demo.kept\": false}")
+            (save-buffer)
+            (kill-buffer))
+          (should (fake-wait (lambda () (> (length (fake-log "workspace/didChangeConfiguration")) before))))
+          (should (eq :false (plist-get (plist-get (plist-get (plist-get (car (last (fake-log "workspace/didChangeConfiguration")))
+                                                                         :params) :settings) :demo) :kept)))))
+    (setq-default fate-lsp-settings nil)
+    (delete-file (concat fake-dir ".fate-lsp.json"))))
 
 (add-hook 'kill-emacs-hook (lambda () (delete-directory fake-dir t)))
 (ert-run-tests-batch-and-exit)

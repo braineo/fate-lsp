@@ -71,6 +71,10 @@ def handle(method, params):
         line = docs[uri].split("\n")[position["line"]]
         if "SLOW" in line:
             time.sleep(0.4)
+        if line.startswith("CONFIG"):
+            # "CONFIG a.b c" answers with what the client configures for those sections of this file.
+            items = [{"scopeUri": uri, "section": section} for section in line.split()[1:]] or [{"scopeUri": uri}]
+            return {"contents": json.dumps(ask_client("workspace/configuration", {"items": items}), sort_keys=True)}
         return {"contents": "%s sees: %s|%s" % (name, line[:offset(line, position["character"])], line[offset(line, position["character"]):])}
     if method == "textDocument/prepareRename":
         word = word_at(uri, position)
@@ -106,7 +110,9 @@ def handle(method, params):
 
 
 stdin = sys.stdin.buffer
-while True:
+
+
+def read_message():
     length = None
     while True:
         header = stdin.readline()
@@ -118,6 +124,22 @@ while True:
             length = int(header.split(b":")[1])
     message = json.loads(stdin.read(length))
     log.write(json.dumps({"server": name, "msg": message}) + "\n")
+    return message
+
+
+def ask_client(method, params):
+    """Send a request to the client and return its result, serving what arrives meanwhile."""
+    next_id[0] += 1
+    wanted = "s%d" % next_id[0]
+    send({"id": wanted, "method": method, "params": params})
+    while True:
+        message = read_message()
+        if message.get("id") == wanted and "method" not in message:
+            return message.get("result")
+        dispatch(message)
+
+
+def dispatch(message):
     method, params = message.get("method"), message.get("params") or {}
     if method == "textDocument/didOpen":
         docs[params["textDocument"]["uri"]] = params["textDocument"]["text"]
@@ -132,3 +154,7 @@ while True:
         sys.exit(0)
     elif method and "id" in message:
         send({"id": message["id"], "result": handle(method, params)})
+
+
+while True:
+    dispatch(read_message())

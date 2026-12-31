@@ -83,7 +83,7 @@ The VS Code extensions for those add client-side logic of their own.
 | Server-specific protocol extensions | implemented by each extension | none; servers get plain LSP |
 | Deleting files in a workspace edit | applied | asks first |
 | Watched file changes | sent as they happen | batched for 200 ms |
-| Settings | per-extension settings UI, sent again when changed | `languages.toml`, read at start |
+| Settings | settings UI; user, workspace and folder `settings.json` | the same keys in JSON files: user file, `.vscode/settings.json` (read only), `.fate-lsp.json`, then an Emacs variable; answered per file. Language-specific blocks (`"[python]": {}`) are ignored, and no extension translates its keys into the shape a server expects (ESLint needs that) |
 
 ## Missing
 

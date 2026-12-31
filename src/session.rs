@@ -80,11 +80,14 @@ pub struct Session {
     /// File changes not yet reported to servers, and when they will be.
     file_changes: HashMap<std::path::PathBuf, u8>,
     files_due: Option<Instant>,
+    settings: crate::settings::Files,
+    /// Path -> that buffer's `fate-lsp-settings`.
+    emacs_settings: HashMap<String, Value>,
 }
 
 impl Session {
     pub fn new(config: Config, events: UnboundedSender<Event>, out: UnboundedSender<String>) -> Session {
-        Session { config, events, out, servers: vec![], docs: HashMap::new(), round: None, reported: Default::default(), outbox: HashMap::new(), pulls: HashMap::new(), jobs: vec![], actions: vec![], applies: HashMap::new(), next_apply: 0, watched: Default::default(), file_changes: HashMap::new(), files_due: None }
+        Session { config, events, out, servers: vec![], docs: HashMap::new(), round: None, reported: Default::default(), outbox: HashMap::new(), pulls: HashMap::new(), jobs: vec![], actions: vec![], applies: HashMap::new(), next_apply: 0, watched: Default::default(), file_changes: HashMap::new(), files_due: None, settings: Default::default(), emacs_settings: HashMap::new() }
     }
 
     pub async fn run(mut self, mut rx: UnboundedReceiver<Event>) {
@@ -129,7 +132,14 @@ impl Session {
 
     fn handle(&mut self, event: Event) {
         match event {
-            Event::Emacs(FromEmacs::Open { path, text }) => self.open(path, text),
+            Event::Emacs(FromEmacs::Open { path, text, settings }) => {
+                self.emacs_settings.remove(&path);
+                if settings.is_object() {
+                    self.emacs_settings.insert(path.clone(), crate::settings::expand(&settings));
+                }
+                self.open(path, text)
+            }
+            Event::Emacs(FromEmacs::SettingsChanged) => self.settings_changed(),
             Event::Emacs(FromEmacs::Change { path, version, start, end, text }) => self.change(&path, version, start, end, &text),
             Event::Emacs(FromEmacs::Close { path }) => self.close(&path),
             Event::Emacs(FromEmacs::Save { path }) => self.save(&path),
@@ -149,6 +159,9 @@ impl Session {
             Event::ServerLog(id, line) => self.servers[id].log(line),
             Event::ServerExit(id) => self.server_exit(id),
             Event::Files(changes) => {
+                if changes.iter().any(|(path, _)| path.ends_with(crate::settings::VSCODE_FILE) || path.ends_with(crate::settings::PROJECT_FILE)) {
+                    self.settings_changed();
+                }
                 for (path, change) in changes {
                     // Created then changed is still news of a creation.
                     let known = self.file_changes.get(&path).copied();
@@ -463,8 +476,8 @@ impl Session {
         server.notify("initialized", json!({}));
         // Sent even when empty: some servers (pyright) do not start analysing
         // until they have seen one, and every mainstream client sends it.
-        let settings = if server.config.settings.is_null() { json!({}) } else { server.config.settings.clone() };
-        server.notify("workspace/didChangeConfiguration", json!({"settings": settings}));
+        let settings = self.resolved_settings(id, None);
+        self.servers[id].notify("workspace/didChangeConfiguration", json!({"settings": settings}));
         let paths: Vec<String> = self.docs.values().filter(|d| d.servers.contains(&id)).map(|d| d.path.clone()).collect();
         for path in paths {
             self.did_open(id, &path);
@@ -475,6 +488,21 @@ impl Session {
     fn server_request(&mut self, id: usize, method: &str, request: &Value, params: &Value) {
         if method == "workspace/applyEdit" {
             return self.server_apply_edit(id, request, params);
+        }
+        if method == "workspace/configuration" {
+            // Each item is answered for the file it names: settings can differ
+            // between the packages of one repository.
+            let answers: Vec<Value> = params["items"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|item| {
+                    let scope = crate::digest::path_of(&item["scopeUri"]);
+                    let tree = self.resolved_settings(id, scope.as_deref());
+                    crate::settings::section(&tree, item["section"].as_str().unwrap_or("")).clone()
+                })
+                .collect();
+            return self.servers[id].respond(request, Ok(Value::Array(answers)));
         }
         let server = &mut self.servers[id];
         let result = match method {
@@ -487,15 +515,6 @@ impl Session {
                 server.caps.unregister(params);
                 Ok(Value::Null)
             }
-            "workspace/configuration" => Ok(params["items"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .map(|item| {
-                    let section = item["section"].as_str().unwrap_or("");
-                    section.split('.').filter(|k| !k.is_empty()).fold(&server.config.settings, |v, k| &v[k]).clone()
-                })
-                .collect()),
             "workspace/diagnostic/refresh" => Ok(Value::Null),
             "workspace/workspaceFolders" => Ok(json!([{"uri": Url::from_file_path(&server.root).map(String::from).unwrap_or_default(), "name": server.name}])),
             "workspace/inlayHint/refresh" => Ok(Value::Null),
@@ -681,9 +700,50 @@ impl Session {
         }
     }
 
+    // ---- settings
+
+    /// The settings layers for `server` and the file `scope` (or its project
+    /// root when there is none), in merge order.
+    fn settings_layers(&mut self, server: usize, scope: Option<&str>) -> Vec<crate::settings::Layer> {
+        let s = &self.servers[server];
+        let mut errors = vec![];
+        let mut layers = vec![crate::settings::Layer { name: format!("server definition of {}", s.name), tree: s.config.settings.clone() }];
+        layers.extend(self.settings.layers(&s.root, scope.map(Path::new), &mut errors));
+        // Without a file, the buffer that is open in this project speaks for it.
+        let buffer = scope.map(String::from).or_else(|| self.docs.values().find(|d| d.servers.contains(&server)).map(|d| d.path.clone()));
+        if let Some(tree) = buffer.and_then(|path| self.emacs_settings.get(&path)) {
+            layers.push(crate::settings::Layer { name: "fate-lsp-settings".to_string(), tree: tree.clone() });
+        }
+        for error in errors {
+            if self.reported.insert(error.clone()) {
+                self.message(1, format!("settings ignored: {error}"));
+            }
+        }
+        layers
+    }
+
+    fn resolved_settings(&mut self, server: usize, scope: Option<&str>) -> Value {
+        let mut tree = json!({});
+        for layer in self.settings_layers(server, scope) {
+            crate::settings::merge(&mut tree, &layer.tree);
+        }
+        tree
+    }
+
+    fn settings_changed(&mut self) {
+        // Mistakes that were reported once may be reported again after an edit.
+        self.reported.retain(|r| !r.contains(".json: "));
+        for id in 0..self.servers.len() {
+            if self.servers[id].state == State::Ready {
+                let settings = self.resolved_settings(id, None);
+                self.servers[id].notify("workspace/didChangeConfiguration", json!({"settings": settings}));
+            }
+        }
+    }
+
     // ---- capability report
 
-    fn describe(&self, path: &str) -> String {
+    fn describe(&mut self, path: &str) -> String {
         let mut out = String::new();
         let Some(doc) = self.docs.get(path) else {
             return format!("{path}\n\nNot managed: no language in the configuration matches this file.\n");
@@ -730,6 +790,25 @@ impl Session {
             })
             .collect();
         let _ = writeln!(out, "{:<18}{}", DIAGNOSTICS, if pushing.is_empty() { "no server".to_string() } else { pushing.join(", ") });
+        let servers = doc.servers.clone();
+        for id in &servers {
+            // Later layers win; each value is listed with the layer it came from.
+            let mut values: Vec<(String, Value, String)> = vec![];
+            for layer in self.settings_layers(*id, Some(path)) {
+                let mut flat = vec![];
+                crate::settings::leaves(&layer.tree, "", &mut flat);
+                for (key, value) in flat.into_iter().filter(|(key, _)| !key.is_empty()) {
+                    values.retain(|(k, _, _)| k != &key && !k.starts_with(&format!("{key}.")) && !key.starts_with(&format!("{k}.")));
+                    values.push((key, value, layer.name.clone()));
+                }
+            }
+            values.sort_by(|a, b| a.0.cmp(&b.0));
+            let _ = writeln!(out, "\n--- settings sent to {} for this file{}", self.servers[*id].name, if values.is_empty() { ": none" } else { "" });
+            for (key, value, layer) in values {
+                let _ = writeln!(out, "{key} = {value}   [{layer}]");
+            }
+        }
+        let Some(doc) = self.docs.get(path) else { return out };
         for id in &doc.servers {
             let s = &self.servers[*id];
             let _ = writeln!(out, "\n--- {} log (last {} lines)", s.name, s.log.len());

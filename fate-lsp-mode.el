@@ -58,6 +58,16 @@
   "Seconds an explicit command such as `xref-find-definitions' waits for servers."
   :type 'number)
 
+(defcustom fate-lsp-settings nil
+  "Server settings that win over every settings file.
+A plist with VS Code setting keys as keywords, such as
+  (:python.analysis.typeCheckingMode \"strict\")
+or a function, called in the buffer, that returns such a plist.  Use it
+for values that must be computed; write the rest in a settings file
+\(`fate-lsp-describe' lists the files and what each server is sent).
+Read when a buffer is opened; can be set per directory."
+  :type '(choice (plist :key-type symbol) function))
+
 (defcustom fate-lsp-format-on-save nil
   "Non-nil means format the buffer before each save."
   :type 'boolean)
@@ -261,8 +271,12 @@ The result is clamped to that line."
   "Send the whole buffer.
 Also the recovery path whenever an edit cannot be described incrementally."
   (setq fate-lsp--version 0 fate-lsp--before nil fate-lsp--completion nil)
-  (fate-lsp--send :m "open" :path fate-lsp--path
-                  :text (save-restriction (widen) (buffer-substring-no-properties (point-min) (point-max)))))
+  (apply #'fate-lsp--send :m "open" :path fate-lsp--path
+         :text (save-restriction (widen) (buffer-substring-no-properties (point-min) (point-max)))
+         (when-let* ((settings (if (functionp fate-lsp-settings)
+                                   (funcall fate-lsp-settings)
+                                 fate-lsp-settings)))
+           (list :settings settings))))
 
 (defun fate-lsp--before-change (beg end)
   (setq fate-lsp--before (list beg end (fate-lsp--pos beg) (fate-lsp--pos end))))
@@ -845,6 +859,21 @@ ONLY, a list of kinds such as (\"quickfix\"), restricts what servers offer."
   (interactive)
   (fate-lsp--send :m "verify" :path fate-lsp--path
                   :text (save-restriction (widen) (buffer-substring-no-properties (point-min) (point-max)))))
+
+(defun fate-lsp-reload-settings ()
+  "Re-read the settings files and tell every server its settings changed.
+Done automatically when a settings file is saved from Emacs."
+  (interactive)
+  (when (process-live-p fate-lsp--process)
+    (fate-lsp--send :m "settings-changed")))
+
+(defun fate-lsp--settings-file-saved ()
+  (when (and buffer-file-name
+             (string-match-p "/\\(?:\\.fate-lsp\\.json\\|\\.vscode/settings\\.json\\|fate-lsp/settings\\.json\\)\\'"
+                             buffer-file-name))
+    (fate-lsp-reload-settings)))
+
+(add-hook 'after-save-hook #'fate-lsp--settings-file-saved)
 
 (defun fate-lsp-restart ()
   "Restart the core and every language server."

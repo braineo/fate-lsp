@@ -10,7 +10,15 @@ pub type Pos = (u32, u32);
 #[derive(Deserialize, Debug)]
 #[serde(tag = "m", rename_all = "kebab-case")]
 pub enum FromEmacs {
-    Open { path: String, text: String },
+    Open {
+        path: String,
+        text: String,
+        /// The buffer's `fate-lsp-settings`, the last settings layer.
+        #[serde(default)]
+        settings: Value,
+    },
+    /// Settings files changed: re-read them and tell the servers.
+    SettingsChanged,
     Change { path: String, version: i32, start: Pos, end: Pos, text: String },
     Close { path: String },
     Save { path: String },

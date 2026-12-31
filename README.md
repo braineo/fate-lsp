@@ -71,6 +71,30 @@ servers = ["pyright", { name = "ruff", only = ["diagnostics", "formatting"] }]
 - `FATE_LSP_TRACE=1`: every message to and from every server on stderr
   (buffer ` *fate-lsp stderr*`).
 
+## Settings
+
+Server settings are JSON with the same keys VS Code uses, so a server's
+documentation can be copied as it is:
+
+    {
+      "python.analysis.typeCheckingMode": "strict",
+      "rust-analyzer.check.command": "clippy"
+    }
+
+They are merged per file, later layers winning:
+
+1. `settings` in the server definition (`languages.toml`)
+2. `~/.config/fate-lsp/settings.json`
+3. `.vscode/settings.json`, from the project root down to the file (read, never written; comments allowed)
+4. `.fate-lsp.json`, likewise
+5. the Emacs variable `fate-lsp-settings`, for computed values; it can be set per directory
+
+A package inside a repository can therefore have its own settings.
+`M-x fate-lsp-describe` lists what each server is sent for the current file
+and which layer each value came from. Saving a settings file from Emacs
+tells the servers; after editing one elsewhere, run
+`M-x fate-lsp-reload-settings`. Strings may use `${workspaceFolder}`.
+
 ## Tests
 
     ./tests/run.sh

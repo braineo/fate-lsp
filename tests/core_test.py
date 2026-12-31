@@ -35,11 +35,19 @@ class Core(unittest.TestCase):
         with open(config, "w") as f:
             for name, encoding in (("one", "utf-8"), ("two", "utf-16")):
                 f.write('[server.%s]\ncommand = "%s"\nargs = ["%s", "%s", "%s", "%s"]\n' % (name, sys.executable, fake, name, encoding, self.log))
+                f.write('[server.%s.settings]\n"py.base" = "default of %s"\n"py.mode" = "default"\nroot = "${root}"\n' % (name, name))
             f.write('[[language]]\nname = "fake"\nextensions = ["fake"]\nservers = ["one", "two"]\n')
-        self.core = subprocess.Popen([CORE, "--config", config], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1)
+        self.user_settings = os.path.join(self.dir, "xdg/fate-lsp/settings.json")
+        os.makedirs(os.path.dirname(self.user_settings))
+        self.core = subprocess.Popen([CORE, "--config", config], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1,
+                                     env=dict(os.environ, XDG_CONFIG_HOME=os.path.join(self.dir, "xdg")))
         self.inbox, self.ids, self.version = [], 0, 0
         threading.Thread(target=lambda: [self.inbox.append(json.loads(line)) for line in self.core.stdout], daemon=True).start()
-        self.send(m="open", path=self.path, text=TEXT)
+        self.open(self.path, TEXT)
+
+    def open(self, path, text, **extra):
+        self.path, self.version = path, 0
+        self.send(m="open", path=path, text=text, **extra)
         ready = self.wait(lambda m: m["m"] == "buffer" and [s["state"] for s in m["servers"]] == ["ready", "ready"] and "hover" in m["features"])
         self.assertTrue(ready, "both servers ready")
 
@@ -166,6 +174,53 @@ class Core(unittest.TestCase):
         while "one sees: let" not in (self.ask("hover", [0, 3]).get("value") or "") and time.time() < deadline:
             time.sleep(0.05)
         self.assertLess(time.time(), deadline, "the restarted server answers again")
+
+    def config(self, sections):
+        """What server one is given for `sections` of the current file."""
+        self.change([0, 0], [0, 0], "CONFIG %s\n" % sections)
+        answer = self.ask("hover", [0, 1])["value"].split("\n\n---\n\n")[0]
+        self.change([0, 0], [1, 0], "")
+        return json.loads(answer)
+
+    def test_settings_layers_per_file(self):
+        sub = os.path.join(self.dir, "pkg", "b.fake")
+        os.makedirs(os.path.join(self.dir, ".vscode"))
+        os.makedirs(os.path.dirname(sub))
+        write(self.user_settings, '{"py.mode": "user", "py.user": 1}')
+        write(os.path.join(self.dir, ".vscode/settings.json"), '{\n  // VS Code allows comments\n  "py.mode": "vscode",\n  "[fake]": {"editor.tabSize": 2},\n}')
+        write(os.path.join(self.dir, "pkg/.fate-lsp.json"), '{"py.mode": "package", "py.where": "${workspaceFolder}"}')
+        # A file at the root: server definition < user file < .vscode/settings.json.
+        self.assertEqual(self.config("py.mode py.base py.user root nothing.here"), ["vscode", "default of one", 1, self.dir, None])
+        # A file in a package also gets that package's project file.
+        write(sub, "x\n")
+        self.open(sub, "x\n")
+        self.assertEqual(self.config("py"), [{"base": "default of one", "mode": "package", "user": 1, "where": self.dir}])
+        # The buffer's Emacs variable wins over every file.
+        self.open(sub, "x\n", settings={"py.mode": "emacs"})
+        self.assertEqual(self.config("py.mode"), ["emacs"])
+        # The report names the layer each value came from.
+        self.send(m="describe", path=sub)
+        report = self.wait(lambda m: m["m"] == "describe")["text"]
+        self.assertIn('py.mode = "emacs"   [fate-lsp-settings]', report)
+        self.assertIn('py.user = 1   [%s]' % self.user_settings, report)
+        self.assertIn('py.where = "%s"   [%s]' % (self.dir, os.path.join(self.dir, "pkg/.fate-lsp.json")), report)
+        self.assertIn('py.base = "default of one"   [server definition of one]', report)
+
+    def test_settings_are_reread_and_servers_told(self):
+        self.assertEqual(self.config("py.mode"), ["default"])
+        before = len(self.logged("workspace/didChangeConfiguration", "one"))
+        write(self.user_settings, '{"py.mode": "edited"}')
+        self.assertEqual(self.config("py.mode"), ["edited"])
+        self.send(m="settings-changed")
+        deadline = time.time() + 3
+        while len(self.logged("workspace/didChangeConfiguration", "one")) == before and time.time() < deadline:
+            time.sleep(0.05)
+        sent = self.logged("workspace/didChangeConfiguration", "one")
+        self.assertEqual(sent[-1]["params"]["settings"]["py"], {"base": "default of one", "mode": "edited"})
+        # A broken file is reported and ignored, not fatal.
+        write(self.user_settings, '{"py.mode": ')
+        self.assertEqual(self.config("py.mode"), ["default"])
+        self.assertTrue(self.wait(lambda m: m["m"] == "message" and "settings ignored" in m["text"]))
 
     def test_shutdown_then_exit(self):
         self.core.stdin.close()

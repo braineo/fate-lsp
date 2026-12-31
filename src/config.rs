@@ -22,30 +22,38 @@ pub struct ServerConfig {
 }
 
 impl ServerConfig {
-    /// This configuration with the ${...} placeholders filled in for `root`.
+    /// This configuration with the ${...} placeholders filled in for `root`,
+    /// and dotted setting keys turned into nested objects.
     pub fn for_root(&self, root: &Path) -> ServerConfig {
-        let uri = url::Url::from_file_path(root).map(String::from).unwrap_or_default();
-        let name = root.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-        fn expand(value: &mut serde_json::Value, vars: &[(&str, &str)]) {
-            match value {
-                // TOML has no null, and some servers tell null from absent.
-                serde_json::Value::String(s) if s == "${null}" => *value = serde_json::Value::Null,
-                serde_json::Value::String(s) => {
-                    for (key, replacement) in vars {
-                        *s = s.replace(key, replacement);
-                    }
-                }
-                serde_json::Value::Array(items) => items.iter_mut().for_each(|v| expand(v, vars)),
-                serde_json::Value::Object(map) => map.values_mut().for_each(|v| expand(v, vars)),
-                _ => {}
-            }
-        }
-        let vars = [("${rootUri}", uri.as_str()), ("${rootName}", name.as_str()), ("${root}", root.to_str().unwrap_or_default())];
         let mut config = self.clone();
-        expand(&mut config.settings, &vars);
-        expand(&mut config.initialization_options, &vars);
+        config.settings = crate::settings::expand_mixed(&config.settings);
+        fill_placeholders(&mut config.settings, root);
+        fill_placeholders(&mut config.initialization_options, root);
         config
     }
+}
+
+/// Replace ${root}, ${rootUri}, ${rootName} and VS Code's ${workspaceFolder}
+/// in every string; the string "${null}" becomes JSON null.
+pub fn fill_placeholders(value: &mut serde_json::Value, root: &Path) {
+    let uri = url::Url::from_file_path(root).map(String::from).unwrap_or_default();
+    let name = root.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    let path = root.to_str().unwrap_or_default();
+    fn expand(value: &mut serde_json::Value, vars: &[(&str, &str)]) {
+        match value {
+            // TOML has no null, and some servers tell null from absent.
+            serde_json::Value::String(s) if s == "${null}" => *value = serde_json::Value::Null,
+            serde_json::Value::String(s) => {
+                for (key, replacement) in vars {
+                    *s = s.replace(key, replacement);
+                }
+            }
+            serde_json::Value::Array(items) => items.iter_mut().for_each(|v| expand(v, vars)),
+            serde_json::Value::Object(map) => map.values_mut().for_each(|v| expand(v, vars)),
+            _ => {}
+        }
+    }
+    expand(value, &[("${rootUri}", uri.as_str()), ("${rootName}", name.as_str()), ("${root}", path), ("${workspaceFolder}", path)]);
 }
 
 /// A language's use of a server: just its name, or its name plus the

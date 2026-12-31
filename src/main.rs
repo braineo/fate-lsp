@@ -5,6 +5,7 @@ mod digest;
 mod document;
 mod server;
 mod session;
+mod settings;
 mod watch;
 mod wire;
 

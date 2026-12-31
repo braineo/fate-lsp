@@ -43,7 +43,7 @@ only translates JSON outside Emacs.
 | Definition, type definition, implementation | yes     | yes      | yes        | yes      | yes       | yes       |
 | Declaration                                 | yes     | yes      | no         | yes      | yes       | yes       |
 | References                                  | yes     | yes      | yes        | yes      | yes       | yes       |
-| Peek (definition inline, without leaving)   | yes     | no       | yes        | part     | no        | no        |
+| Peek (definition inline, without leaving)   | yes     | yes      | yes        | part     | no        | no        |
 | Symbols of the file                         | yes     | yes      | yes        | yes      | yes       | yes       |
 | Symbols of the workspace                    | yes     | yes      | yes        | yes      | yes       | yes       |
 | Occurrences of the symbol at point          | yes     | yes      | yes        | yes      | yes       | yes       |
@@ -134,7 +134,7 @@ only translates JSON outside Emacs.
 ## What fate-lsp lacks that another Emacs client has
 
 In the order they would be missed: code lens (lsp-mode), type hierarchy
-(Eglot), peek (lsp-bridge), buttons for a server's questions (lsp-mode,
+(Eglot), buttons for a server's questions (lsp-mode,
 Eglot, lsp-proxy), formatting while typing (lsp-mode, Eglot), telling servers
 of renamed files (lsp-mode, lsp-bridge), remote files, folding and selection
 ranges, document links, colours, linked editing and inline completion

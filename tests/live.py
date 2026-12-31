@@ -296,6 +296,14 @@ def rust(work):
     keys("M-?")
     if string("(live-prompt)") or prompt("Find references", 3):
         keys("RET")
+    if true("(require 'posframe nil t)")():
+        panel = '(and fate-lsp--peek (frame-visible-p (buffer-local-value (quote posframe--frame) (get-buffer " *fate-lsp-peek*"))) (with-current-buffer " *fate-lsp-peek*" (buffer-string)))'
+        wait("references open in a panel under the line", lambda: all(n in (string(panel) or "") for n in ("references in 2 files", "shapes.rs", "Square::new(4)")))
+        before = string(panel) or ""
+        keys("M-n")
+        wait("M-n chooses the next place", lambda: "2 of " in (string(panel) or "") and string(panel) != before)
+        keys("C-o")
+        wait("C-o closes the panel", lambda: not true("fate-lsp--peek")())
     wait("M-? lists references in both files", lambda: all(n in (string('(live-text "*xref*")') or "") for n in ("main.rs", "shapes.rs", "Square::new(4)")))
     ev('(kill-buffer "*xref*")')
     visit(main)
@@ -629,6 +637,8 @@ def web(work):
     keys("M-?")
     if string("(live-prompt)") or prompt("Find references", 3):
         keys("RET")
+    if true("fate-lsp--peek")():
+        keys("C-o")
     wait("M-? lists references", lambda: (string('(live-text "*xref*")') or "").count("defaultSlaves") >= 2)
     ev('(when (get-buffer "*xref*") (kill-buffer "*xref*"))')
     visit(os.path.join(repo, os.environ["LIVE_WEB_TS"]))

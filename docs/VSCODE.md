@@ -74,6 +74,7 @@ The VS Code extensions for those add client-side logic of their own.
 | Document symbols | kept current for the outline | requested when Imenu is used |
 | Noisy servers | every `$/progress` and message reaches the UI thread | coalesced in the core; logs stay out of Emacs |
 | Completion filtering | in the editor, on the full list | in the core; Emacs receives at most 100 ranked items |
+| Completion order when a server gives many items one `sortText` | by label | shortest name first, so `documents` comes before `document_by_path` after typing `docu` |
 | Formatter and rename with several servers | asks which formatter; first rename provider that accepts | first server in `languages.toml` that offers it; use `except` to skip one |
 | Server-specific protocol extensions | implemented by each extension | none; servers get plain LSP |
 | Settings | per-extension settings UI, sent again when changed | `languages.toml`, read at start |

@@ -53,12 +53,15 @@ pub fn convert(result: &Value, prefix: &str, server: usize, start: Pos, position
             if label.is_empty() {
                 return None;
             }
-            let rank = rank(item["filterText"].as_str().unwrap_or(label), prefix, &lower_prefix)?;
+            let filter = item["filterText"].as_str().unwrap_or(label);
+            let rank = rank(filter, prefix, &lower_prefix)?;
             let insert = item["textEdit"]["newText"].as_str().or(item["insertText"].as_str());
             let snippet = item["insertTextFormat"] == 2 && insert.is_some();
             let from = Some(&item["textEdit"]["range"]["start"]).filter(|p| p.is_object()).map(&position).filter(|p| *p != start);
             Some(Candidate {
-                sort: format!("{rank}{}", item["sortText"].as_str().unwrap_or(label)),
+                // Match tier, then the server's order; servers often give a whole
+                // group one sortText, and there the shortest name is the closest match.
+                sort: format!("{rank}{}\0{:04}", item["sortText"].as_str().unwrap_or(label), filter.len()),
                 server,
                 raw: item.clone(),
                 item: Item {
@@ -111,5 +114,9 @@ mod tests {
         let (fuzzy, _) = convert(&result, "pt", 0, (0, 0), |_| (0, 0));
         assert_eq!(fuzzy.iter().map(|c| c.item.label.as_str()).collect::<Vec<_>>(), ["push_str"]);
         assert!(fuzzy[0].sort.starts_with('2'));
+        // Equal sortText: the shorter name first.
+        let tied = json!([{"label": "document_by_path", "sortText": "x"}, {"label": "documents", "sortText": "x"}]);
+        let (tied, _) = convert(&tied, "docu", 0, (0, 0), |_| (0, 0));
+        assert_eq!(finish(tied.iter().collect()).0[0].label, "documents");
     }
 }

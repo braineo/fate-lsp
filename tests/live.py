@@ -302,6 +302,23 @@ def rust(work):
         keys(spell("total") + " RET")
         wait("Imenu jumps to a function", lambda: where().startswith("main.rs:5:"))
 
+    # ---- who calls a function and what it calls; what point is in
+    xref = lambda: string('(live-text "*xref*")') or ""
+    ev('(when (get-buffer "*xref*") (kill-buffer "*xref*"))')
+    goto("fn total", 2)
+    command("fate-lsp-incoming-calls")
+    wait("incoming calls: the caller by name, at the line that calls", lambda: "main: let sum = total(&first, &second);" in xref())
+    ev('(when (get-buffer "*xref*") (kill-buffer "*xref*"))')
+    visit(main)
+    goto("fn total", 2)
+    command("fate-lsp-outgoing-calls")
+    wait("outgoing calls: what is called, where it is defined", lambda: "area: fn area(&self) -> u32;" in xref() and "shapes.rs" in xref())
+    ev('(when (get-buffer "*xref*") (kill-buffer "*xref*"))')
+    visit(main)
+    goto("let first", 2)
+    trail = lambda: ev("(live-in (mapcar (lambda (s) (list (plist-get s :name) (plist-get s :kind))) (fate-lsp-symbol-trail)))")
+    wait("the symbols around point, for a breadcrumb", lambda: trail() == '(("main" "Function"))')
+
     # ---- highlights and inlay hints
     command("fate-lsp-highlight-mode")
     goto("let first", 2)
@@ -317,12 +334,16 @@ def rust(work):
     wait("a type error appears while typing", lambda: "expected u32" in errors())
     show(errors())
     keys("C-a C-k C-k")
-    wait("and goes away when the line is deleted", lambda: errors() == "", 10)
+    # What cargo found at the last check stays: only the server's own error goes.
+    wait("and goes away when the line is deleted", lambda: "expected u32" not in errors(), 10)
+    show("still shown: " + errors())
 
     # ---- completion with the popup and TAB
     goto("let sum", 0)
     keys("C-e RET")
-    type_("let side = first.ar")
+    type_("let side = first.")
+    wait("the popup opens after a dot, before any letter", lambda: "area" in (string("(live-popup)") or ""))
+    type_("ar")
     wait("completion popup offers area", lambda: "area" in (string("(live-popup)") or "").split(" ")[:1])
     keys("TAB")
     wait("TAB inserts it", lambda: "let side = first.area" in buffer())

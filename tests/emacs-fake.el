@@ -110,12 +110,20 @@
            (print (car (member "print" found)))
            (exit (plist-get (nthcdr 3 (fate-lsp-completion-at-point)) :exit-function)))
       (should (equal found '("println" "print")))
+      (should-not (plist-get (nthcdr 3 (fate-lsp-completion-at-point)) :company-prefix-length))
       (insert "int")
       (funcall exit print 'finished)
       (should (looking-at-p "last line"))
       (let ((fate-lsp-completion-replace t))
         (funcall exit print 'finished))
       (should (looking-at-p " line")))))
+
+(ert-deftest fake-trigger-character-offers-candidates-without-a-prefix ()
+  (fake-with-buffer
+    (goto-char (point-max))
+    (should (equal (fake-type "x.") '("pop_item" "println" "print")))
+    ;; Popups that want some characters typed first are told not to wait.
+    (should (eq t (plist-get (nthcdr 3 (fate-lsp-completion-at-point)) :company-prefix-length)))))
 
 (ert-deftest fake-commit-character-accepts-the-chosen-candidate ()
   (fake-with-buffer

@@ -77,6 +77,39 @@ css = { validate = true }
 scss = { validate = true }
 less = { validate = true }
 
+# The five below have no VS Code setting to copy for formatting: there the
+# editor's extension formats. `provideFormatter` is what each server reads
+# instead (seen in live traffic: vscode-langservers-extracted 4.10.0).
+[server.json]
+vscode-extension = "vscode.json-language-features"
+command = "vscode-json-language-server"
+args = ["--stdio"]
+initialization-options = { provideFormatter = true }
+
+[server.json.settings]
+json = { validate = { enable = true }, format = { enable = true } }
+
+[server.html]
+vscode-extension = "vscode.html-language-features"
+command = "vscode-html-language-server"
+args = ["--stdio"]
+initialization-options = { provideFormatter = true, embeddedLanguages = { css = true, javascript = true } }
+
+[server.yaml]
+vscode-extension = "redhat.vscode-yaml"
+command = "yaml-language-server"
+args = ["--stdio"]
+
+[server.bash]
+vscode-extension = "mads-hartmann.bash-ide-vscode"
+command = "bash-language-server"
+args = ["start"]
+
+[server.taplo]
+vscode-extension = "tamasfe.even-better-toml"
+command = "taplo"
+args = ["lsp", "stdio"]
+
 [[language]]
 name = "rust"
 extensions = ["rs"]
@@ -136,3 +169,33 @@ servers = ["css"]
 name = "less"
 extensions = ["less"]
 servers = ["css"]
+
+[[language]]
+name = "json"
+extensions = ["json"]
+servers = ["json"]
+
+[[language]]
+name = "jsonc"
+extensions = ["jsonc"]
+servers = ["json"]
+
+[[language]]
+name = "html"
+extensions = ["html", "htm"]
+servers = ["html"]
+
+[[language]]
+name = "yaml"
+extensions = ["yaml", "yml"]
+servers = ["yaml"]
+
+[[language]]
+name = "shellscript"
+extensions = ["sh", "bash"]
+servers = ["bash"]
+
+[[language]]
+name = "toml"
+extensions = ["toml"]
+servers = ["taplo"]

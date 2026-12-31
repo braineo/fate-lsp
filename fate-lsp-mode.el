@@ -600,6 +600,9 @@ for them briefly, giving up as soon as the user types."
                             (cycle-sort-function . identity))
                (complete-with-action action candidates string pred)))
            :exclusive 'no
+           ;; After a trigger character there is no prefix yet, and the
+           ;; candidates are wanted all the same.
+           :company-prefix-length (and (= start (point)) t)
            :annotation-function
            (lambda (c)
              (when-let* ((detail (plist-get (get-text-property 0 'fate-lsp-item c) :detail)))

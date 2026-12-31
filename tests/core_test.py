@@ -141,6 +141,18 @@ class Core(unittest.TestCase):
             {"path": self.path, "edits": [{"start": [1, 6], "end": [1, 13], "text": "movefile"}]},
             {"op": "rename", "from": self.path, "path": self.path + ".moved", "overwrite": False, "lenient": False}])
 
+    def test_prepare_rename(self):
+        # On the second "żółw" of line 1: its range and text come back in byte columns.
+        self.assertEqual(self.ask("prepare-rename", [1, 8])["value"], {"start": [1, 6], "end": [1, 13], "placeholder": "żółw"})
+        # On "=" there is nothing to rename.
+        self.assertEqual(self.ask("prepare-rename", [0, 12]).get("error"), "this cannot be renamed")
+        self.assertEqual(self.logged("textDocument/prepareRename", "two", timeout=0.2), [])
+
+    def test_document_highlight_merges_and_dedups(self):
+        marks = self.ask("document-highlight", [1, 8])["value"]
+        self.assertEqual([(m["start"], m["end"]) for m in marks], [([0, 4], [0, 11]), ([1, 6], [1, 13]), ([1, 18], [1, 25])])
+        self.assertEqual(len(self.logged("textDocument/documentHighlight")), 2)
+
     def test_formatting_uses_first_server_only(self):
         edit = self.ask("formatting", args={"tabSize": 4, "insertSpaces": True})["value"]
         self.assertEqual(edit["changes"][0]["edits"], [{"start": [0, 0], "end": [0, 0], "text": "// formatted by one\n"}])

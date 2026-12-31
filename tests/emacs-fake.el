@@ -1,0 +1,117 @@
+;;; emacs-fake.el --- the Emacs client against tests/fake_server.py  -*- lexical-binding: t -*-
+
+;; usage: cargo build --release && emacs -Q --batch -L . -l tests/emacs-fake.el
+;; Needs python3; no real language server.  Works in a temporary directory.
+
+(require 'fate-lsp-mode)
+(require 'ert)
+
+(defvar fake-dir (file-name-as-directory (make-temp-file "fate-lsp-emacs" t)))
+(defvar fake-file (concat fake-dir "a.fake"))
+(defconst fake-text "let żółw = 1;\nprint(żółw) // żółw\nlast line\n")
+
+(defun fake-wait (predicate &optional seconds)
+  (let ((end (+ (float-time) (or seconds 10))) value)
+    (while (and (not (setq value (funcall predicate))) (< (float-time) end))
+      (accept-process-output nil 0.02))
+    value))
+
+(defun fake-log (method)
+  "Messages with METHOD that the fake server has received."
+  (with-temp-buffer
+    (insert-file-contents (concat fake-dir "server.log"))
+    (let (found)
+      (while (not (eobp))
+        (let ((entry (json-parse-buffer :object-type 'plist)))
+          (when (equal (plist-get (plist-get entry :msg) :method) method)
+            (push (plist-get entry :msg) found)))
+        (skip-chars-forward "\n"))
+      (nreverse found))))
+
+(defmacro fake-with-buffer (&rest body)
+  "Run BODY in a fresh managed buffer on a file holding `fake-text'."
+  (declare (indent 0))
+  `(progn
+     (write-region fake-text nil fake-file nil 'silent)
+     (with-current-buffer (find-file-noselect fake-file)
+       (unwind-protect
+           (progn
+             (switch-to-buffer (current-buffer))
+             (fate-lsp-mode 1)
+             (should (fake-wait (lambda () (fate-lsp--feature-p "hover"))))
+             ,@body)
+         (set-buffer-modified-p nil)
+         (kill-buffer)))))
+
+(let ((server (expand-file-name "tests/fake_server.py")))
+  (write-region "" nil (concat fake-dir ".git") nil 'silent)
+  (write-region (format "[server.fake]\ncommand = \"python3\"\nargs = [%S, \"fake\", \"utf-16\", %S]\n[[language]]\nname = \"fake\"\nextensions = [\"fake\"]\nservers = [\"fake\"]\n"
+                        server (concat fake-dir "server.log"))
+                nil (concat fake-dir "config.toml") nil 'silent)
+  (setq fate-lsp-server-path (expand-file-name "target/release/fate-lsp")
+        fate-lsp-config-file (concat fake-dir "config.toml")
+        fate-lsp-diagnostics-frontend 'flymake
+        make-backup-files nil auto-save-default nil create-lockfiles nil))
+
+(ert-deftest fake-rename-asks-the-server-first ()
+  (fake-with-buffer
+    (goto-char (point-min))
+    (forward-line 1)
+    (search-forward "(żó")
+    (let (offered)
+      (cl-letf (((symbol-function 'read-string)
+                 (lambda (_prompt initial &rest _) (setq offered initial) "turtle")))
+        (fate-lsp-rename))
+      (should (equal offered "żółw"))
+      (should (fake-wait (lambda () (save-excursion (goto-char (point-min))
+                                                    (search-forward "print(turtle)" nil t))))))
+    ;; On punctuation the server refuses, and nothing is asked or sent.
+    (goto-char (point-min))
+    (search-forward "= ")
+    (backward-char 2)
+    (should-error (fate-lsp-rename "nope") :type 'user-error)
+    (should (= 1 (length (fake-log "textDocument/rename"))))))
+
+(ert-deftest fake-highlight-marks-occurrences ()
+  (fake-with-buffer
+    (fate-lsp-highlight-mode 1)
+    (goto-char (point-min))
+    (search-forward "żó")
+    (fate-lsp--highlight-refresh)
+    (should (fake-wait (lambda () (cl-some (lambda (o) (overlay-get o 'fate-lsp-highlight))
+                                           (overlays-in (point-min) (point-max))))))
+    (should (equal (sort (mapcar (lambda (o) (buffer-substring (overlay-start o) (overlay-end o)))
+                                 (cl-remove-if-not (lambda (o) (overlay-get o 'fate-lsp-highlight))
+                                                   (overlays-in (point-min) (point-max))))
+                         #'string<)
+                   '("żółw" "żółw" "żółw")))
+    ;; Still on the same symbol: no second request.
+    (forward-char 1)
+    (fate-lsp--highlight-refresh)
+    (accept-process-output nil 0.2)
+    (should (= 1 (length (fake-log "textDocument/documentHighlight"))))
+    (fate-lsp-highlight-mode -1)
+    (should-not (cl-some (lambda (o) (overlay-get o 'fate-lsp-highlight))
+                         (overlays-in (point-min) (point-max))))))
+
+(ert-deftest fake-format-on-save ()
+  (fake-with-buffer
+    (let ((fate-lsp-format-on-save t))
+      (goto-char (point-max))
+      (insert "more\n")
+      (save-buffer)
+      (should (string-prefix-p "// formatted by fake\nlet" (buffer-string)))
+      (should (equal (with-temp-buffer (insert-file-contents fake-file) (buffer-string))
+                     (buffer-string)))
+      ;; The server saw the formatted text arrive before the save.
+      (should (fake-wait (lambda () (fake-log "textDocument/didSave"))))
+      (should (string-prefix-p "// formatted by fake"
+                               (plist-get (plist-get (car (fake-log "textDocument/didSave")) :params) :text))))
+    ;; Off by default: saving formats nothing.
+    (erase-buffer)
+    (insert "plain\n")
+    (save-buffer)
+    (should (equal (buffer-string) "plain\n"))))
+
+(add-hook 'kill-emacs-hook (lambda () (delete-directory fake-dir t)))
+(ert-run-tests-batch-and-exit)

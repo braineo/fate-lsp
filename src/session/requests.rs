@@ -36,7 +36,7 @@ pub(super) enum Apply {
 /// Requests sent to every provider and merged; the others go to the first
 /// provider in the language's server list.
 fn merged(kind: &str) -> bool {
-    matches!(kind, "hover" | "definition" | "declaration" | "type-definition" | "implementation" | "references" | "code-action" | "inlay-hint" | "workspace-symbol")
+    matches!(kind, "hover" | "definition" | "declaration" | "type-definition" | "implementation" | "references" | "code-action" | "inlay-hint" | "workspace-symbol" | "document-highlight")
 }
 
 /// Jobs whose answer does not describe the text they were asked about.
@@ -87,7 +87,10 @@ impl Session {
             "execute-action" => return self.execute_action(id, path, &args),
             _ => {}
         }
-        let Some(feat) = crate::caps::FEATURES.iter().find(|f| f.name == kind && f.implemented) else {
+        // Checking that a rename can happen is asked of whoever will rename.
+        let prepare = kind == "prepare-rename";
+        let wanted = if prepare { "rename" } else { kind.as_str() };
+        let Some(feat) = crate::caps::FEATURES.iter().find(|f| f.name == wanted && f.implemented) else {
             return self.fail(id, format!("unknown request `{kind}`"));
         };
         let mut providers = self.providers(doc, feat.name);
@@ -97,6 +100,10 @@ impl Session {
         if !merged(&kind) {
             providers.truncate(1);
         }
+        if prepare && providers[0].2["prepareProvider"] != true {
+            return self.finish(id, Value::Null); // the server has no opinion: go ahead
+        }
+        let method = if prepare { "textDocument/prepareRename" } else { feat.method };
         let mut requests = vec![];
         for (server, _, _) in providers {
             let utf8 = self.servers[server].utf8;
@@ -144,7 +151,7 @@ impl Session {
             }
             requests.push((server, params));
         }
-        self.start_job(id, kind, path, args, feat.method, requests);
+        self.start_job(id, kind, path, args, method, requests);
     }
 
     fn start_job(&mut self, id: u64, kind: impl Into<String>, path: String, args: Value, method: &str, requests: Vec<(usize, Value)>) {
@@ -221,6 +228,35 @@ impl Session {
                         place["name"] = symbol["name"].clone();
                         place["container"] = symbol["containerName"].clone();
                         out.push(place);
+                    }
+                }
+                Value::Array(out)
+            }
+            "prepare-rename" => match (first, self.docs.get(&job.path)) {
+                (None, _) => return self.fail(id, "this cannot be renamed"),
+                (Some((_, v, utf8)), Some(doc)) => {
+                    let range = if v["range"].is_object() { &v["range"] } else { v };
+                    let at = |p: &Value| doc.from_lsp(p["line"].as_u64().unwrap_or(0) as u32, p["character"].as_u64().unwrap_or(0) as u32, *utf8);
+                    if range["start"].is_object() {
+                        json!({"start": at(&range["start"]), "end": at(&range["end"]), "placeholder": v["placeholder"]})
+                    } else {
+                        Value::Null // {defaultBehavior: true}
+                    }
+                }
+                _ => Value::Null,
+            },
+            "document-highlight" => {
+                let mut seen = std::collections::HashSet::new();
+                let mut out = vec![];
+                if let Some(doc) = self.docs.get(&job.path) {
+                    for (_, result, utf8) in &parts {
+                        for h in result.as_array().into_iter().flatten() {
+                            let at = |p: &Value| doc.from_lsp(p["line"].as_u64().unwrap_or(0) as u32, p["character"].as_u64().unwrap_or(0) as u32, *utf8);
+                            let (start, end) = (at(&h["range"]["start"]), at(&h["range"]["end"]));
+                            if seen.insert((start, end)) {
+                                out.push(json!({"start": start, "end": end, "kind": h["kind"].as_u64().unwrap_or(1)}));
+                            }
+                        }
                     }
                 }
                 Value::Array(out)

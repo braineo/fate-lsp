@@ -39,7 +39,7 @@ pub const FEATURES: &[Feature] = &[
     f("workspace-symbol", "workspace/symbol", "workspaceSymbolProvider", true),
     f("inlay-hint", "textDocument/inlayHint", "inlayHintProvider", true),
     f(PULL_DIAGNOSTICS, "textDocument/diagnostic", "diagnosticProvider", true),
-    f("document-highlight", "textDocument/documentHighlight", "documentHighlightProvider", false),
+    f("document-highlight", "textDocument/documentHighlight", "documentHighlightProvider", true),
     f("semantic-tokens", "textDocument/semanticTokens", "semanticTokensProvider", false),
     f("code-lens", "textDocument/codeLens", "codeLensProvider", false),
     f("folding-range", "textDocument/foldingRange", "foldingRangeProvider", false),

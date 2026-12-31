@@ -18,7 +18,9 @@
 ;; Commands: `fate-lsp-rename', `fate-lsp-format-buffer',
 ;; `fate-lsp-format-region', `fate-lsp-code-actions',
 ;; `fate-lsp-find-implementation', `fate-lsp-find-type-definition',
-;; `fate-lsp-find-declaration', `fate-lsp-inlay-hints-mode'.
+;; `fate-lsp-find-declaration', `fate-lsp-inlay-hints-mode',
+;; `fate-lsp-highlight-mode'.  Set `fate-lsp-format-on-save' to format when
+;; saving.
 ;; `M-x fate-lsp-describe' shows which server provides which feature for the
 ;; current buffer.
 ;;
@@ -56,6 +58,17 @@
   "Seconds an explicit command such as `xref-find-definitions' waits for servers."
   :type 'number)
 
+(defcustom fate-lsp-format-on-save nil
+  "Non-nil means format the buffer before each save."
+  :type 'boolean)
+
+(defcustom fate-lsp-format-on-save-timeout 0.75
+  "Seconds a save waits for the formatter before saving unformatted."
+  :type 'number)
+
+(defface fate-lsp-highlight '((t :inherit lazy-highlight))
+  "Face for other occurrences of the symbol at point.")
+
 (defface fate-lsp-inlay-hint '((t :inherit shadow :height 0.9))
   "Face for inlay hints.")
 
@@ -71,6 +84,7 @@
 (defvar corfu--preselect)
 (defvar fate-lsp-mode)
 (defvar fate-lsp-inlay-hints-mode)
+(defvar fate-lsp-highlight-mode)
 (defvar imenu-create-index-function)
 (defvar markdown-fontify-code-blocks-natively)
 (declare-function gfm-view-mode "ext:markdown-mode")
@@ -100,7 +114,8 @@
 (defvar fate-lsp--callbacks (make-hash-table) "Request id -> function of (VALUE ERROR).")
 (defvar fate-lsp--xref-kind "definition")
 (defvar fate-lsp--inlay-epoch 0 "Bumped when a server says its hints are out of date.")
-(defvar fate-lsp--inlay-timer nil)
+(defvar fate-lsp--idle-timer nil)
+(defvar-local fate-lsp--highlight-tick nil)
 
 ;;;; Transport
 
@@ -547,13 +562,21 @@ An error stops it; what was applied before stays, as the servers were told."
             ((null (plist-get edit :changes)) (message "fate-lsp: %s: nothing to change" what))
             (t (message "fate-lsp: %s changed %d file(s)" what (fate-lsp--apply-edit edit)))))))
 
-(defun fate-lsp-rename (name)
-  "Rename the symbol at point to NAME everywhere the server knows it."
-  (interactive
-   (let ((symbol (or (thing-at-point 'symbol t) (user-error "No symbol at point"))))
-     (list (read-string (format "Rename `%s' to: " symbol) symbol))))
-  (fate-lsp--request "rename" (fate-lsp--edit-callback "rename")
-                     :start (fate-lsp--pos (point)) :args (list :name name)))
+(defun fate-lsp-rename (&optional name)
+  "Rename the symbol at point to NAME everywhere the server knows it.
+The server is first asked whether point is on something renamable."
+  (interactive)
+  (let* ((pos (fate-lsp--pos (point)))
+         (target (fate-lsp--request-sync "prepare-rename" :start pos))
+         (old (or (plist-get target :placeholder)
+                  (and target (buffer-substring-no-properties
+                               (fate-lsp--point (plist-get target :start))
+                               (fate-lsp--point (plist-get target :end))))
+                  (thing-at-point 'symbol t)
+                  (user-error "No symbol at point"))))
+    (fate-lsp--request "rename" (fate-lsp--edit-callback "rename")
+                       :start pos
+                       :args (list :name (or name (read-string (format "Rename `%s' to: " old) old))))))
 
 (defun fate-lsp--format-options ()
   (list :tabSize tab-width :insertSpaces (if indent-tabs-mode :false t)))
@@ -563,6 +586,16 @@ An error stops it; what was applied before stays, as the servers were told."
   (interactive)
   (fate-lsp--request "formatting" (fate-lsp--edit-callback "format")
                      :args (fate-lsp--format-options)))
+
+(defun fate-lsp--format-before-save ()
+  "Format now, waiting briefly: the formatted text is what must be saved.
+A slow or failing formatter never prevents the save."
+  (when (and fate-lsp-format-on-save (fate-lsp--feature-p "formatting"))
+    (condition-case err
+        (let* ((fate-lsp-sync-timeout fate-lsp-format-on-save-timeout)
+               (edit (fate-lsp--request-sync "formatting" :args (fate-lsp--format-options))))
+          (when edit (fate-lsp--apply-edit edit)))
+      (user-error (message "%s; saved unformatted" (error-message-string err))))))
 
 (defun fate-lsp-format-region (beg end)
   "Format the text between BEG and END."
@@ -730,13 +763,51 @@ ONLY, a list of kinds such as (\"quickfix\"), restricts what servers offer."
                                           'face 'fate-lsp-inlay-hint 'cursor t))))))
          :start (fate-lsp--pos beg) :end (fate-lsp--pos end))))))
 
+(defun fate-lsp--highlight-refresh ()
+  "Mark the other occurrences of the symbol at point."
+  (when (and (bound-and-true-p fate-lsp-highlight-mode)
+             (fate-lsp--feature-p "document-highlight")
+             (eq (current-buffer) (window-buffer)))
+    (let ((tick (buffer-chars-modified-tick)))
+      ;; Moving within a marked occurrence changes nothing.
+      (unless (and (eql tick fate-lsp--highlight-tick)
+                   (cl-some (lambda (o) (overlay-get o 'fate-lsp-highlight))
+                            (overlays-in (max (point-min) (1- (point))) (min (point-max) (1+ (point))))))
+        (fate-lsp--request
+         "document-highlight"
+         (lambda (marks failure)
+           (unless failure
+             (setq fate-lsp--highlight-tick tick)
+             (remove-overlays nil nil 'fate-lsp-highlight t)
+             (dolist (mark marks)
+               (let ((overlay (make-overlay (fate-lsp--point (plist-get mark :start))
+                                            (fate-lsp--point (plist-get mark :end)))))
+                 (overlay-put overlay 'fate-lsp-highlight t)
+                 (overlay-put overlay 'face 'fate-lsp-highlight)))))
+         :start (fate-lsp--pos (point)))))))
+
+(defun fate-lsp--idle ()
+  (when (bound-and-true-p fate-lsp-mode)
+    (fate-lsp--inlay-refresh)
+    (fate-lsp--highlight-refresh)))
+
+(defun fate-lsp--ensure-idle-timer ()
+  (unless fate-lsp--idle-timer
+    (setq fate-lsp--idle-timer (run-with-idle-timer 0.3 t #'fate-lsp--idle))))
+
 (define-minor-mode fate-lsp-inlay-hints-mode
   "Show the inlay hints of the visible text, refreshed when Emacs is idle."
   :lighter nil
   (remove-overlays nil nil 'fate-lsp-inlay t)
   (setq fate-lsp--inlay-state nil)
-  (when (and fate-lsp-inlay-hints-mode (not fate-lsp--inlay-timer))
-    (setq fate-lsp--inlay-timer (run-with-idle-timer 0.3 t #'fate-lsp--inlay-refresh))))
+  (when fate-lsp-inlay-hints-mode (fate-lsp--ensure-idle-timer)))
+
+(define-minor-mode fate-lsp-highlight-mode
+  "Highlight the other occurrences of the symbol at point when Emacs is idle."
+  :lighter nil
+  (remove-overlays nil nil 'fate-lsp-highlight t)
+  (setq fate-lsp--highlight-tick nil)
+  (when fate-lsp-highlight-mode (fate-lsp--ensure-idle-timer)))
 
 ;;;; Mode
 
@@ -788,6 +859,7 @@ ONLY, a list of kinds such as (\"quickfix\"), restricts what servers offer."
   (let ((hooks '((before-change-functions . fate-lsp--before-change)
                  (after-change-functions . fate-lsp--after-change)
                  (post-command-hook . fate-lsp--post-command)
+                 (before-save-hook . fate-lsp--format-before-save)
                  (after-save-hook . fate-lsp--saved)
                  (after-revert-hook . fate-lsp--open)
                  (kill-buffer-hook . fate-lsp--close)
@@ -801,6 +873,7 @@ ONLY, a list of kinds such as (\"quickfix\"), restricts what servers offer."
       (pcase-dolist (`(,hook . ,fn) hooks) (remove-hook hook fn t))
       (fate-lsp--close)
       (fate-lsp-inlay-hints-mode -1)
+      (fate-lsp-highlight-mode -1)
       (when (eq imenu-create-index-function #'fate-lsp-imenu)
         (setq-local imenu-create-index-function fate-lsp--imenu-fallback))
       (when (eq (bound-and-true-p flycheck-checker) 'fate-lsp)

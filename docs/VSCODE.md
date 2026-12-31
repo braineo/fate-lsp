@@ -58,7 +58,8 @@ The VS Code extensions for those add client-side logic of their own.
 | Diagnostics | pushed and pulled; stale versions dropped; pull again on `workspace/diagnostic/refresh` and on `ServerCancelled` |
 | Several servers | hover, definitions, references, code actions, inlay hints and diagnostics are merged from all servers |
 | Capabilities | static and dynamic registration both honoured; only what is implemented is advertised |
-| Workspace edits | versioned edits refused when the document has moved on; `workspace/applyEdit` answered with the real outcome |
+| Workspace edits | versioned edits refused when the document has moved on; file create, rename and delete applied in order; `workspace/applyEdit` answered with the real outcome |
+| Watched files | servers that register watchers hear about files created, changed or deleted on disk, matched against their globs; version-control-ignored directories and `node_modules` are not watched |
 | Code actions | literal actions, lazy `codeAction/resolve`, edit first and command second, disabled actions hidden |
 | Errors | `RequestCancelled` and `ContentModified` are dropped silently |
 | Restart | restarted after a crash; given up after 5 crashes in 3 minutes; not restarted when `initialize` fails |
@@ -77,28 +78,30 @@ The VS Code extensions for those add client-side logic of their own.
 | Completion order when a server gives many items one `sortText` | by label | shortest name first, so `documents` comes before `document_by_path` after typing `docu` |
 | Formatter and rename with several servers | asks which formatter; first rename provider that accepts | first server in `languages.toml` that offers it; use `except` to skip one |
 | Server-specific protocol extensions | implemented by each extension | none; servers get plain LSP |
+| Deleting files in a workspace edit | applied | asks first |
+| Watched file changes | sent as they happen | batched for 200 ms |
 | Settings | per-extension settings UI, sent again when changed | `languages.toml`, read at start |
 
 ## Missing
 
 Ordered by how much a user would notice.
 
-1. `workspace/didChangeWatchedFiles`. Servers are not told about files
-   changed outside Emacs (a branch switch, generated code). rust-analyzer
-   falls back to its own watcher; others may need a restart.
-2. File operations in workspace edits (create, rename, delete). Such an edit
-   is refused with a message instead of being half applied.
-3. `textDocument/prepareRename`. A rename at a place that cannot be renamed
+1. `textDocument/prepareRename`. A rename at a place that cannot be renamed
    fails with the server's error instead of being rejected up front.
-4. Format on save and `willSaveWaitUntil`.
-5. Document highlight, code lens, semantic tokens, folding ranges, call and
+2. Format on save and `willSaveWaitUntil`.
+3. Document highlight, code lens, semantic tokens, folding ranges, call and
    type hierarchy, document links, on-type formatting, selection ranges.
    `M-x fate-lsp-describe` lists these as not implemented when a server
    offers them.
-6. `window/showMessageRequest` buttons (the text is shown, no choice is sent
+4. `window/showMessageRequest` buttons (the text is shown, no choice is sent
    back) and `window/showDocument`.
-7. Completion: commit characters, insert/replace edits, per-character fuzzy
+5. Completion: commit characters, insert/replace edits, per-character fuzzy
    scoring (three tiers are used: prefix, case-insensitive prefix,
    subsequence).
-8. Dynamic registration limited to a `documentSelector` with a `pattern`
+6. Dynamic registration limited to a `documentSelector` with a `pattern`
    or `scheme` (only `language` is evaluated).
+
+Known limits of what exists: for directories created after start, only the
+project root's `.gitignore` is consulted; buffers visiting files under a
+renamed directory do not follow it; `willRenameFiles` and the other file
+operation notifications are not sent.

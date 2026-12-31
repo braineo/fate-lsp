@@ -91,6 +91,10 @@ servers = ["pyright", { name = "ruff", only = ["diagnostics", "formatting"] }]
 
 ## Debugging
 
+- The mode line says `LSP`: green when every server is ready, `LSP…` or
+  `LSP 42%` while one starts or loads, `LSP!` when one has a problem or has
+  exited, grey without a server. The tooltip lists the servers; a click runs
+  `fate-lsp-describe`.
 - `M-x fate-lsp-describe`: servers, their state, who provides each feature and
   why, and each server's recent log.
 - `FATE_LSP_TRACE=1`: every message to and from every server on stderr
@@ -182,8 +186,8 @@ command = "..."
 | `rust-analyzer` | commands: run a test or binary at point (chosen from a prompt, run with `compile`), expand macro, open documentation, parent module, open Cargo.toml, status, reload workspace, rebuild proc macros; the server's health in the mode line |
 | `eslint` | the settings object the VS Code extension sends, built from the same `eslint.*` keys (`eslint.format.enable`, `eslint.run`, `eslint.workingDirectories` and the rest), per file; "Show documentation" opens the rule's page; the server's status; only "fix all" is offered as a command |
 
-An adapter can only ask Emacs for six things: show a server's status (a `!`
-after its name in the mode line, with the text as a tooltip), show text in a
+An adapter can only ask Emacs for six things: show a server's status (`LSP!`
+in the mode line, with the text in its tooltip), show text in a
 buffer, open a page, go to a place, ask the user to choose, and run a
 command line in a compilation buffer. A command line is only ever run as a
 choice the user made from a prompt. Adding a server adds no Elisp.

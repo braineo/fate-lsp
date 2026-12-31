@@ -1379,7 +1379,7 @@ impl Session {
         for (name, reason) in &doc.unavailable {
             let _ = writeln!(out, "server {name}   NOT STARTED: {reason}");
         }
-        let _ = writeln!(out, "\n{:<18}provided by", "feature");
+        let _ = writeln!(out, "\n{:<20}provided by", "feature");
         for f in FEATURES {
             let providers: Vec<String> = doc
                 .servers
@@ -1407,7 +1407,7 @@ impl Session {
             } else {
                 "   [not implemented in fate-lsp yet]"
             };
-            let _ = writeln!(out, "{:<18}{who}{note}", f.name);
+            let _ = writeln!(out, "{:<20}{who}{note}", f.name);
         }
         let pushing: Vec<String> = doc
             .servers
@@ -1429,7 +1429,7 @@ impl Session {
             .collect();
         let _ = writeln!(
             out,
-            "{:<18}{}",
+            "{:<20}{}",
             DIAGNOSTICS,
             if pushing.is_empty() {
                 "no server".to_string()

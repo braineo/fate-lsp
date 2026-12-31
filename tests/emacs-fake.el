@@ -622,10 +622,32 @@
             (goto-char (point-min)) (forward-line 2)
             (fate-lsp--request "hover" #'ignore :start (fate-lsp--pos (point)))
             (should (fake-wait (lambda () (assoc "lint" fate-lsp--status))))
-            (should (string-match-p "lint!" (fate-lsp--mode-line)))
+            (should (string-match-p "LSP!" (fate-lsp--mode-line)))
+            (should (string-match-p "^lint: ready, ." (get-text-property 0 'help-echo (fate-lsp--mode-line))))
             (should (fake-wait (lambda () (member "https://example.invalid/rule" opened)))))
         (when (get-buffer "*fate-lsp: m expanded*") (kill-buffer "*fate-lsp: m expanded*"))
         (kill-buffer)))))
+
+;; The mode line shows the state in one word, the worst or least advanced first.
+(ert-deftest fake-mode-line-states ()
+  (with-temp-buffer
+    (pcase-dolist (`(,states ,fate-lsp--progress ,fate-lsp--status ,text ,face)
+                   '((() nil nil "LSP" shadow)
+                     (("ready" "ready") nil nil "LSP" success)
+                     (("ready" "starting") nil nil "LSP…" warning)
+                     (("ready" "ready") (("s0" . "Indexing")) nil "LSP…" warning)
+                     (("ready" "ready") (("s0" . "Indexing 80%") ("s1" . "Loading 42%")) nil "LSP 42%" warning)
+                     (("ready" "ready") (("s0" . "Indexing 80%")) (("s1" 2 "odd")) "LSP!" warning)
+                     (("ready" "ready") nil (("s1" 1 "bad")) "LSP!" error)
+                     (("ready" "ready") nil (("elsewhere" 1 "bad")) "LSP" success)
+                     (("ready" "exited") nil nil "LSP!" error)))
+      (setq fate-lsp--info
+            (list :servers (vconcat (seq-map-indexed
+                                     (lambda (state i) (list :name (format "s%d" i) :state state))
+                                     states))))
+      (let ((shown (fate-lsp--mode-line)))
+        (should (equal (string-replace "%%" "%" shown) text))
+        (should (eq (get-text-property 0 'face shown) face))))))
 
 (ert-deftest fake-roots-pinned-in-dir-locals ()
   (let ((file (concat fake-dir "sub/deep/e.fake")) (locals (concat fake-dir ".dir-locals.el"))
@@ -658,7 +680,18 @@
           (fate-lsp-describe)
           (should (fake-wait (lambda () (get-buffer "*fate-lsp*"))))
           (with-current-buffer "*fate-lsp*"
-            (should (string-match-p "demo\\.kept = true   \\[.*\\.vscode/settings\\.json\\]" (buffer-string))))
+            (should (string-match-p "demo\\.kept = true   \\[.*\\.vscode/settings\\.json\\]" (buffer-string)))
+            ;; Dressed: the colour of the state, a mark for each feature, headings that fold.
+            (goto-char (point-min))
+            (search-forward "state: ready")
+            (should (eq (get-text-property (1- (point)) 'face) 'success))
+            (re-search-forward "^hover +fake")
+            (should (string-match-p "✓" (get-text-property (1- (point)) 'line-prefix)))
+            (re-search-forward "^[a-z-]+ +no server$")
+            (should (eq (get-text-property (1- (point)) 'face) 'shadow))
+            (search-forward "demo.kept")
+            (outline-hide-subtree)
+            (should (invisible-p (point))))
           ;; Saving a settings file tells the servers.
           (let ((before (length (fake-log "workspace/didChangeConfiguration"))))
             (with-current-buffer (find-file-noselect settings)

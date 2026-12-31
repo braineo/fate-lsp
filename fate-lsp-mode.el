@@ -446,8 +446,9 @@ For commands the user invoked and is waiting on; never for typing."
          (let ((inhibit-read-only t))
            (erase-buffer)
            (insert (plist-get msg :text))
-           (goto-char (point-min)))
-         (special-mode)
+           (special-mode)
+           (fate-lsp--describe-dress))
+         (goto-char (point-min))
          (display-buffer (current-buffer)))))))
 
 ;;;; Positions: (line . UTF-8 byte column), which costs Emacs no conversion work
@@ -2300,22 +2301,45 @@ everything while you type; see `fate-lsp-semantic-token-faces'."
 
 ;;;; Mode
 
+(defun fate-lsp--mode-line-describe (event)
+  "Run `fate-lsp-describe' for the window whose mode line EVENT clicked."
+  (interactive "e")
+  (with-selected-window (posn-window (event-start event))
+    (fate-lsp-describe)))
+
 (defun fate-lsp--mode-line ()
-  (let ((servers (plist-get fate-lsp--info :servers)))
-    (concat " Fate"
-            (if servers
-                (format "[%s]" (mapconcat
-                                (lambda (s)
-                                  (let ((name (plist-get s :name)) (state (plist-get s :state)))
-                                    (concat name
-                                            (unless (equal state "ready") (concat ":" state))
-                                            (when-let* ((status (alist-get name fate-lsp--status nil nil #'equal)))
-                                              (propertize "!" 'face (if (= (car status) 1) 'error 'warning)
-                                                          'help-echo (cadr status)))
-                                            (when-let* ((text (alist-get name fate-lsp--progress nil nil #'equal)))
-                                              (concat " " text)))))
-                                servers " "))
-              "[no server]"))))
+  "\"LSP\" in the colour of the state of the servers, which the tooltip lists."
+  (let (failed warned busy percent lines)
+    (seq-doseq (s (plist-get fate-lsp--info :servers))
+      (let* ((name (plist-get s :name))
+             (state (plist-get s :state))
+             (status (alist-get name fate-lsp--status nil nil #'equal))
+             (progress (alist-get name fate-lsp--progress nil nil #'equal)))
+        (cond ((or (equal state "exited") (eql (car status) 1)) (setq failed t))
+              (status (setq warned t)))
+        (when (or progress (equal state "starting")) (setq busy t))
+        ;; The least advanced server is the one waited for.
+        (when (and progress (string-match "\\([0-9]+\\)%\\'" progress))
+          (let ((n (string-to-number (match-string 1 progress))))
+            (setq percent (if percent (min percent n) n))))
+        (push (concat name ": "
+                      (string-join (seq-remove #'string-empty-p
+                                               (list state (or progress "") (or (cadr status) "")))
+                                   ", "))
+              lines)))
+    (propertize (cond ((or failed warned) "LSP!")
+                      ;; Doubled: the mode line reads % as the start of a construct.
+                      (percent (format "LSP %d%%%%" percent))
+                      (busy "LSP…")
+                      (t "LSP"))
+                'face (cond (failed 'error) ((or warned busy) 'warning) (lines 'success) (t 'shadow))
+                'mouse-face 'mode-line-highlight
+                'help-echo (concat (if lines (string-join (nreverse lines) "\n") "No language server")
+                                   "\nmouse-1: Describe the servers")
+                'local-map (make-mode-line-mouse-map 'mouse-1 #'fate-lsp--mode-line-describe))))
+
+;; Not a lighter: many mode lines hide those of minor modes.
+(add-to-list 'mode-line-misc-info '(fate-lsp-mode ("" (:eval (fate-lsp--mode-line)) " ")))
 
 (defun fate-lsp--close ()
   (when fate-lsp--path
@@ -2325,6 +2349,135 @@ everything while you type; see `fate-lsp-semantic-token-faces'."
 
 (defun fate-lsp--saved ()
   (fate-lsp--send :m "save" :path fate-lsp--path))
+
+(defface fate-lsp-describe-title '((t :inherit font-lock-function-name-face :weight bold :height 1.3))
+  "Face for the file and the servers in the report of `fate-lsp-describe'.")
+(defface fate-lsp-describe-heading '((t :inherit fate-lsp-peek-title :weight bold))
+  "Face for the headings in the report of `fate-lsp-describe'.")
+
+(defun fate-lsp--describe-paint (group face &optional display)
+  "Give GROUP of the last match FACE, and show it as DISPLAY if non-nil."
+  (when (match-beginning group)
+    (add-text-properties (match-beginning group) (match-end group)
+                         `(face ,face ,@(when display (list 'display display))))))
+
+(defun fate-lsp--describe-label (label)
+  "Show the last match as LABEL, on a line of its own under the server."
+  (fate-lsp--describe-paint 0 'shadow (concat (unless (eq (match-beginning 0) (pos-bol)) "\n")
+                                              (format "    %-11s" label))))
+
+(defun fate-lsp--describe-server ()
+  "Dress the line of a server, which starts at point."
+  (when (looking-at "\\(server \\)\\(.+?\\)\\(   state: \\|   NOT STARTED: \\)\\([^ \n]+\\)")
+    (let ((face (pcase (match-string 4)
+                  ("ready" 'success) ("starting" 'warning) (_ 'error))))
+      (fate-lsp--describe-paint 1 face "● ")
+      (fate-lsp--describe-paint 2 'fate-lsp-describe-title)
+      (if (string-search "NOT" (match-string 3))
+          (fate-lsp--describe-paint 3 face "  not started: ")
+        (fate-lsp--describe-paint 3 face "  ")
+        (fate-lsp--describe-paint 4 face)))
+    (dolist (label '("root" "positions" "restarts"))
+      (when (re-search-forward (format "   %s: " label) (pos-eol) t)
+        (fate-lsp--describe-label label)))))
+
+(defun fate-lsp--describe-gap (width)
+  "Return a gap up to the second column, after a first one WIDTH wide."
+  `(space :align-to ,(+ 4 (min width 60))))
+
+(defun fate-lsp--describe-rows (regexp faces)
+  "Dress the lines from point to the next empty one that match REGEXP.
+FACES are those of its groups; group 2 is the gap after the first column.
+Return how that gap is shown."
+  (let ((start (point)) (width 0))
+    (dolist (align '(nil t))
+      (goto-char start)
+      (while (not (or (eobp) (eolp)))
+        (when (looking-at regexp)
+          (if (not align)
+              (setq width (max width (- (match-end 1) (match-beginning 1))))
+            (seq-do-indexed (lambda (face i) (fate-lsp--describe-paint (1+ i) face)) faces)
+            (put-text-property (match-beginning 2) (match-end 2)
+                               'display (fate-lsp--describe-gap width))
+            (put-text-property (pos-bol) (pos-eol) 'line-prefix "  ")))
+        (forward-line)))
+    (fate-lsp--describe-gap width)))
+
+(defun fate-lsp--describe-features ()
+  "Dress the lines that say who provides each feature."
+  (let ((gap (fate-lsp--describe-rows "\\([a-z-]+\\)\\( +\\)\\(.*\\)" '(default default default))))
+    (save-excursion
+      (re-search-backward "^feature\\( +\\)provided")
+      (put-text-property (match-beginning 1) (match-end 1) 'display gap)))
+  (forward-line -1)
+  (while (not (looking-at "feature "))
+    (let ((mark (cond ((re-search-forward "no server$" (pos-eol) t) (propertize "  · " 'face 'shadow))
+                      ((re-search-forward "not implemented" (pos-eol) t) (propertize "  ○ " 'face 'warning))
+                      (t (propertize "  ✓ " 'face 'success)))))
+      (put-text-property (pos-bol) (pos-eol) 'line-prefix mark)
+      (if (string-search "✓" mark)
+          (progn (beginning-of-line)
+                 (while (re-search-forward "([a-z ]+)" (pos-eol) t)
+                   (fate-lsp--describe-paint
+                    0 (if (equal (match-string 0) "(disabled by config)") 'warning 'shadow))))
+        (put-text-property (pos-bol) (pos-eol) 'face 'shadow)))
+    (forward-line -1)))
+
+(defun fate-lsp--describe-dress ()
+  "Colour and align the report of the core in this buffer, and let it fold.
+Only text properties: the text stays what the core sent, to copy or search."
+  (goto-char (point-min))
+  (when (looking-at "\\(.*/\\)\\(.*\\)")
+    (fate-lsp--describe-paint 1 'shadow)
+    (fate-lsp--describe-paint 2 'fate-lsp-describe-title))
+  (forward-line)
+  (let (log)
+    (while (not (eobp))
+      (cond
+       ((looking-at "\\(--- \\)\\(.*?\\)\\(   (.*)\\| (last .*)\\|: none\\)?\n")
+        (setq log (string-match-p " log\\'" (match-string 2)))
+        (put-text-property (match-beginning 0) (match-end 0) 'face 'fate-lsp-describe-heading)
+        (put-text-property (match-beginning 1) (match-end 1) 'display "")
+        (fate-lsp--describe-paint 3 '(shadow fate-lsp-describe-heading))
+        (let ((title (match-string 2)))
+          (forward-line)
+          (save-excursion
+            (cond ((string-prefix-p "commands" title)
+                   (fate-lsp--describe-rows "\\([^ \n]+\\)\\(   \\)\\(\".*\"\\)?\\(.*\\)"
+                                            '(font-lock-constant-face default default shadow)))
+                  ((string-prefix-p "settings" title)
+                   (fate-lsp--describe-rows "\\(.+?\\)\\( = \\)\\(.*\\)\\(   \\[[^]\n]*\\]\\)$"
+                                            '(font-lock-property-name-face default font-lock-string-face shadow)))))))
+       (log
+        (put-text-property (pos-bol) (pos-eol) 'face
+                           (let ((case-fold-search nil))
+                             (cond ((re-search-forward "\\_<ERROR\\_>" (pos-eol) t) 'error)
+                                   ((re-search-forward "\\_<WARN\\(?:ING\\)?\\_>" (pos-eol) t) 'warning)
+                                   (t 'shadow))))
+        (forward-line))
+       ((looking-at "feature +provided by\n")
+        (put-text-property (match-beginning 0) (match-end 0) 'face 'fate-lsp-describe-heading)
+        (forward-line)
+        (save-excursion (fate-lsp--describe-features))
+        (forward-line))
+       (t
+        (cond ((looking-at "server ") (fate-lsp--describe-server))
+              ((looking-at "    root chosen by: ") (fate-lsp--describe-label "chosen by"))
+              ((looking-at "    not handled (.*?): ") (fate-lsp--describe-label "not handled"))
+              ((looking-at "    \\(adapter\\|says\\): ") (fate-lsp--describe-label (match-string 1)))
+              ((looking-at "\\(language: \\)\\(.*\\)\\(   version: .*\\)")
+               (fate-lsp--describe-paint 1 'shadow)
+               (fate-lsp--describe-paint 3 'shadow))
+              ((looking-at "\\(formatter: \\)\\(.*\\)")
+               (fate-lsp--describe-paint 1 'shadow)
+               (fate-lsp--describe-paint 2 'bold)))
+        (forward-line)))))
+  (setq-local outline-regexp "--- \\|feature +provided by$"
+              outline-level (lambda () 1)
+              outline-blank-line t
+              outline-minor-mode-cycle t
+              outline-minor-mode-use-buttons t)
+  (outline-minor-mode 1))
 
 (defun fate-lsp-describe ()
   "Show the servers, capabilities and server logs for the current buffer."
@@ -2366,7 +2519,7 @@ Done automatically when a settings file is saved from Emacs."
 ;;;###autoload
 (define-minor-mode fate-lsp-mode
   "Language server support that never blocks typing."
-  :lighter (:eval (fate-lsp--mode-line))
+  :lighter nil
   (let ((hooks '((before-change-functions . fate-lsp--before-change)
                  (after-change-functions . fate-lsp--after-change)
                  (post-command-hook . fate-lsp--post-command)

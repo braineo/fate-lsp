@@ -194,6 +194,83 @@ class Core(unittest.TestCase):
         done = self.wait(lambda m: m["m"] == "completion" and m["id"] == 9 and not m["incomplete"])
         self.assertEqual([i["label"] for i in done["items"]], ["pop_item", "println", "print"])
 
+    def type(self, text, line, column):
+        """Type TEXT a character at a time as Emacs reports it; return the column after it."""
+        for char in text:
+            self.change([line, column], [line, column], char)
+            column += len(char.encode())
+            self.complete(line, column)
+        return column
+
+    def complete(self, line, column):
+        self.ids += 1
+        self.send(m="complete", path=self.path, version=self.version, pos=[line, column], id=self.ids)
+
+    def completed(self, incomplete=False):
+        """The candidates for the latest request, by label."""
+        done = self.wait(lambda m: m["m"] == "completion" and m["id"] == self.ids and m["incomplete"] == incomplete)
+        self.assertTrue(done, "candidates arrive")
+        return {i["label"]: i for i in done["items"]}
+
+    def asked(self):
+        """The trigger kinds server two was asked for completion with, once it has read everything sent so far."""
+        self.assertTrue(self.ask("hover", [0, 0]))
+        return [m["params"]["context"]["triggerKind"] for m in self.logged("textDocument/completion", "two", timeout=0)]
+
+    def test_typing_a_word_does_not_restart_completion(self):
+        self.change([2, 0], [2, 0], "é ")  # its columns differ between the encodings
+        write(self.log + ".hold")
+        at = self.type("pri", 2, 3)
+        os.remove(self.log + ".hold")
+        items = self.completed()
+        # Asked at "p", narrowed to "pri"; the word still ends where "last" does.
+        self.assertEqual(list(items), ["println", "print"])
+        self.assertEqual((items["print"]["after"], items["print"].get("from")), (4, None))
+        self.assertEqual(self.asked(), [1])
+        self.assertEqual(self.logged("$/cancelRequest", timeout=0), [])
+        # The next characters need no server at all, and neither does deleting them.
+        at = self.type("ntl", 2, at)
+        self.assertEqual(list(self.completed()), ["println"])
+        self.change([2, at - 2], [2, at], "")
+        self.complete(2, at - 2)
+        self.assertEqual(list(self.completed()), ["println", "print"])
+        self.assertEqual(self.asked(), [1])
+        # Accepting still finds the server's item.
+        self.assertNotIn("error", self.ask("resolve", args={"label": "print"}))
+        # Back to where it was asked and before is another matter.
+        self.change([2, 3], [2, at - 2], "")
+        self.type("p", 2, 3)
+        self.assertEqual(list(self.completed()), ["pop_item", "println", "print"])
+        self.assertEqual(self.asked(), [1, 1])
+
+    def test_completion_restarts_for_another_word_or_text(self):
+        write(self.log + ".hold")
+        self.type("p", 2, 0)
+        self.change([0, 0], [0, 0], "x")  # the text the answer is about has changed
+        self.type("r", 2, 1)
+        self.type(" p", 2, 2)             # a new word
+        os.remove(self.log + ".hold")
+        self.assertEqual(list(self.completed()), ["pop_item", "println", "print"])
+        self.assertEqual(self.asked(), [1, 1, 1])
+        self.assertEqual(len(self.logged("$/cancelRequest", "two")), 2)
+
+    def test_incomplete_completion_is_asked_again_without_cancelling(self):
+        write(self.log + ".incomplete")
+        write(self.log + ".hold")
+        at = self.type("pri", 2, 0)
+        os.remove(self.log + ".hold")
+        self.assertEqual(list(self.completed(incomplete=True)), ["println", "print"])
+        # Asked again once for all that was typed meanwhile, then for each character.
+        self.assertEqual(self.asked(), [1, 3])
+        os.remove(self.log + ".incomplete")
+        at = self.type("n", 2, at)
+        self.assertEqual(list(self.completed()), ["println", "print"])
+        self.assertEqual(self.asked(), [1, 3, 3])
+        self.type("t", 2, at)
+        self.assertEqual(list(self.completed()), ["println", "print"])
+        self.assertEqual(self.asked(), [1, 3, 3])
+        self.assertEqual(self.logged("$/cancelRequest", timeout=0), [])
+
     def test_call_hierarchy(self):
         callers = self.ask("incoming-calls", [1, 8])["value"]
         self.assertEqual([(c["name"], c["line"], c["text"]) for c in callers],

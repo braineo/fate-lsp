@@ -54,7 +54,7 @@ The VS Code extensions for those add client-side logic of their own.
 |---|---|
 | Positions | UTF-8 when the server accepts it, UTF-16 otherwise |
 | Sync | incremental or full as the server asks; `didSave` with text when asked |
-| Completion | request on word characters and trigger characters, cancel the previous request, fuzzy match on `filterText`, order by match quality then `sortText`, resolve the selected item, apply additional edits (auto-import) after accepting, even when they arrive late |
+| Completion | request at the start of a word and on trigger characters, keep that request while the word is typed on and filter its answer, ask again when the list is incomplete, fuzzy match on `filterText`, order by match quality then `sortText`, resolve the selected item, apply additional edits (auto-import) after accepting, even when they arrive late |
 | Diagnostics | pushed and pulled; stale versions dropped; pull again on `workspace/diagnostic/refresh` and on `ServerCancelled` |
 | Several servers | hover, definitions, references, code actions, inlay hints and diagnostics are merged from all servers |
 | Capabilities | static and dynamic registration both honoured; only what is implemented is advertised |

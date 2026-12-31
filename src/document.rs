@@ -31,6 +31,11 @@ pub struct Document {
     pub sent_diagnostics: Vec<Diag>,
 }
 
+/// Whether `c` is part of an identifier.
+pub fn is_word(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
 impl Document {
     /// Whether the configuration lets `server` serve `feature` for this document.
     pub fn allows(&self, server: usize, feature: &str) -> bool {
@@ -103,7 +108,7 @@ impl Document {
         let mut start = end;
         while start > 0 {
             let c = self.text.char(start - 1);
-            if !(c.is_alphanumeric() || c == '_') {
+            if !is_word(c) {
                 break;
             }
             start -= 1;

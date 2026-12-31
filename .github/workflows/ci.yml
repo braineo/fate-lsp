@@ -13,13 +13,7 @@ jobs:
   check:
     runs-on: ubuntu-latest
     steps:
-      # Not actions/checkout: this repository uses SHA-256 objects, and that
-      # action failed to fetch the commit ("couldn't find remote ref").
-      - name: Checkout
-        run: |
-          git clone --quiet "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" .
-          git fetch --quiet origin "${{ github.ref }}"
-          git checkout --quiet FETCH_HEAD
+      - uses: actions/checkout@v4
 
       - uses: dtolnay/rust-toolchain@nightly
         with:

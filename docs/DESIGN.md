@@ -39,9 +39,8 @@ only the handling of already-parsed messages.
 | `digest.rs`     | LSP results to editor-shaped values: locations, edits, symbols.      |
 | `config.rs`     | Servers, languages, per-language feature filters.                    |
 
-Server-specific behaviour does not belong in any of these. When the first
-real quirk appears it gets its own module with fixed hook points (initialize
-options, URI schemes, result fix-ups).
+Server-specific behaviour does not belong in any of these. It goes in an
+adapter; see Server quirks.
 
 ## Rules
 
@@ -57,9 +56,9 @@ options, URI schemes, result fix-ups).
 - **Everything bound for Emacs is bounded.** Completion lists are filtered,
   sorted and truncated in the core. Server logs never leave the core unless
   asked for.
-- **Server quirks are data where possible.** Settings in `languages.toml`
-  take `${root}`, `${rootUri}`, `${rootName}` and `${null}`, which is all
-  ESLint needed.
+- **Server quirks are data where possible, an adapter otherwise.** Settings
+  in `languages.toml` take `${root}`, `${rootUri}`, `${rootName}` and
+  `${null}`. That covers ESLint in a single-root project and nothing more.
 - **Diagnostics are pulled after a pause.** For servers that only answer
   `textDocument/diagnostic`, the core asks 200 ms after the last edit and
   cancels requests for text that has since changed.
@@ -113,13 +112,13 @@ shows a popup from a local source before it can be judged.
 | ------------------------------------- | ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | 1. Typing never waits | Met | Nothing on the typing path waits: completion, diagnostics, ElDoc, inlay hints and edits are asynchronous. Floods are absorbed in the core. Xref, Imenu and the code action menu must return a value to Emacs, so those commands wait for their answer, up to `fate-lsp-sync-timeout`, interruptible with `C-g`. One bounded wait remains near typing: documentation for the selected candidate (0.3 s at most, abandoned on the next key). |
 | 2. Completion is on time | Met for timing, partly for quality | No debounce, stale rounds cancelled, answers shown per server as they land. Fuzzy matching in three tiers, `completionItem/resolve` for documentation and auto-import, text edits that start before the prefix. Missing: commit characters, insert/replace edits, per-character scoring. |
-| 3. Capabilities are explicit          | Mostly met                      | `fate-lsp-describe` shows state, static or dynamic source, config filters, unimplemented features and logs. Dynamic registration is honoured except for glob selectors. Not yet true: "commands say so instead of timing out", because no such commands exist yet. |
+| 3. Capabilities are explicit          | Mostly met                      | `fate-lsp-describe` shows state, static or dynamic source, config filters, unimplemented features and logs. Dynamic registration is honoured except for glob selectors. A command that is not on offer says so at once, and one that gets no answer says so after `fate-lsp-sync-timeout`. |
 | 4. Several servers is the normal case | Met | One code path. Verified with tsgo + ESLint, pyright + ruff, and servers with different position encodings in one buffer. Each request kind either merges all providers or takes the first in the language's list (`merged` in `session/requests.rs`). |
 | 5. Standard Emacs interfaces | Mostly met | capf, Flycheck, Flymake, ElDoc, Xref, Imenu. Popup refresh on arrival works only with Corfu and uses two of its internal functions. |
 
 ## Client design
 
-`fate-lsp-mode.el` is about 400 lines and holds no LSP knowledge: it never
+`fate-lsp-mode.el` is about 1200 lines and holds no LSP knowledge: it never
 sees a server name, a capability object, a URI or a UTF-16 offset. Per buffer
 it keeps a version counter, the last `buffer` message (servers, features,
 trigger characters), the latest completion answer and the latest diagnostics.
@@ -135,28 +134,209 @@ What is weak today:
 
 ## Server quirks
 
-So far every server difference was absorbed without naming a server in code.
-There is no server name in `src/` or in the client outside comments and tests.
+Decided: quirks live in Rust adapters inside the core. The Elisp client is
+like the VS Code core: it knows no server and no quirk.
 
-| Server     | What it needed                                               | Where it went                                                |
-| ---------- | ------------------------------------------------------------ | ------------------------------------------------------------ |
-| pyright    | a `didChangeConfiguration` before it analyses                | core, for every server (all mainstream clients send it)      |
-| tsgo       | diagnostics only on request                                  | core, generic pull diagnostics                               |
-| CSS server | offers completion only to snippet-capable clients            | core + client, generic snippet support                       |
-| ESLint     | its workspace folder in the settings, and an explicit `null` | `languages.toml`, via `${rootUri}`, `${rootName}`, `${null}` |
+Why this needs code at all: in lsp-mode 65 of 140 server clients use at least
+one code hook, and in nvim-lspconfig 133 of 435 configs contain a function.
+A static file describes about half of real servers.
 
-This covers quirks of two kinds: behaviour the protocol allows but few
-clients test, and settings a server insists on. It does not yet cover quirks
-that need code, and none has been attempted:
+### Where each kind goes
 
-- non-file URI schemes (`jdt://`, `deno:`, C# metadata),
-- servers that proxy for others (Vue),
-- custom requests and notifications (rust-analyzer macro expansion, Dart
-  closing labels),
-- result fix-ups.
+| Kind of quirk | Where |
+|---|---|
+| Command, arguments, fixed settings, root markers, feature filters | Configuration (data) |
+| Settings or initialization options that depend on the root or the file | Adapter. The core answers `workspace/configuration` per `scopeUri`. |
+| Project root that needs logic (Deno only with `deno.json`) | Adapter |
+| Custom requests and notifications from the server | Adapter, which turns them into generic messages for Emacs |
+| Commands the client must run (inside code actions and lenses) | Adapter |
+| Custom requests the user invokes (expand macro) | Adapter, offered to Emacs as a named command |
+| Server-held documents (`jdt:`, `deno:`, `csharp:`) | Adapter fetches; Emacs shows a read-only buffer named by the URI |
+| Result fix-ups, tolerated spec violations | Adapter, or generic code when every server benefits |
+| One server calling another (Vue) | Adapter |
 
-The plan for those is a `quirks` module with fixed hook points, selected by
-server name from configuration. It is a plan, not a proven design.
+### Rules
+
+- An adapter is selected by a name in the server's configuration, not by
+  matching the server's name in `session.rs`. A fork or a renamed server
+  (basedpyright, vtsls) reuses an adapter by naming it.
+- Adapters talk to Emacs only through generic, editor-shaped messages: show
+  status text, show text in a buffer, open a URL, ask a question, offer a
+  command, open a document by name. Adding a server adds no Elisp.
+- Behaviour that the protocol allows and several servers need (scoped
+  configuration, pull diagnostics, actions on save, `workspace/executeCommand`,
+  `workspace/textDocumentContent`) is generic core code, not an adapter.
+- A server without an adapter still gets every standard feature. Its unknown
+  requests are answered "method not found", its unknown notifications are
+  dropped, and both are listed by `fate-lsp-describe` so it is visible what
+  an adapter would have to handle.
+
+### Adapter interface
+
+An adapter is a Rust type with optional hooks (`src/adapter.rs`, one file
+per adapter under `src/adapter/`). A server without one uses the default of
+each. Built for rust-analyzer and ESLint.
+
+| Hook | Runs when | Example | Built |
+|---|---|---|---|
+| Root | a file is opened | Deno only with `deno.json` | no |
+| Initialize | before the server starts | command line and initialization options (jdtls data directory) | experimental capabilities only |
+| Settings | the server asks for configuration | the object the ESLint extension builds, per file | yes |
+| Server request | a non-standard request arrives | `eslint/openDoc`; Vue `tsserver/request` | yes |
+| Server notification | a non-standard notification arrives | `eslint/status`, `experimental/serverStatus` | yes |
+| Client command | an action or lens names a command the client runs | rust-analyzer run test, `java.apply.workspaceEdit` | no |
+| User commands | listed per buffer, run on demand | rust-analyzer expand macro, run what is at point | yes |
+| Document | a location has a non-file URI | `jdt:`, `kls:`, `deno:` | no |
+| Fix-up | a result is converted | rust-analyzer completion labels | no |
+
+Messages an adapter may send to Emacs, and nothing else: status (text and
+severity per server), show text (title, text, language), open URL, go to a
+place, ask (question and choices, answered back), run a command line with
+`compile` (only as a choice the user made). Not built: open a server-held
+document by name.
+
+What an adapter encodes about its server is checked against the server's VS
+Code extension, its source, or live traffic, and the file says which and at
+what version. Nothing is written from memory.
+
+**Commands.** The `buffer` message lists the commands on offer for that
+buffer: adapter commands and the server's `executeCommandProvider` list, each
+with an id, a title and what it needs (nothing, position, range). Emacs keeps
+the list buffer-locally, offers `fate-lsp-run-command` over it, defines an
+`M-x` command per id in one generic loop, and gives `(fate-lsp-command ID)`
+for key bindings. Nothing is added to a major mode by fate-lsp.
+
+**Order.** rust-analyzer and ESLint are done. Next jdtls, the heaviest (computed
+command line, `jdt:` documents, client commands that ask questions, status
+notifications). The fwcd Kotlin server needs a small one (`kls:` documents,
+a storage path). GraphQL and Tailwind need none if three generic things
+exist: a root condition "a `package.json` up the tree depends on X", "start
+only when the root file exists", and preferring `node_modules/.bin`.
+
+**One formatter per language.** When more than one server can format a
+buffer and none is chosen, fate-lsp asks once and saves the answer in the
+Emacs option `fate-lsp-formatters`: with Customize for the user, or in
+`.dir-locals.el` for the project. `editor.defaultFormatter`
+from `.vscode/settings.json` is honoured where a server definition names the
+VS Code extension it corresponds to, and ignored otherwise. Formatters that
+are not language servers (Prettier) are out of scope; format on save is off
+by default so it does not compete with them. This replaces "first in the list wins".
+
+### Not built: raw requests from Elisp
+
+A way for Elisp to send and receive arbitrary server methods would let users
+support a server's extras without a rebuild. It is left out on purpose: it
+puts UTF-16 positions and raw payloads into Elisp, it is a public interface
+that must then stay stable, and quirks would collect there instead of in
+adapters. Add it when a concrete server needs it and an adapter is not
+practical; it is one message in each direction.
+
+## Settings
+
+Layers and per-file answers are built (`settings.rs`); schemas and writing
+settings are not.
+
+- **Written as JSON with VS Code's setting keys**
+  (`"python.analysis.typeCheckingMode": "strict"`), so server documentation
+  can be copied as it is. The core turns dotted keys into the object a server
+  asks for and resolves them per file.
+- **Layers**, later ones winning: `settings` in the server definition,
+  `~/.config/fate-lsp/settings.json`, then `.vscode/settings.json` in each
+  directory from the project root down to the file. Comments and trailing
+  commas are accepted; `"[language]"` blocks are ignored for now.
+- **No project file of fate-lsp's own, and no server settings in
+  dir-locals.** To keep the number of layers down.
+- **Schemas are a URL per server** in the server's configuration (`schema =`),
+  with a remote default and any URL or `file://` path as an override. When a
+  settings file is open, the core passes the URLs of that project's servers
+  to the JSON language server, which fetches them itself. The core never
+  downloads and never interprets a schema; unknown keys are marked in the
+  buffer by the JSON server.
+- **`fate-lsp-describe` shows the settings sent to each server** for the
+  current file, and the layer each value came from.
+
+Not built: the `schema` field and the association with the JSON server (open:
+a default URL per server, since VS Code manifests are not schemas and
+nlsp-settings.nvim covers only some servers; whether the standalone JSON
+server combines several schemas for one file).
+
+## Project roots
+
+Built (`config::find_root`). A server's root is the directory holding its own project file. Per file and
+per server:
+
+1. **Boundary**: the nearest directory upward containing `.git`, as a
+   directory or a file, so a submodule is its own repository. Nothing is
+   searched above it.
+2. **Pinned root**: if the user pinned a root that contains the file, use it.
+3. **Markers**: search from the file up to the boundary for the server's
+   marker files and take the nearest or the outermost, as its definition says.
+4. **Fallback**: the repository root.
+5. **Required**: a server marked as needing its config file does not start
+   without one.
+
+One process per server and root. Sharing a process across repositories
+through workspace folders is left for later.
+
+| Server | Markers | Direction |
+|---|---|---|
+| gopls | `go.work`, `go.mod` | nearest |
+| pyright, ruff | `pyproject.toml`, `pyrightconfig.json`, `setup.py` | nearest |
+| rust-analyzer | `Cargo.toml` | outermost |
+| TypeScript, ESLint | `package.json` | outermost |
+| jdtls, Kotlin | `settings.gradle`, `settings.gradle.kts` | outermost |
+| clangd, CSS | none | repository root |
+| Tailwind, GraphQL | their config file | nearest, required |
+
+Run in a live Emacs session on a single-package TypeScript project with
+Python beside it: no marker file or override was needed. Traced by hand only
+for Go in a subfolder with submodules.
+
+`fate-lsp-describe` shows each server's root and the step that chose it.
+There is never a prompt.
+
+## Emacs-only project configuration
+
+What VS Code has no use for lives in `.dir-locals.el`, with paths relative
+to the repository root:
+
+- subfolders that are roots for every server, and a root per server
+  (`fate-lsp-roots`, `fate-lsp-server-roots`);
+- the formatter per major mode, written when the user answers the question
+  (`fate-lsp-formatters`);
+- servers switched off. Not built.
+
+Each variable needs a `safe-local-variable` declaration, since a cloned
+repository can set it. Server settings do not go here.
+
+## Questions from a server
+
+Decided; not built. Today `window/showMessageRequest` is answered "dismissed"
+without asking. The message it needs exists: an adapter's question already
+goes to Emacs as `ask` and comes back as `answer`.
+
+A question is asked with `completing-read`, as Eglot does, once Emacs has
+been idle for about half a second, so the prompt does not open in the middle
+of a word.
+Every question gets exactly one reply: the chosen option, or `null` when the
+prompt is cancelled, so the server is never left waiting. A server that
+still needs the answer asks again. No queue, no mode-line marker.
+
+## Remote files
+
+Decided: not supported for now. The design leaves it cheap to add, because
+Emacs and the core exchange lines over stdio: the core runs on the remote
+host (`ssh host fate-lsp`), where its root search, settings files and file
+watching work unchanged, and Emacs adds and strips the Tramp prefix.
+
+Two things keep it cheap, both in the client: paths go through one pair of
+functions between `buffer-file-name` and the wire, and nothing outside the
+transport assumes there is exactly one core process. Until remote support
+exists, the mode should not start in a remote buffer; that check is not
+built.
+
+Not covered by this: a server in a container with the files outside it,
+which needs path mapping per server.
 
 ## Adding things
 
@@ -165,6 +345,7 @@ server name from configuration. It is a plan, not a proven design.
 | A server or language                                     | An entry in `languages.toml` or the user file. No code.                                                                                                             |
 | A server with unusual settings                           | The same, with placeholders. No code.                                                                                                                               |
 | A second server for a language, limited to some features | `only` / `except` in the language entry. No code.                                                                                                                   |
+| A server's own requests, settings shape or commands | An adapter: a file under `src/adapter/`, a line in `adapter::by_name`, and `adapter = "NAME"` in the server's definition. No Elisp. |
 | An LSP feature | A row in `caps.rs`, a parameter case and a digest case in `session/requests.rs`, and the Emacs function that shows the result. No new message types. |
 
 Features that are not request and answer (semantic tokens with deltas, watched
@@ -172,27 +353,47 @@ files, code lens refresh) still need their own state in the session.
 
 ## Open design decisions
 
-These should be settled before the features that depend on them, because
-each one shapes several features at once:
+Blocking the next work:
 
-1. **Server requests that need the user** (`showMessageRequest`,
-   `showDocument`): the same waiting-on-Emacs mechanism that
-   `workspace/applyEdit` now uses.
-2. **Quirk hooks**, before the first server that needs code.
-3. **Completion frontends**: a refresh mechanism that does not rely on Corfu
-   internals.
+Nothing.
 
-Settled since: the generic request path with a per-kind merge policy, and
-edits (digested by the core, applied by Emacs, version-checked, answered
-back for `workspace/applyEdit`).
+Settled by default, to revisit if they prove wrong:
+
+- Popup refresh stays Corfu-specific behind `fate-lsp-completion-ready-hook`.
+- Each adapter says whether its server-held documents need `didOpen`; a
+  short, interruptible wait when Xref jumps to one is accepted.
+- The median latency budget is to be measured against Emacs with Corfu and a
+  local completion source, so that both sides draw a popup.
+- Installing servers is out of scope; the report names a missing command.
+
+Reviewed and accepted by the user as built: when several servers answer,
+hover shows every answer in configured order; definition and its relatives,
+references, symbols, highlights, code actions, inlay hints, completion and
+diagnostics are merged; rename, signature help and document symbols take the
+first server that offers them; formatting uses the one chosen server. Merged
+locations must have duplicates removed, so that two servers naming the same
+place still jump straight there.
+
+Built, not yet reviewed by the user: the edit protocol (digested by the core,
+applied by Emacs, refused when the document has moved on, answered back for
+`workspace/applyEdit`).
 
 ## Roadmap
 
 1. Done: lifecycle with restart and shutdown, sync, completion (fuzzy,
    snippets, resolve, auto-import), pushed and pulled diagnostics, capability
    registry and report, multi-server routing with filters, hover, signature
-   help, navigation, symbols, rename, formatting, code actions, workspace
-   edits, inlay hints. Checked against VS Code in [VSCODE.md](VSCODE.md).
-2. Next: the "Missing" list in [VSCODE.md](VSCODE.md), starting with watched
-   files and file operations in workspace edits.
-3. Later: glob document selectors, server quirk adapters, remote files.
+   help, navigation, symbols, rename, formatting and format on save, code
+   actions, workspace edits with file operations, inlay hints, document
+   highlight, watched files. Checked against VS Code in [VSCODE.md](VSCODE.md).
+2. Done since: configuration answered per `scopeUri`, settings from files,
+   a project root per server, server commands, the adapter interface with
+   rust-analyzer and ESLint.
+3. Next, in this order: questions from a server (`window/showMessageRequest`
+   through `completing-read`); the adapter hooks not built yet (root,
+   initialize, client command, document, fix-up), driven by jdtls and then
+   Kotlin; servers switched off per project; no start in remote buffers; a
+   schema URL per server. Debugging a runnable needs a debugger client and
+   is not planned here. Then the rest of the "Missing" list in
+   [VSCODE.md](VSCODE.md).
+4. Later: glob document selectors, remote files.

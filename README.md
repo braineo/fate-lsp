@@ -208,6 +208,22 @@ a server definition names that extension (`vscode-extension = "..."`); one
 that names something that is not a language server here, such as Prettier,
 is ignored.
 
+## Working on fate-lsp
+
+Needs a nightly Rust toolchain (edition 2024 and a few recent library
+functions), Emacs 29.1 or later, and Python 3. `make` formats, lints
+(clippy with warnings as errors, and `typos`) and runs the tests below.
+[docs/DESIGN.md](docs/DESIGN.md) explains the structure, says what is built
+and what is not, and ends with the order of the next work.
+
+Two rules that are not in the code:
+
+- What is encoded about a server (ids, argument shapes, request names,
+  settings) is checked against its VS Code extension, its source or live
+  traffic, never written from memory.
+- A change a person would see is run in a real Emacs frame with
+  `tests/live.py` before it is called done.
+
 ## Tests
 
     ./tests/run.sh

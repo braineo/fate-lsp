@@ -48,6 +48,16 @@ fn position(p: (u32, u32)) -> Value {
     json!({"line": p.0, "character": p.1})
 }
 
+/// What a server is told about formatting: Emacs's options without the
+/// name of the server it chose.
+fn format_options(args: &Value) -> Value {
+    let mut options = args.clone();
+    if let Some(map) = options.as_object_mut() {
+        map.remove("server");
+    }
+    options
+}
+
 /// Errors that mean "this answer is no longer wanted", not "something broke".
 fn is_cancellation(error: &Value) -> bool {
     matches!(error["code"].as_i64(), Some(-32800 | -32801 | -32802))
@@ -92,7 +102,7 @@ impl Session {
         if matches!(kind.as_str(), "formatting" | "range-formatting" | "formatters") {
             let feature = if kind == "formatters" { "formatting" } else { kind.as_str() };
             let (language, candidates) = (doc.language.clone(), self.providers(doc, feature).iter().map(|p| p.0).collect::<Vec<_>>());
-            match self.formatter(&path, &language, &candidates, kind == "formatters") {
+            match self.formatter(&path, &language, &candidates, args["server"].as_str(), kind == "formatters") {
                 Ok(server) => formatter = server,
                 Err(Ok(choice)) => return self.finish(id, choice),
                 Err(Err(problem)) => return self.fail(id, problem),
@@ -128,9 +138,9 @@ impl Session {
             match kind.as_str() {
                 "document-symbol" => {}
                 "workspace-symbol" => params = json!({"query": args["query"].as_str().unwrap_or_default()}),
-                "formatting" => params["options"] = args.clone(),
+                "formatting" => params["options"] = format_options(&args),
                 "range-formatting" => {
-                    params["options"] = args.clone();
+                    params["options"] = format_options(&args);
                     params["range"] = range;
                 }
                 "inlay-hint" => params["range"] = range,
@@ -169,31 +179,29 @@ impl Session {
         self.start_job(id, kind, path, args, method, requests);
     }
 
-    /// The server that formats `path`, out of `candidates`. `Err(Ok(..))` asks
-    /// Emacs to let the user choose; `Err(Err(..))` says why nobody will.
+    /// The server that formats `path`, out of `candidates`. `chosen` is the
+    /// one Emacs is configured with, if any. `Err(Ok(..))` asks Emacs to let
+    /// the user choose; `Err(Err(..))` says why nobody will format.
     /// With `ask`, the choice is offered even when it is already made.
-    pub(super) fn formatter(&mut self, path: &str, language: &str, candidates: &[usize], ask: bool) -> Result<Option<usize>, Result<Value, String>> {
+    pub(super) fn formatter(&mut self, path: &str, language: &str, candidates: &[usize], chosen: Option<&str>, ask: bool) -> Result<Option<usize>, Result<Value, String>> {
         let Some(first) = candidates.first() else { return Ok(None) }; // reported as "no server provides"
-        let tree = self.settings_tree(*first, Some(path));
-        let key = format!("fate-lsp.formatter.{language}");
         let names: Vec<&str> = candidates.iter().map(|id| self.servers[*id].name.as_str()).collect();
-        let chosen = tree["fate-lsp"]["formatter"][language].as_str();
-        let choice = Err(Ok(json!({"choose": {"key": key, "options": names, "current": chosen, "language": language}})));
+        let choice = Err(Ok(json!({"choose": {"options": names, "current": chosen, "language": language}})));
         if ask {
             return choice;
         }
         if let Some(name) = chosen {
             let found = candidates.iter().find(|id| self.servers[**id].name == name);
-            return found.map(|id| Some(*id)).ok_or_else(|| Err(format!("\"{key}\" is \"{name}\", which does not offer formatting here; the servers that do: {}", names.join(", "))));
+            return found.map(|id| Some(*id)).ok_or_else(|| Err(format!("the formatter is set to \"{name}\", which does not offer formatting here; the servers that do: {}", names.join(", "))));
         }
         // VS Code's own setting, for projects that are already set up for it.
+        // One that names something else (Prettier is not a language server) is ignored.
+        let tree = self.settings_tree(*first, Some(path));
         let block = &tree[format!("[{language}]")]["editor"]["defaultFormatter"];
-        let extension = block.as_str().or(tree["editor"]["defaultFormatter"].as_str());
-        if let Some(extension) = extension {
-            let found = candidates.iter().find(|id| self.servers[**id].config.vscode_extension.as_deref() == Some(extension));
-            return found.map(|id| Some(*id)).ok_or_else(|| {
-                Err(format!("this project formats {language} with {extension} (editor.defaultFormatter), which is not one of the language servers here; set \"{key}\" to use one of: {}", names.join(", ")))
-            });
+        if let Some(extension) = block.as_str().or(tree["editor"]["defaultFormatter"].as_str()) {
+            if let Some(id) = candidates.iter().find(|id| self.servers[**id].config.vscode_extension.as_deref() == Some(extension)) {
+                return Ok(Some(*id));
+            }
         }
         if candidates.len() == 1 { Ok(Some(*first)) } else { choice }
     }

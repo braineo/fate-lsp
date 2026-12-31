@@ -161,42 +161,28 @@ class Core(unittest.TestCase):
         self.assertEqual([(m["start"], m["end"]) for m in marks], [([0, 4], [0, 11]), ([1, 6], [1, 13]), ([1, 18], [1, 25])])
         self.assertEqual(len(self.logged("textDocument/documentHighlight")), 2)
 
-    def format(self):
-        return self.ask("formatting", args={"tabSize": 4, "insertSpaces": True})
+    def format(self, **more):
+        return self.ask("formatting", args=dict({"tabSize": 4, "insertSpaces": True}, **more))
 
-    def formatted_by(self):
-        return self.format()["value"]["changes"][0]["edits"][0]["text"].strip().removeprefix("// formatted by ")
+    def formatted_by(self, **more):
+        return self.format(**more)["value"]["changes"][0]["edits"][0]["text"].strip().removeprefix("// formatted by ")
 
-    def test_formatter_is_asked_for_then_remembered(self):
-        # Two servers can format and nothing is chosen: neither is asked, the user is.
-        choice = {"choose": {"key": "fate-lsp.formatter.fake", "options": ["one", "two"], "current": None, "language": "fake"}}
+    def test_formatter_is_asked_for_or_named_by_emacs(self):
+        # Two servers can format and none is named: neither is asked, the user is.
+        choice = {"choose": {"options": ["one", "two"], "current": None, "language": "fake"}}
         self.assertEqual(self.format()["value"], choice)
         self.assertEqual(self.logged("textDocument/formatting", timeout=0.2), [])
-        # The answer is saved in the project file, next to what was there, and used from then on.
-        project = os.path.join(self.dir, ".fate-lsp.json")
-        write(project, '{"py.mode": "mine"}')
-        self.send(m="set-setting", path=self.path, scope="project", key="fate-lsp.formatter.fake", value="two")
-        self.assertEqual(self.formatted_by(), "two")
-        with open(project) as f:
-            self.assertEqual(json.load(f), {"py.mode": "mine", "fate-lsp.formatter.fake": "two"})
+        # Emacs names the server it is configured with; only that one formats,
+        # and it is not told about the choice.
+        self.assertEqual(self.formatted_by(server="two"), "two")
         self.assertEqual(self.logged("textDocument/formatting", "one", timeout=0.2), [])
-        # Range formatting follows the same choice; the chooser can be reopened.
-        self.assertEqual(self.ask("formatters")["value"]["choose"]["current"], "two")
-        # The choice itself is not sent to servers.
-        self.assertEqual(self.config("fate-lsp py.mode"), [{}, "mine"])
-
-    def test_formatter_saved_for_the_user(self):
-        self.send(m="set-setting", path=self.path, scope="user", key="fate-lsp.formatter.fake", value="one")
-        self.assertEqual(self.formatted_by(), "one")
-        with open(self.user_settings) as f:
-            self.assertEqual(json.load(f), {"fate-lsp.formatter.fake": "one"})
-        # A file with comments is not rewritten; the user is told what to add.
-        write(self.user_settings, '{\n  // my notes\n}')
-        self.send(m="set-setting", path=self.path, scope="user", key="fate-lsp.formatter.fake", value="two")
-        told = self.wait(lambda m: m["m"] == "message" and "could not save" in m["text"])
-        self.assertIn('add this line to it yourself: "fate-lsp.formatter.fake": "two"', told["text"])
-        with open(self.user_settings) as f:
-            self.assertEqual(f.read(), '{\n  // my notes\n}')
+        self.assertEqual(self.logged("textDocument/formatting", "two")[-1]["params"]["options"], {"tabSize": 4, "insertSpaces": True})
+        # The chooser can be reopened and knows the current one.
+        self.assertEqual(self.ask("formatters", args={"server": "two"})["value"]["choose"]["current"], "two")
+        # Naming a server that cannot format here is an error, not a fallback.
+        self.assertIn("which does not offer formatting here", self.format(server="gone")["error"])
+        self.send(m="describe", path=self.path, formatter="one")
+        self.assertIn("\nformatter: one\n", self.wait(lambda m: m["m"] == "describe")["text"])
 
     def test_vscode_default_formatter(self):
         os.makedirs(os.path.join(self.dir, ".vscode"))
@@ -204,19 +190,11 @@ class Core(unittest.TestCase):
         # The project's VS Code setting names server two's extension.
         write(vscode, '{"editor.defaultFormatter": "vendor.one", "[fake]": {"editor.defaultFormatter": "vendor.two"}}')
         self.assertEqual(self.formatted_by(), "two")
-        # A formatter that is not a language server here is not silently replaced.
+        # Emacs's own choice wins over the project's VS Code setting.
+        self.assertEqual(self.formatted_by(server="one"), "one")
+        # A formatter that is not a language server here is ignored: the user is asked.
         write(vscode, '{"editor.defaultFormatter": "esbenp.prettier-vscode"}')
-        problem = self.format()["error"]
-        self.assertIn("esbenp.prettier-vscode", problem)
-        self.assertIn('set "fate-lsp.formatter.fake" to use one of: one, two', problem)
-        # The user's own choice wins over the project's VS Code setting.
-        write(self.user_settings, '{"fate-lsp.formatter.fake": "one"}')
-        self.assertEqual(self.formatted_by(), "one")
-        self.send(m="describe", path=self.path)
-        self.assertIn("\nformatter: one\n", self.wait(lambda m: m["m"] == "describe")["text"])
-        # Naming a server that cannot format here is an error, not a fallback.
-        write(self.user_settings, '{"fate-lsp.formatter.fake": "gone"}')
-        self.assertIn('which does not offer formatting here', self.format()["error"])
+        self.assertIn("choose", self.format()["value"])
 
     def test_crashed_server_is_restarted(self):
         self.ask("code-action", [0, 0], [0, 0])
@@ -237,26 +215,26 @@ class Core(unittest.TestCase):
     def test_settings_layers_per_file(self):
         sub = os.path.join(self.dir, "pkg", "b.fake")
         os.makedirs(os.path.join(self.dir, ".vscode"))
-        os.makedirs(os.path.dirname(sub))
+        os.makedirs(os.path.join(self.dir, "pkg/.vscode"))
         write(self.user_settings, '{"py.mode": "user", "py.user": 1}')
         write(os.path.join(self.dir, ".vscode/settings.json"), '{\n  // VS Code allows comments\n  "py.mode": "vscode",\n  "[fake]": {"editor.tabSize": 2},\n}')
-        write(os.path.join(self.dir, "pkg/.fate-lsp.json"), '{"py.mode": "package", "py.where": "${workspaceFolder}"}')
+        write(os.path.join(self.dir, "pkg/.vscode/settings.json"), '{"py.mode": "package", "py.where": "${workspaceFolder}"}')
         # A file at the root: server definition < user file < .vscode/settings.json.
         self.assertEqual(self.config("py.mode py.base py.user root nothing.here"), ["vscode", "default of one", 1, self.dir, None])
-        # A file in a package also gets that package's project file.
+        # A file in a package also gets that package's settings.
         write(sub, "x\n")
         self.open(sub, "x\n")
         self.assertEqual(self.config("py"), [{"base": "default of one", "mode": "package", "user": 1, "where": self.dir}])
-        # The buffer's Emacs variable wins over every file.
-        self.open(sub, "x\n", settings={"py.mode": "emacs"})
-        self.assertEqual(self.config("py.mode"), ["emacs"])
         # The report names the layer each value came from.
         self.send(m="describe", path=sub)
         report = self.wait(lambda m: m["m"] == "describe")["text"]
-        self.assertIn('py.mode = "emacs"   [fate-lsp-settings]', report)
+        self.assertIn('py.mode = "package"   [%s]' % os.path.join(self.dir, "pkg/.vscode/settings.json"), report)
         self.assertIn('py.user = 1   [%s]' % self.user_settings, report)
-        self.assertIn('py.where = "%s"   [%s]' % (self.dir, os.path.join(self.dir, "pkg/.fate-lsp.json")), report)
         self.assertIn('py.base = "default of one"   [server definition of one]', report)
+        # fate-lsp's own project file is no longer a layer.
+        write(os.path.join(self.dir, "pkg/.fate-lsp.json"), '{"py.mode": "ignored"}')
+        self.send(m="settings-changed")
+        self.assertEqual(self.config("py.mode"), ["package"])
 
     def test_settings_are_reread_and_servers_told(self):
         self.assertEqual(self.config("py.mode"), ["default"])

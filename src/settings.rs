@@ -2,12 +2,11 @@
 //! JSON whose top-level keys are dotted paths
 //! (`"python.analysis.typeCheckingMode": "strict"`).
 //!
-//! Several layers are merged per file, later ones winning:
+//! Three layers are merged per file, later ones winning:
 //!   1. the `settings` of the server definition
 //!   2. the user file, `$XDG_CONFIG_HOME/fate-lsp/settings.json`
 //!   3. `.vscode/settings.json`, from the project root down to the file
-//!   4. `.fate-lsp.json`, likewise
-//!   5. the Emacs variable `fate-lsp-settings` of the buffer
+//! The core only reads these files.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -15,7 +14,6 @@ use std::time::SystemTime;
 
 use serde_json::{Map, Value};
 
-pub const PROJECT_FILE: &str = ".fate-lsp.json";
 pub const VSCODE_FILE: &str = ".vscode/settings.json";
 
 pub struct Layer {
@@ -58,27 +56,9 @@ pub fn expand(flat: &Value) -> Value {
 /// `tree` without what only the editor reads.
 pub fn for_server(mut tree: Value) -> Value {
     if let Some(map) = tree.as_object_mut() {
-        map.retain(|key, _| !key.starts_with('[') && key != "fate-lsp");
+        map.retain(|key, _| !key.starts_with('['));
     }
     tree
-}
-
-/// Set the top-level `key` of the settings file at `path`, creating it if
-/// needed. A file with comments is left alone: rewriting would drop them.
-pub fn write_key(path: &Path, key: &str, value: &Value) -> Result<(), String> {
-    let text = match std::fs::read_to_string(path) {
-        Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => "{}".to_string(),
-        Err(e) => return Err(e.to_string()),
-    };
-    let entry = format!("{}: {value}", Value::from(key));
-    let mut parsed: Value = serde_json::from_str(&text).map_err(|_| format!("{} has comments or is not plain JSON; add this line to it yourself: {entry}", path.display()))?;
-    parsed.as_object_mut().ok_or("the file is not a JSON object")?.insert(key.to_string(), value.clone());
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    }
-    let pretty = serde_json::to_string_pretty(&parsed).map_err(|e| e.to_string())?;
-    std::fs::write(path, pretty + "\n").map_err(|e| e.to_string())
 }
 
 pub fn user_file() -> Option<PathBuf> {
@@ -171,11 +151,6 @@ impl Files {
         self.cache.get(path).map(|(_, parsed)| parsed)
     }
 
-    /// Forget what was read: a file was just written by the core itself.
-    pub fn forget(&mut self) {
-        self.cache.clear();
-    }
-
     /// The file layers that apply to `file` (or to the root itself) in a
     /// project at `root`, in merge order. Broken files are reported in `errors`.
     pub fn layers(&mut self, root: &Path, file: Option<&Path>, errors: &mut Vec<String>) -> Vec<Layer> {
@@ -185,7 +160,7 @@ impl Files {
             dirs.push(root);
         }
         dirs.reverse();
-        let candidates = user_file().into_iter().chain([VSCODE_FILE, PROJECT_FILE].into_iter().flat_map(|name| dirs.iter().map(move |d| d.join(name))));
+        let candidates = user_file().into_iter().chain(dirs.iter().map(|d| d.join(VSCODE_FILE)));
         let mut layers = vec![];
         for path in candidates {
             match self.read(&path) {
@@ -234,22 +209,10 @@ mod tests {
     }
 
     #[test]
-    fn language_blocks_and_writing() {
+    fn language_blocks() {
         let tree = expand(&json!({"editor.defaultFormatter": "a.b", "[x][y]": {"editor.defaultFormatter": "c.d"}}));
         assert_eq!(tree["[y]"]["editor"]["defaultFormatter"], "c.d");
         assert_eq!(for_server(tree), json!({"editor": {"defaultFormatter": "a.b"}}));
-
-        let dir = std::env::temp_dir().join(format!("fate-lsp-settings-{}", std::process::id()));
-        let file = dir.join("deep/settings.json");
-        write_key(&file, "fate-lsp.formatter.x", &json!("one")).unwrap();
-        std::fs::write(&file, "{\"zebra\": 1, \"apple\": 2}").unwrap();
-        write_key(&file, "fate-lsp.formatter.x", &json!("two")).unwrap();
-        // Existing keys keep their order; the new one is added.
-        assert_eq!(std::fs::read_to_string(&file).unwrap(), "{\n  \"zebra\": 1,\n  \"apple\": 2,\n  \"fate-lsp.formatter.x\": \"two\"\n}\n");
-        std::fs::write(&file, "{ // mine\n}").unwrap();
-        assert!(write_key(&file, "k", &json!(1)).unwrap_err().contains("add this line to it yourself: \"k\": 1"));
-        assert_eq!(std::fs::read_to_string(&file).unwrap(), "{ // mine\n}");
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

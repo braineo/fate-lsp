@@ -10,23 +10,19 @@ pub type Pos = (u32, u32);
 #[derive(Deserialize, Debug)]
 #[serde(tag = "m", rename_all = "kebab-case")]
 pub enum FromEmacs {
-    Open {
-        path: String,
-        text: String,
-        /// The buffer's `fate-lsp-settings`, the last settings layer.
-        #[serde(default)]
-        settings: Value,
-    },
-    /// Write one setting to the user file (`scope` "user") or to the
-    /// project file of the project `path` is in (`scope` "project").
-    SetSetting { path: String, scope: String, key: String, value: Value },
+    Open { path: String, text: String },
     /// Settings files changed: re-read them and tell the servers.
     SettingsChanged,
     Change { path: String, version: i32, start: Pos, end: Pos, text: String },
     Close { path: String },
     Save { path: String },
     Complete { path: String, version: i32, pos: Pos, id: u64 },
-    Describe { path: String },
+    Describe {
+        path: String,
+        /// The server Emacs is configured to format this buffer with.
+        #[serde(default)]
+        formatter: Option<String>,
+    },
     /// Ask for a result; answered by a `result` message with the same id.
     Request {
         id: u64,
@@ -78,6 +74,8 @@ pub struct Diag {
 pub struct ServerInfo {
     pub name: String,
     pub state: &'static str,
+    /// The project root this server was started for.
+    pub root: String,
 }
 
 #[derive(Serialize, Debug, Clone, PartialEq)]

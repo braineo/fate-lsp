@@ -84,29 +84,28 @@ documentation can be copied as it is:
 They are merged per file, later layers winning:
 
 1. `settings` in the server definition (`languages.toml`)
-2. `~/.config/fate-lsp/settings.json`
-3. `.vscode/settings.json`, from the project root down to the file (read, never written; comments allowed)
-4. `.fate-lsp.json`, likewise
-5. the Emacs variable `fate-lsp-settings`, for computed values; it can be set per directory
+2. `~/.config/fate-lsp/settings.json`, for all your projects
+3. `.vscode/settings.json`, from the project root down to the file (comments allowed)
 
-A package inside a repository can therefore have its own settings.
-`M-x fate-lsp-describe` lists what each server is sent for the current file
-and which layer each value came from. Saving a settings file from Emacs
-tells the servers; after editing one elsewhere, run
-`M-x fate-lsp-reload-settings`. Strings may use `${workspaceFolder}`.
+fate-lsp only reads these files. A package inside a repository can have its
+own `.vscode/settings.json`. `M-x fate-lsp-describe` lists what each server
+is sent for the current file and which layer each value came from. Saving a
+settings file from Emacs tells the servers, and so does a change to
+`.vscode/settings.json` made elsewhere; after editing the user file outside
+Emacs, run `M-x fate-lsp-reload-settings`. Strings may use
+`${workspaceFolder}`.
 
 ### Choosing a formatter
 
 One server formats a buffer. When several can and none is chosen,
-`fate-lsp-format-buffer` (and format on save) asks once, then saves the
-answer as `"fate-lsp.formatter.<language>": "<server>"` in `.fate-lsp.json`
-of the project or in your user file, as you choose. `M-x
-fate-lsp-choose-formatter` changes it. A project's
-`editor.defaultFormatter` in `.vscode/settings.json` is honoured when a
-server definition names that extension (`vscode-extension = "..."`); if it
-names something that is not a language server here, such as Prettier,
-formatting says so and does nothing. A settings file with comments is never
-rewritten: you are shown the line to add.
+`fate-lsp-format-buffer` (and format on save) asks once and saves the answer
+in the Emacs option `fate-lsp-formatters` (major mode to server name): with
+Customize for all your projects, or in the project's `.dir-locals.el`, as
+you choose. `M-x fate-lsp-choose-formatter` changes it. Without a choice, a
+project's `editor.defaultFormatter` in `.vscode/settings.json` is used when
+a server definition names that extension (`vscode-extension = "..."`); one
+that names something that is not a language server here, such as Prettier,
+is ignored.
 
 ## Tests
 

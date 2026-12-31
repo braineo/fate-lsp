@@ -79,12 +79,12 @@ The VS Code extensions for those add client-side logic of their own.
 | Noisy servers | every `$/progress` and message reaches the UI thread | coalesced in the core; logs stay out of Emacs |
 | Completion filtering | in the editor, on the full list | in the core; Emacs receives at most 100 ranked items |
 | Completion order when a server gives many items one `sortText` | by label | shortest name first, so `documents` comes before `document_by_path` after typing `docu` |
-| Formatter with several servers | asks which formatter and saves it as `editor.defaultFormatter` | the same: asks once, saves `fate-lsp.formatter.<language>` for the project or the user; reads `editor.defaultFormatter`. Formatters that are not language servers (Prettier) are reported, not replaced |
+| Formatter with several servers | asks which formatter and saves it as `editor.defaultFormatter` | asks once and saves it in the Emacs option `fate-lsp-formatters`, through Customize or the project's `.dir-locals.el`; reads `editor.defaultFormatter` when it names a server's extension. Formatters that are not language servers (Prettier) are out of scope |
 | Rename with several servers | first rename provider that accepts | first server in `languages.toml` that offers it; use `except` to skip one |
 | Server-specific protocol extensions | implemented by each extension | none; servers get plain LSP |
 | Deleting files in a workspace edit | applied | asks first |
 | Watched file changes | sent as they happen | batched for 200 ms |
-| Settings | settings UI; user, workspace and folder `settings.json` | the same keys in JSON files: user file, `.vscode/settings.json` (read only), `.fate-lsp.json`, then an Emacs variable; answered per file. Language-specific blocks (`"[python]": {}`) are ignored, and no extension translates its keys into the shape a server expects (ESLint needs that) |
+| Settings | settings UI; user, workspace and folder `settings.json` | the same keys in JSON files, read only: a user file and `.vscode/settings.json`, answered per file. No extension translates its keys into the shape a server expects (ESLint needs that) |
 
 ## Missing
 

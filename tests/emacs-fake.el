@@ -114,7 +114,8 @@
     (should (equal (buffer-string) "plain\n"))))
 
 (ert-deftest fake-formatter-is-chosen-once ()
-  (let ((file (concat fake-dir "b.pair")) (asked 0))
+  (let ((file (concat fake-dir "b.pair")) (locals (concat fake-dir ".dir-locals.el")) (asked 0)
+        (enable-local-variables :all))
     (write-region "text\n" nil file nil 'silent)
     (with-current-buffer (find-file-noselect file)
       (unwind-protect
@@ -133,18 +134,47 @@
             (fate-lsp-format-buffer)
             (should (fake-wait (lambda () (progn (sit-for 0.01) (string-prefix-p "// formatted by other" (buffer-string))))))
             (should (= asked 2))        ; which server, and for which scope
-            (should (string-match-p "\"fate-lsp.formatter.pair\": \"other\""
-                                    (with-temp-buffer (insert-file-contents (concat fake-dir ".fate-lsp.json"))
-                                                      (buffer-string))))
+            ;; Saved for the project in .dir-locals.el, nowhere else.
+            (should (equal (with-temp-buffer (insert-file-contents locals) (read (current-buffer)))
+                           '((nil . ((fate-lsp-formatters . ((fundamental-mode . "other"))))))))
+            (should-not (default-value 'fate-lsp-formatters))
+            (should-not (file-exists-p (concat fake-dir ".fate-lsp.json")))
             ;; Remembered: formatting again, here on save, asks nothing.
             (erase-buffer)
             (insert "again\n")
             (let ((fate-lsp-format-on-save t)) (save-buffer))
             (should (string-prefix-p "// formatted by other" (buffer-string)))
-            (should (= asked 2)))
+            (should (= asked 2))
+            ;; A buffer opened later reads the choice from the file.
+            (write-region "more\n" nil (concat fake-dir "c.pair") nil 'silent)
+            (with-current-buffer (find-file-noselect (concat fake-dir "c.pair"))
+              (should (equal (fate-lsp--formatter) "other"))
+              (kill-buffer)))
         (set-buffer-modified-p nil)
         (kill-buffer)
-        (delete-file (concat fake-dir ".fate-lsp.json"))))))
+        (delete-file locals)))))
+
+(ert-deftest fake-formatter-for-all-projects ()
+  (let ((file (concat fake-dir "d.pair")))
+    (write-region "text\n" nil file nil 'silent)
+    (with-current-buffer (find-file-noselect file)
+      (unwind-protect
+          (cl-letf (((symbol-function 'completing-read)
+                     (lambda (prompt &rest _) (if (string-prefix-p "Format" prompt) "fake" "all my projects")))
+                    ;; Never touch a real custom file from a test.
+                    ((symbol-function 'customize-save-variable)
+                     (lambda (variable value &rest _) (set-default variable value))))
+            (switch-to-buffer (current-buffer))
+            (fate-lsp-mode 1)
+            (should (fake-wait (lambda () (= 2 (cl-count-if (lambda (s) (equal (plist-get s :state) "ready"))
+                                                            (plist-get fate-lsp--info :servers))))))
+            (fate-lsp-format-buffer)
+            (should (fake-wait (lambda () (progn (sit-for 0.01) (string-prefix-p "// formatted by fake" (buffer-string))))))
+            (should (equal (default-value 'fate-lsp-formatters) '((fundamental-mode . "fake"))))
+            (should-not (file-exists-p (concat fake-dir ".dir-locals.el"))))
+        (setq-default fate-lsp-formatters nil)
+        (set-buffer-modified-p nil)
+        (kill-buffer)))))
 
 (ert-deftest fake-eldoc-shows-signature-and-hover ()
   (fake-with-buffer
@@ -152,29 +182,27 @@
     (should (equal (seq-take eldoc-documentation-functions 2)
                    '(fate-lsp-signature-eldoc fate-lsp-hover-eldoc)))))
 
-(ert-deftest fake-settings-from-emacs-and-files ()
-  (write-region "{\"demo.from\": \"file\", \"demo.kept\": true}" nil (concat fake-dir ".fate-lsp.json") nil 'silent)
-  (setq-default fate-lsp-settings (lambda () (list :demo.from "emacs" :demo.buffer (buffer-name))))
-  (unwind-protect
-      (fake-with-buffer
-        (fate-lsp-describe)
-        (should (fake-wait (lambda () (get-buffer "*fate-lsp*"))))
-        (with-current-buffer "*fate-lsp*"
-          (should (string-match-p "demo\\.from = \"emacs\"   \\[fate-lsp-settings\\]" (buffer-string)))
-          (should (string-match-p "demo\\.buffer = \"a\\.fake\"" (buffer-string)))
-          (should (string-match-p "demo\\.kept = true   \\[.*\\.fate-lsp\\.json\\]" (buffer-string))))
-        ;; Saving a settings file tells the servers.
-        (let ((before (length (fake-log "workspace/didChangeConfiguration"))))
-          (with-current-buffer (find-file-noselect (concat fake-dir ".fate-lsp.json"))
-            (erase-buffer)
-            (insert "{\"demo.kept\": false}")
-            (save-buffer)
-            (kill-buffer))
-          (should (fake-wait (lambda () (> (length (fake-log "workspace/didChangeConfiguration")) before))))
-          (should (eq :false (plist-get (plist-get (plist-get (plist-get (car (last (fake-log "workspace/didChangeConfiguration")))
-                                                                         :params) :settings) :demo) :kept)))))
-    (setq-default fate-lsp-settings nil)
-    (delete-file (concat fake-dir ".fate-lsp.json"))))
+(ert-deftest fake-settings-from-files ()
+  (let ((settings (concat fake-dir ".vscode/settings.json")))
+    (make-directory (file-name-directory settings) t)
+    (write-region "{\"demo.from\": \"file\", \"demo.kept\": true}" nil settings nil 'silent)
+    (unwind-protect
+        (fake-with-buffer
+          (fate-lsp-describe)
+          (should (fake-wait (lambda () (get-buffer "*fate-lsp*"))))
+          (with-current-buffer "*fate-lsp*"
+            (should (string-match-p "demo\\.kept = true   \\[.*\\.vscode/settings\\.json\\]" (buffer-string))))
+          ;; Saving a settings file tells the servers.
+          (let ((before (length (fake-log "workspace/didChangeConfiguration"))))
+            (with-current-buffer (find-file-noselect settings)
+              (erase-buffer)
+              (insert "{\"demo.kept\": false}")
+              (save-buffer)
+              (kill-buffer))
+            (should (fake-wait (lambda () (> (length (fake-log "workspace/didChangeConfiguration")) before))))
+            (should (eq :false (plist-get (plist-get (plist-get (plist-get (car (last (fake-log "workspace/didChangeConfiguration")))
+                                                                           :params) :settings) :demo) :kept)))))
+      (delete-directory (file-name-directory settings) t))))
 
 (add-hook 'kill-emacs-hook (lambda () (delete-directory fake-dir t)))
 (ert-run-tests-batch-and-exit)

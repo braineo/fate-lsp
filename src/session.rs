@@ -81,13 +81,11 @@ pub struct Session {
     file_changes: HashMap<std::path::PathBuf, u8>,
     files_due: Option<Instant>,
     settings: crate::settings::Files,
-    /// Path -> that buffer's `fate-lsp-settings`.
-    emacs_settings: HashMap<String, Value>,
 }
 
 impl Session {
     pub fn new(config: Config, events: UnboundedSender<Event>, out: UnboundedSender<String>) -> Session {
-        Session { config, events, out, servers: vec![], docs: HashMap::new(), round: None, reported: Default::default(), outbox: HashMap::new(), pulls: HashMap::new(), jobs: vec![], actions: vec![], applies: HashMap::new(), next_apply: 0, watched: Default::default(), file_changes: HashMap::new(), files_due: None, settings: Default::default(), emacs_settings: HashMap::new() }
+        Session { config, events, out, servers: vec![], docs: HashMap::new(), round: None, reported: Default::default(), outbox: HashMap::new(), pulls: HashMap::new(), jobs: vec![], actions: vec![], applies: HashMap::new(), next_apply: 0, watched: Default::default(), file_changes: HashMap::new(), files_due: None, settings: Default::default() }
     }
 
     pub async fn run(mut self, mut rx: UnboundedReceiver<Event>) {
@@ -132,32 +130,14 @@ impl Session {
 
     fn handle(&mut self, event: Event) {
         match event {
-            Event::Emacs(FromEmacs::Open { path, text, settings }) => {
-                self.emacs_settings.remove(&path);
-                if settings.is_object() {
-                    self.emacs_settings.insert(path.clone(), crate::settings::expand(&settings));
-                }
-                self.open(path, text)
-            }
+            Event::Emacs(FromEmacs::Open { path, text }) => self.open(path, text),
             Event::Emacs(FromEmacs::SettingsChanged) => self.settings_changed(),
-            Event::Emacs(FromEmacs::SetSetting { path, scope, key, value }) => {
-                let root = self.docs.get(&path).and_then(|d| d.servers.first()).map(|id| self.servers[*id].root.clone());
-                let file = if scope == "user" { crate::settings::user_file() } else { root.map(|r| r.join(crate::settings::PROJECT_FILE)) };
-                match file.ok_or("there is no project here".to_string()).and_then(|f| crate::settings::write_key(&f, &key, &value).map(|()| f)) {
-                    Ok(file) => {
-                        self.settings.forget();
-                        self.message(3, format!("saved {key} in {}", file.display()));
-                        self.settings_changed();
-                    }
-                    Err(e) => self.message(1, format!("could not save {key}: {e}")),
-                }
-            }
             Event::Emacs(FromEmacs::Change { path, version, start, end, text }) => self.change(&path, version, start, end, &text),
             Event::Emacs(FromEmacs::Close { path }) => self.close(&path),
             Event::Emacs(FromEmacs::Save { path }) => self.save(&path),
             Event::Emacs(FromEmacs::Complete { path, version, pos, id }) => self.complete(path, version, pos, id),
-            Event::Emacs(FromEmacs::Describe { path }) => {
-                let text = self.describe(&path);
+            Event::Emacs(FromEmacs::Describe { path, formatter }) => {
+                let text = self.describe(&path, formatter.as_deref());
                 self.send(ToEmacs::Describe { path, text });
             }
             Event::Emacs(FromEmacs::Request { id, path, version, kind, start, end, args }) => self.request(id, path, version, kind, start, end, args),
@@ -171,7 +151,7 @@ impl Session {
             Event::ServerLog(id, line) => self.servers[id].log(line),
             Event::ServerExit(id) => self.server_exit(id),
             Event::Files(changes) => {
-                if changes.iter().any(|(path, _)| path.ends_with(crate::settings::VSCODE_FILE) || path.ends_with(crate::settings::PROJECT_FILE)) {
+                if changes.iter().any(|(path, _)| path.ends_with(crate::settings::VSCODE_FILE)) {
                     self.settings_changed();
                 }
                 for (path, change) in changes {
@@ -368,7 +348,7 @@ impl Session {
 
     fn push_buffer(&mut self, path: &str) {
         let Some(doc) = self.docs.get(path) else { return };
-        let servers = doc.servers.iter().map(|id| ServerInfo { name: self.servers[*id].name.clone(), state: self.servers[*id].state.name() }).collect();
+        let servers = doc.servers.iter().map(|id| ServerInfo { name: self.servers[*id].name.clone(), state: self.servers[*id].state.name(), root: self.servers[*id].root.display().to_string() }).collect();
         let features = FEATURES.iter().filter(|f| f.implemented && !self.providers(doc, f.name).is_empty()).map(|f| f.name).collect();
         let mut triggers: Vec<String> = self
             .providers(doc, COMPLETION)
@@ -731,11 +711,6 @@ impl Session {
         let mut errors = vec![];
         let mut layers = vec![crate::settings::Layer { name: format!("server definition of {}", s.name), tree: s.config.settings.clone() }];
         layers.extend(self.settings.layers(&s.root, scope.map(Path::new), &mut errors));
-        // Without a file, the buffer that is open in this project speaks for it.
-        let buffer = scope.map(String::from).or_else(|| self.docs.values().find(|d| d.servers.contains(&server)).map(|d| d.path.clone()));
-        if let Some(tree) = buffer.and_then(|path| self.emacs_settings.get(&path)) {
-            layers.push(crate::settings::Layer { name: "fate-lsp-settings".to_string(), tree: tree.clone() });
-        }
         for error in errors {
             if self.reported.insert(error.clone()) {
                 self.message(1, format!("settings ignored: {error}"));
@@ -772,7 +747,7 @@ impl Session {
 
     // ---- capability report
 
-    fn describe(&mut self, path: &str) -> String {
+    fn describe(&mut self, path: &str, formatter: Option<&str>) -> String {
         let mut out = String::new();
         let Some(doc) = self.docs.get(path) else {
             return format!("{path}\n\nNot managed: no language in the configuration matches this file.\n");
@@ -840,7 +815,7 @@ impl Session {
         let Some(doc) = self.docs.get(path) else { return out };
         let (language, candidates) = (doc.language.clone(), self.providers(doc, "formatting").iter().map(|p| p.0).collect::<Vec<_>>());
         if !candidates.is_empty() {
-            let line = match self.formatter(path, &language, &candidates, false) {
+            let line = match self.formatter(path, &language, &candidates, formatter, false) {
                 Ok(server) => server.map_or(String::new(), |id| self.servers[id].name.clone()),
                 Err(Ok(choice)) => format!("not chosen yet; M-x fate-lsp-choose-formatter offers {}", choice["choose"]["options"]),
                 Err(Err(problem)) => problem,

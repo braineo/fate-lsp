@@ -58,15 +58,18 @@
   "Seconds an explicit command such as `xref-find-definitions' waits for servers."
   :type 'number)
 
-(defcustom fate-lsp-settings nil
-  "Server settings that win over every settings file.
-A plist with VS Code setting keys as keywords, such as
-  (:python.analysis.typeCheckingMode \"strict\")
-or a function, called in the buffer, that returns such a plist.  Use it
-for values that must be computed; write the rest in a settings file
-\(`fate-lsp-describe' lists the files and what each server is sent).
-Read when a buffer is opened; can be set per directory."
-  :type '(choice (plist :key-type symbol) function))
+(defcustom fate-lsp-formatters nil
+  "Which server formats buffers of a major mode, when several can.
+An alist of (MAJOR-MODE . SERVER-NAME); a mode also stands for the modes
+derived from it.  `fate-lsp-format-buffer' asks the first time and saves
+the answer here: with Customize for all projects, or in the project's
+.dir-locals.el.  `fate-lsp-choose-formatter' changes it."
+  :type '(alist :key-type symbol :value-type string)
+  :safe (lambda (value)
+          (and (listp value)
+               (cl-every (lambda (entry)
+                           (and (consp entry) (symbolp (car entry)) (stringp (cdr entry))))
+                         value))))
 
 (defcustom fate-lsp-format-on-save nil
   "Non-nil means format the buffer before each save."
@@ -102,6 +105,7 @@ Read when a buffer is opened; can be set per directory."
 (declare-function corfu-quit "ext:corfu")
 (declare-function yas-minor-mode "ext:yasnippet")
 (declare-function yas-expand-snippet "ext:yasnippet")
+(declare-function modify-dir-local-variable "files-x")
 (declare-function flycheck-mode "ext:flycheck")
 (declare-function flycheck-buffer "ext:flycheck")
 (declare-function flycheck-add-mode "ext:flycheck")
@@ -276,12 +280,8 @@ The result is clamped to that line."
   "Send the whole buffer.
 Also the recovery path whenever an edit cannot be described incrementally."
   (setq fate-lsp--version 0 fate-lsp--before nil fate-lsp--completion nil)
-  (apply #'fate-lsp--send :m "open" :path fate-lsp--path
-         :text (save-restriction (widen) (buffer-substring-no-properties (point-min) (point-max)))
-         (when-let* ((settings (if (functionp fate-lsp-settings)
-                                   (funcall fate-lsp-settings)
-                                 fate-lsp-settings)))
-           (list :settings settings))))
+  (fate-lsp--send :m "open" :path fate-lsp--path
+                  :text (save-restriction (widen) (buffer-substring-no-properties (point-min) (point-max)))))
 
 (defun fate-lsp--before-change (beg end)
   (setq fate-lsp--before (list beg end (fate-lsp--pos beg) (fate-lsp--pos end))))
@@ -597,26 +597,60 @@ The server is first asked whether point is on something renamable."
                        :start pos
                        :args (list :name (or name (read-string (format "Rename `%s' to: " old) old))))))
 
+(defun fate-lsp--formatter ()
+  "The server `fate-lsp-formatters' names for this buffer, or nil."
+  (or (alist-get major-mode fate-lsp-formatters)
+      (cdr (cl-find-if (lambda (entry) (derived-mode-p (car entry))) fate-lsp-formatters))))
+
 (defun fate-lsp--format-options ()
-  (list :tabSize tab-width :insertSpaces (if indent-tabs-mode :false t)))
+  `(:tabSize ,tab-width :insertSpaces ,(if indent-tabs-mode :false t)
+    ,@(when-let* ((server (fate-lsp--formatter))) (list :server server))))
+
+(defun fate-lsp--project-root ()
+  "The directory whose .dir-locals.el holds this buffer's project settings."
+  (or (locate-dominating-file default-directory ".dir-locals.el")
+      (locate-dominating-file default-directory ".git")
+      (plist-get (car (plist-get fate-lsp--info :servers)) :root)
+      default-directory))
 
 (defun fate-lsp--choose-formatter (choice)
   "Let the user pick a formatter from CHOICE and save the answer.
 CHOICE is what the core sends when several servers can format and none
-has been chosen: (:key KEY :options NAMES :current NAME :language LANGUAGE)."
-  (let* ((options (plist-get choice :options))
+is configured: (:options NAMES :current NAME :language LANGUAGE)."
+  (let* ((mode major-mode)
          (server (completing-read (format "Format %s with: " (plist-get choice :language))
-                                  options nil t nil nil (plist-get choice :current)))
-         (scopes '(("this project" . "project") ("all my projects" . "user")))
-         (scope (completing-read (format "Use %s for: " server) scopes nil t)))
-    (fate-lsp--send :m "set-setting" :path fate-lsp--path
-                    :scope (cdr (assoc scope scopes))
-                    :key (plist-get choice :key) :value server)))
+                                  (plist-get choice :options) nil t nil nil (plist-get choice :current)))
+         (scope (completing-read (format "Use %s for: " server) '("this project" "all my projects") nil t))
+         (root (fate-lsp--project-root)))
+    (if (equal scope "all my projects")
+        (let ((value (cons (cons mode server) (assq-delete-all mode (copy-alist (default-value 'fate-lsp-formatters))))))
+          ;; Emacs started with -Q refuses to write the custom file.
+          (condition-case nil
+              (customize-save-variable 'fate-lsp-formatters value)
+            (error (set-default 'fate-lsp-formatters value)
+                   (message "fate-lsp: %s formats %s for this session only; the custom file could not be saved" server mode))))
+      ;; The value in the file is the whole alist for this project.
+      (let ((value (cons (cons mode server)
+                         (assq-delete-all mode (copy-alist (and (local-variable-p 'fate-lsp-formatters)
+                                                                fate-lsp-formatters)))))
+            (file (expand-file-name ".dir-locals.el" root)))
+        (save-window-excursion
+          (require (quote files-x))
+          (modify-dir-local-variable nil 'fate-lsp-formatters value 'add-or-replace file)
+          (save-buffer)
+          (kill-buffer))
+        (dolist (buffer (buffer-list))
+          (with-current-buffer buffer
+            (when (and (bound-and-true-p fate-lsp-mode)
+                       (file-in-directory-p default-directory root))
+              (setq-local fate-lsp-formatters value))))
+        (message "fate-lsp: %s formats %s in %s" server mode (abbreviate-file-name file))))))
 
 (defun fate-lsp-choose-formatter ()
-  "Choose which server formats buffers of this language, and remember it."
+  "Choose which server formats buffers of this major mode, and remember it."
   (interactive)
-  (fate-lsp--choose-formatter (plist-get (fate-lsp--request-sync "formatters") :choose)))
+  (fate-lsp--choose-formatter
+   (plist-get (fate-lsp--request-sync "formatters" :args (fate-lsp--format-options)) :choose)))
 
 (defun fate-lsp--format (kind &rest keys)
   "Send the formatting request KIND with KEYS and apply its answer.
@@ -895,7 +929,8 @@ ONLY, a list of kinds such as (\"quickfix\"), restricts what servers offer."
   "Show the servers, capabilities and server logs for the current buffer."
   (interactive)
   (unless fate-lsp-mode (user-error "fate-lsp-mode is not enabled here"))
-  (fate-lsp--send :m "describe" :path fate-lsp--path))
+  (apply #'fate-lsp--send :m "describe" :path fate-lsp--path
+         (when-let* ((server (fate-lsp--formatter))) (list :formatter server))))
 
 (defun fate-lsp-verify ()
   "Ask the core whether its copy of this buffer matches.  A debugging aid."
@@ -912,7 +947,7 @@ Done automatically when a settings file is saved from Emacs."
 
 (defun fate-lsp--settings-file-saved ()
   (when (and buffer-file-name
-             (string-match-p "/\\(?:\\.fate-lsp\\.json\\|\\.vscode/settings\\.json\\|fate-lsp/settings\\.json\\)\\'"
+             (string-match-p "/\\(?:\\.vscode/settings\\.json\\|fate-lsp/settings\\.json\\)\\'"
                              buffer-file-name))
     (fate-lsp-reload-settings)))
 

@@ -355,6 +355,16 @@ def rust(work):
     else:
         note("range formatting: rust-analyzer does not offer it here, not tried")
     visit(main)
+    # The formatter for this project is written to .dir-locals.el.
+    mark = command("fate-lsp-choose-formatter")
+    answer("Format rust with", spell("rust-analyzer"))
+    answer("Use rust-analyzer for", spell("this project"))
+    locals = os.path.join(project, ".dir-locals.el")
+    wait("the choice is saved in the project's .dir-locals.el", lambda: os.path.exists(locals) and "rust-analyzer" in read(locals))
+    show(read(locals) if os.path.exists(locals) else "")
+    show(messages(mark), ["fate-lsp:"])
+    wait("and nothing else was written", lambda: not os.path.exists(os.path.join(project, ".fate-lsp.json")) and not os.path.exists(os.path.join(work, "xdg/fate-lsp/settings.json")), 0)
+    show(report(), ["formatter:"])
     keys("M-> RET")
     type_("fn   ugly( ){}")
     mark = command("fate-lsp-format-buffer")
@@ -376,24 +386,22 @@ def rust(work):
     write(os.path.join(project, "src/extra.rs"), "pub fn nothing() {}\n")
     wait("creating the file outside Emacs clears it, with no key pressed", lambda: "extra" not in errors(), 10)
 
-    # ---- settings
+    # ---- settings, in the file VS Code uses
     before = number("(live-hints)")
-    settings = os.path.join(project, ".fate-lsp.json")
+    settings = os.path.join(project, ".vscode/settings.json")
+    os.makedirs(os.path.dirname(settings))
     visit(settings)
     ev("(live-in (insert %s))" % json.dumps('{"rust-analyzer.inlayHints.typeHints.enable": false}\n'))
     keys("C-x C-s C-x k RET")
     visit(main)
-    wait("saving .fate-lsp.json in Emacs removes type hints (%d before)" % before, lambda: 0 < before and number("(live-hints)") < before, 10)
+    wait("saving .vscode/settings.json in Emacs removes type hints (%d before)" % before, lambda: 0 < before and number("(live-hints)") < before, 10)
     note("hints now: %d" % number("(live-hints)"))
+    show(report(), ["settings.json]", "formatter:"])
     write(settings, '{"rust-analyzer.inlayHints.typeHints.enable": true}\n')
     wait("changing it outside Emacs brings them back, with no key pressed", lambda: number("(live-hints)") >= before, 10)
-    write(settings, '{"rust-analyzer.inlayHints.typeHints.enable": false}\n')
-    wait("and writing it outside Emacs removes them again", lambda: number("(live-hints)") < before, 10)
-    show(report(), ["fate-lsp.json]", "formatter:"])
-    # rust-analyzer keeps the last value of a setting that is no longer
-    # sent, so removing the file only shows after the server restarts.
-    os.remove(settings)
-    ev("(setq-default fate-lsp-settings '(:rust-analyzer.inlayHints.typeHints.enable :false))")
+    write(os.path.join(project, ".fate-lsp.json"), '{"rust-analyzer.inlayHints.typeHints.enable": false}\n')
+    time.sleep(3)
+    wait("a .fate-lsp.json is not read any more", lambda: number("(live-hints)") >= before and ".fate-lsp.json" not in report(), 0)
 
     # ---- crash and restart
     core = number("(process-id fate-lsp--process)")
@@ -424,8 +432,6 @@ def rust(work):
     goto("fn main", 2)
     wait("hover works after fate-lsp-restart", lambda: "fn main()" in eldoc(), 10)
     note("ElDoc shows: " + eldoc()[:120].replace("\n", " "))
-    wait("fate-lsp-settings is sent when buffers are reopened", lambda: "[fate-lsp-settings]" in report())
-    wait("and takes effect: fewer hints", lambda: number("(live-hints)") < before, 10)
     command("fate-lsp-verify")
     wait("core text equals the buffer at the end", lambda: "in sync" in messages(mark))
 
@@ -444,6 +450,8 @@ def discard():
 
 def web(work):
     """TypeScript with ESLint, CSS and Python in the repository LIVE_WEB.
+    With LIVE_WEB_TWO="eslint tsgo" (two servers the configuration lets format
+    TypeScript), the formatter prompt is exercised too.
     LIVE_WEB_TS, LIVE_WEB_CSS and LIVE_WEB_PY are files in it, relative.
     Buffers are edited and never saved."""
     repo = os.environ["LIVE_WEB"]
@@ -453,6 +461,26 @@ def web(work):
     this = where().split(":")[0]
     keys("M-x fate-lsp-mode RET")
     servers_ready("TypeScript server and ESLint ready")
+    two = os.environ.get("LIVE_WEB_TWO", "").split()
+    if two:
+        # Two servers can format: asked once, remembered for the session
+        # (an Emacs started with -Q cannot write a custom file).
+        wait("report says no formatter is chosen", lambda: "formatter: not chosen yet" in report(), 30)
+        mark = command("fate-lsp-format-buffer")
+        answer("Format ", spell(two[0]))
+        answer("Use %s for" % two[0], spell("all my projects"))
+        wait("first format ran after the two prompts", lambda: "fate-lsp: format" in messages(mark))
+        show(messages(mark), ["fate-lsp:"])
+        mark = command("fate-lsp-format-buffer")
+        wait("second format asks nothing", lambda: "fate-lsp: format" in messages(mark) and not string("(live-prompt)"))
+        wait("report names the chosen formatter", lambda: "\nformatter: %s\n" % two[0] in report())
+        command("fate-lsp-choose-formatter")
+        answer("Format ", spell(two[1]))
+        answer("Use %s for" % two[1], spell("all my projects"))
+        wait("the choice can be changed", lambda: "\nformatter: %s\n" % two[1] in report())
+        wait("nothing was written in the repository", lambda: not os.path.exists(os.path.join(repo, ".dir-locals.el")) and not os.path.exists(os.path.join(repo, ".fate-lsp.json")), 0)
+        ev("(live-in (revert-buffer t t t))")
+        time.sleep(2)
     goto("return useContext(", 3)
     wait("hover in ElDoc", lambda: "useContext" in eldoc(), 10)
     show(eldoc()[:200].replace("\n", " "))
@@ -562,6 +590,9 @@ env = dict(os.environ, LIVE_SERVER=name, XDG_CONFIG_HOME=os.path.join(work, "xdg
 env.setdefault("LIVE_CONFIG", "")
 if not env["LIVE_CONFIG"]:
     del env["LIVE_CONFIG"]
+if os.environ.get("LIVE_WEB_TWO"):
+    # ESLint offers formatting only when its "format" setting is on.
+    write(os.path.join(work, "xdg/fate-lsp/settings.json"), '{"format": true}\n')
 emacs = subprocess.Popen(["emacs", "-Q", "-L", os.path.dirname(here), "-l", os.path.join(here, "live.el")], env=env, cwd=os.path.dirname(here))
 try:
     wait("Emacs frame is up", true("t"), 30)

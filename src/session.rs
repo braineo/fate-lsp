@@ -796,8 +796,8 @@ impl Session {
                     self.servers[id].name, response["error"]["message"]
                 ),
             );
-            // It may stay alive (typescript-language-server does): replacing
-            // it at the next open is what ends the process.
+            // A server may stay alive after refusing: replacing it at the
+            // next open is what ends the process.
             self.servers[id].state = State::Exited;
             let paths: Vec<String> = self
                 .docs

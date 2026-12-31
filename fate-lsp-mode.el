@@ -288,6 +288,9 @@ It is checked against the checksum published with it.  Return its file."
            :stderr (get-buffer-create " *fate-lsp stderr*")
            :filter #'fate-lsp--filter
            :sentinel (lambda (_ event) (message "fate-lsp core: %s" (string-trim event)))))
+    ;; Loaded while nothing is typed: the first snippet accepted would
+    ;; otherwise wait for the library (some 70 ms).
+    (run-with-idle-timer 1 nil #'require 'yasnippet nil t)
     (maphash (lambda (_ buffer)
                (when (buffer-live-p buffer)
                  (with-current-buffer buffer (fate-lsp--open))))
@@ -410,7 +413,7 @@ For commands the user invoked and is waiting on; never for typing."
       ("diagnostics"
        (with-current-buffer buffer
          (setq fate-lsp--diagnostics (plist-get msg :items))
-         (fate-lsp--report-diagnostics)))
+         (fate-lsp--diagnostics-arrived)))
       ("describe"
        (with-current-buffer (get-buffer-create "*fate-lsp*")
          (let ((inhibit-read-only t))
@@ -701,6 +704,29 @@ the popup, it is left alone."
     :modes '(fate-lsp-placeholder-mode)
     :predicate (lambda () fate-lsp-mode)))
 
+(defcustom fate-lsp-diagnostics-delay 0.5
+  "Seconds without a key before diagnostics that arrived are shown.
+Servers report the half-typed line as an error within moments of each
+key.  Shown at once, those errors come and go while you type, and where
+they are drawn as lines of their own the text jumps with them.  When you
+are not typing, diagnostics are shown as they arrive.  0 shows them at once."
+  :type 'number)
+
+(defvar-local fate-lsp--diagnostics-timer nil)
+
+(defun fate-lsp--diagnostics-arrived ()
+  (when fate-lsp--diagnostics-timer (cancel-timer fate-lsp--diagnostics-timer))
+  (if (<= fate-lsp-diagnostics-delay 0)
+      (fate-lsp--report-diagnostics)
+    ;; An idle timer set when Emacs has been idle for longer runs at once.
+    (setq fate-lsp--diagnostics-timer
+          (run-with-idle-timer
+           fate-lsp-diagnostics-delay nil
+           (lambda (buffer)
+             (when (buffer-live-p buffer)
+               (with-current-buffer buffer (fate-lsp--report-diagnostics))))
+           (current-buffer)))))
+
 (defun fate-lsp--report-diagnostics ()
   (cond
    ((and (fate-lsp--use-flycheck-p) (bound-and-true-p flycheck-mode))
@@ -949,9 +975,58 @@ ONLY, a list of kinds such as (\"quickfix\"), restricts what servers offer."
             (setq pos next)))
         (string-trim (apply #'concat (nreverse parts)))))))
 
+(defcustom fate-lsp-eldoc-hover nil
+  "Whether ElDoc shows the documentation of the thing at point.
+Off, ElDoc shows only the signature of the call around point: one line,
+so the echo area does not change height as point moves.  The
+documentation is shown by `fate-lsp-hover', in a popup."
+  :type 'boolean)
+
+(declare-function posframe-show "ext:posframe")
+(declare-function posframe-hide "ext:posframe")
+(defvar fate-lsp--hover-text nil "What the popup of `fate-lsp-hover' shows.")
+
+(defun fate-lsp--hover-hide ()
+  (unless (eq this-command 'fate-lsp-hover)
+    (remove-hook 'pre-command-hook #'fate-lsp--hover-hide)
+    (setq fate-lsp--hover-text nil)
+    (when (fboundp 'posframe-hide) (posframe-hide " *fate-lsp-hover*"))))
+
+(defun fate-lsp-hover ()
+  "Show what servers say about the thing at point, in a popup at point.
+The popup goes away with the next command.  Called again while it is
+shown, the text moves to a window, to scroll or copy from."
+  (interactive)
+  (cond
+   (fate-lsp--hover-text
+    (let ((text fate-lsp--hover-text) (this-command nil))
+      (fate-lsp--hover-hide)
+      (fate-lsp--show-text "documentation" text "")))
+   ((not (fate-lsp--feature-p "hover"))
+    (user-error "fate-lsp: no server provides documentation here"))
+   (t
+    (let ((point (point)))
+      (fate-lsp--request
+       "hover"
+       (lambda (text _failure)
+         (cond ((not text) (message "fate-lsp: nothing is documented here"))
+               ((/= point (point)))     ; moved on: not wanted any more
+               ;; shortcut: the popup needs the posframe package and a
+               ;; graphical frame; without them the text is shown in a window.
+               ((and (display-graphic-p) (require 'posframe nil t))
+                (setq fate-lsp--hover-text (fate-lsp--render-markdown text))
+                (posframe-show " *fate-lsp-hover*" :string fate-lsp--hover-text
+                               :position (point) :max-width 90 :max-height 24
+                               :left-fringe 8 :right-fringe 8 :border-width 1
+                               :border-color (face-foreground 'shadow nil t))
+                (add-hook 'pre-command-hook #'fate-lsp--hover-hide))
+               (t (fate-lsp--show-text "documentation" (fate-lsp--render-markdown text) ""))))
+       :start (fate-lsp--pos (point)))))))
+
 (defun fate-lsp-hover-eldoc (callback &rest _)
-  "ElDoc function showing what servers say about the thing at point."
-  (when (fate-lsp--feature-p "hover")
+  "ElDoc function showing what servers say about the thing at point.
+Only when `fate-lsp-eldoc-hover' is on."
+  (when (and fate-lsp-eldoc-hover (fate-lsp--feature-p "hover"))
     (fate-lsp--request "hover"
                        (lambda (text _failure)
                          (when text (funcall callback (fate-lsp--render-markdown text))))
@@ -965,7 +1040,8 @@ ONLY, a list of kinds such as (\"quickfix\"), restricts what servers offer."
      "signature-help"
      (lambda (sig _failure)
        (when-let* ((label (plist-get sig :label)))
-         (setq label (copy-sequence label))
+         ;; One line: the echo area must not grow and shrink while typing.
+         (setq label (string-replace "\n" " " label))
          (pcase (plist-get sig :param)
            (`(,from ,to)
             (add-face-text-property from (min to (length label))

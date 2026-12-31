@@ -72,7 +72,7 @@ def handle(method, params):
             "hoverProvider": True,
             "semanticTokensProvider": {"legend": {"tokenTypes": ["variable", "function"], "tokenModifiers": ["deprecated", "readonly"]}, "full": True},
             "signatureHelpProvider": {"triggerCharacters": ["("], "retriggerCharacters": [","]}, "documentHighlightProvider": True, "documentSymbolProvider": True,
-            "completionProvider": {"triggerCharacters": ["."], "allCommitCharacters": ["!"]}, "callHierarchyProvider": True,
+            "completionProvider": {"triggerCharacters": ["."], "allCommitCharacters": ["!"]}, "callHierarchyProvider": "callHierarchy" in params["capabilities"]["textDocument"],  # as typescript-language-server does
             **({"diagnosticProvider": {"interFileDependencies": False, "workspaceDiagnostics": False}} if name == "rusty" else {}), "documentFormattingProvider": True,
             "renameProvider": {"prepareProvider": True}, "codeActionProvider": True,
             "executeCommandProvider": {"commands": ["fake.applyEdit", "fake.crash", "fake.silent"]}}}

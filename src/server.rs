@@ -243,6 +243,8 @@ impl Server {
                     "typeDefinition": {"dynamicRegistration": true, "linkSupport": true},
                     "implementation": {"dynamicRegistration": true, "linkSupport": true},
                     "references": {"dynamicRegistration": true},
+                    // typescript-language-server offers it only to a client that says so.
+                    "callHierarchy": {"dynamicRegistration": true},
                     "documentSymbol": {"dynamicRegistration": true, "hierarchicalDocumentSymbolSupport": true},
                     "codeAction": {
                         "dynamicRegistration": true,

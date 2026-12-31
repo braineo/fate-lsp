@@ -165,6 +165,14 @@ LEVEL is 1 for an error, 2 for a warning; a server that is fine is absent.")
 (defvar-local fate-lsp--diagnostics nil)
 (defvar-local fate-lsp--report-fn nil)
 (defvar-local fate-lsp--resolved nil "Label -> resolved completion details for the current candidates.")
+(defvar-local fate-lsp--symbols nil
+  "The server's document symbols, as last answered.")
+(defvar-local fate-lsp--symbols-tick nil
+  "The `buffer-chars-modified-tick' the symbols were last asked for at.")
+(defvar-local fate-lsp--symbols-pending nil
+  "Non-nil while the symbols are asked for and not here yet.")
+(defvar-local fate-lsp--symbols-waiting nil
+  "Functions to call once the symbols asked for are here.")
 (defvar-local fate-lsp--imenu-fallback nil)
 (defvar-local fate-lsp--inlay-state nil "What the inlay hints on screen were computed for.")
 (defvar fate-lsp--request-id 0)
@@ -976,6 +984,51 @@ ONLY, a list of kinds such as (\"quickfix\"), restricts what servers offer."
                       (cons name pos)))))
       (mapcar #'convert (fate-lsp--request-sync "document-symbol")))))
 
+(defconst fate-lsp--symbol-kinds
+  ["" "File" "Module" "Namespace" "Package" "Class" "Method" "Property" "Field"
+   "Constructor" "Enum" "Interface" "Function" "Variable" "Constant" "String"
+   "Number" "Boolean" "Array" "Object" "Key" "Null" "EnumMember" "Struct"
+   "Event" "Operator" "TypeParameter"]
+  "The names of the protocol's kinds of symbol, by number.")
+
+(defun fate-lsp-symbol-trail (&optional refreshed)
+  "Return the symbols point is in, from outside to inside, without waiting.
+Each is a plist of :name, :kind (the protocol's name of it, as \"Class\")
+and :point, where its name is.  The answer is from the symbols the server
+last listed; when the buffer has changed since, they are asked for again
+and REFRESHED, if given, is called in this buffer once they are here."
+  (when (fate-lsp--feature-p "document-symbol")
+    (let ((tick (buffer-chars-modified-tick)))
+      (unless (eql tick fate-lsp--symbols-tick)
+        (setq fate-lsp--symbols-tick tick fate-lsp--symbols-pending t)
+        (fate-lsp--request
+         "document-symbol"
+         (lambda (symbols failure)
+           ;; Everyone who asked while the answer was on its way.
+           (let ((waiting (prog1 fate-lsp--symbols-waiting
+                            (setq fate-lsp--symbols-waiting nil
+                                  fate-lsp--symbols-pending nil))))
+             (unless failure
+               (setq fate-lsp--symbols symbols)
+               (mapc #'funcall waiting))))))
+      (when (and refreshed fate-lsp--symbols-pending)
+        (cl-pushnew refreshed fate-lsp--symbols-waiting)))
+    (let ((at (append (fate-lsp--pos (point)) nil)) trail)
+      (cl-labels ((before-p (a b) (or (< (car a) (car b))
+                                      (and (= (car a) (car b)) (<= (cadr a) (cadr b)))))
+                  (walk (symbols)
+                    (dolist (symbol symbols)
+                      (when (and (before-p (plist-get symbol :from) at)
+                                 (before-p at (plist-get symbol :to)))
+                        (push (list :name (plist-get symbol :name)
+                                    :kind (aref fate-lsp--symbol-kinds
+                                                (min 26 (or (plist-get symbol :kind) 0)))
+                                    :point (fate-lsp--point (plist-get symbol :pos)))
+                              trail)
+                        (walk (plist-get symbol :children))))))
+        (walk fate-lsp--symbols))
+      (nreverse trail))))
+
 ;;;; Inlay hints
 
 (defun fate-lsp--inlay-refresh ()
@@ -1142,7 +1195,9 @@ Done automatically when a settings file is saved from Emacs."
       (when (eq (bound-and-true-p flycheck-checker) 'fate-lsp)
         (kill-local-variable 'flycheck-checker))
       (kill-local-variable 'eldoc-documentation-strategy)
-      (setq fate-lsp--diagnostics nil fate-lsp--info nil)
+      (setq fate-lsp--diagnostics nil fate-lsp--info nil
+            fate-lsp--symbols nil fate-lsp--symbols-tick nil
+            fate-lsp--symbols-pending nil fate-lsp--symbols-waiting nil)
       (fate-lsp--report-diagnostics))
      ((not buffer-file-name)
       (setq fate-lsp-mode nil)

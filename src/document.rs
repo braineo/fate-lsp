@@ -21,9 +21,11 @@ pub struct Document {
     pub unavailable: Vec<(String, String)>,
     /// Servers that have received didOpen.
     pub opened_on: HashSet<usize>,
-    pub diagnostics: HashMap<usize, Vec<Diag>>,
+    /// By server and whether they were pulled: a server may push some and
+    /// hand out others on request (rust-analyzer: cargo's, and its own).
+    pub diagnostics: HashMap<(usize, bool), Vec<Diag>>,
     /// Diagnostics exactly as each server sent them, for code action requests.
-    pub raw_diagnostics: HashMap<usize, Vec<serde_json::Value>>,
+    pub raw_diagnostics: HashMap<(usize, bool), Vec<serde_json::Value>>,
     /// textDocument/diagnostic requests in flight: server -> request id.
     pub pulling: HashMap<usize, i64>,
     pub sent_diagnostics: Vec<Diag>,

@@ -168,6 +168,20 @@ class Core(unittest.TestCase):
         # One that is not offered says so at once.
         self.assertEqual(self.ask("run-command", args={"command": "nope"}).get("error"), "no server offers the command `nope` here")
 
+    def test_pushed_and_pulled_diagnostics_of_one_server_are_both_shown(self):
+        file = os.path.join(self.dir, "y.adp")
+        write(file, "one\ntwo\n")
+        self.send(m="open", path=file, text="one\ntwo\n")
+        first = self.wait(lambda m: m["m"] == "diagnostics" and m["path"] == file)
+        self.assertEqual([d["msg"] for d in first["items"]], ["pushed"])
+        both = self.wait(lambda m: m["m"] == "diagnostics" and m["path"] == file and len(m["items"]) == 2)
+        self.assertEqual([d["msg"] for d in both["items"]], ["pushed", "pulled"])
+        # What was pushed is said once: it is still there when the file is opened again.
+        self.send(m="close", path=file)
+        self.send(m="open", path=file, text="one\ntwo\n")
+        again = self.wait(lambda m: m["m"] == "diagnostics" and m["path"] == file and len(m["items"]) == 2)
+        self.assertEqual([d["msg"] for d in again["items"]], ["pushed", "pulled"])
+
     def test_adapters(self):
         file = os.path.join(self.dir, "pkg/x.adp")
         os.makedirs(os.path.dirname(file))

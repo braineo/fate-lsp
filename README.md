@@ -19,7 +19,7 @@ Status: early, usable. With several servers per language:
 | Hover, signature help | ElDoc |
 | Definition, references, workspace symbols | Xref (`M-.`, `M-?`, `xref-find-apropos`) |
 | Implementation, type definition, declaration | `fate-lsp-find-implementation`, `-type-definition`, `-declaration` |
-| Document symbols | Imenu |
+| Document symbols | Imenu; `fate-lsp-symbol-trail` for a breadcrumb |
 | Rename, format, code actions | `fate-lsp-rename`, `fate-lsp-format-buffer`, `fate-lsp-format-region`, `fate-lsp-code-actions` |
 | Inlay hints | `fate-lsp-inlay-hints-mode` |
 | Occurrences of the symbol at point | `fate-lsp-highlight-mode` |

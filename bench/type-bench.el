@@ -44,7 +44,7 @@
           "let total = na" (tab "names") ".len();" "\r"
           "let level = serde_json::Vlaue" (keys "M-DEL") "Val" (tab "Value") ; typos:ignore
           "::Nu" (tab "Null") ";" "\r"
-          "self.ser" (keys "DEL" "DEL" "DEL") "serv" (tab "servers") ".len();" "\r"
+          "self.sx" (keys "DEL") "erv" (tab "servers") ".len();" "\r"
           "let state = State::Rea" (tab "Ready") ";" "\r")))
 
 (defun b-ev (type &optional value) (push (cons type (or value (float-time))) b-events))

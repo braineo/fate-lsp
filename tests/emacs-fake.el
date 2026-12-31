@@ -380,6 +380,23 @@
         (fate-lsp--hint-refresh)
         (should-not (funcall marks))))))
 
+(ert-deftest fake-menu-greys-out-what-no-server-provides ()
+  (fake-with-buffer
+    (let ((keys '("D" "e" "t" "i" "R" "<" ">" "w" "r" "x" "f" "c" "o" "m" "s" "M-r")) apt)
+      (dolist (key keys)
+        (let* ((spec (transient-get-suffix 'fate-lsp-menu key))
+               (plist (cdr spec))
+               (pred (plist-get plist :inapt-if-not)))
+          (should (commandp (plist-get plist :command)))
+          (when (or (not pred) (funcall pred)) (push key apt))))
+      ;; What the fake server has is offered, what it lacks is not.
+      (should (member "<" apt))
+      (should (member "r" apt))
+      (should-not (fate-lsp--feature-p "declaration"))
+      (should-not (member "e" apt))
+      (let ((fate-lsp--info nil))
+        (should-not (funcall (plist-get (cdr (transient-get-suffix 'fate-lsp-menu "D")) :inapt-if-not)))))))
+
 (ert-deftest fake-peek-shows-places-and-goes-to-the-chosen-one ()
   (fake-with-buffer
     (let ((fate-lsp--posframe t) shown hidden

@@ -39,6 +39,7 @@
 
 (require 'cl-lib)
 (require 'flymake)
+(require 'transient)
 (require 'xref)
 
 (defgroup fate-lsp nil "LSP client that never blocks typing." :group 'tools)
@@ -2218,6 +2219,44 @@ Interactively, choose among the commands this buffer's servers offer;
         (defalias symbol (fate-lsp-command (plist-get command :id))
           (format "Run the %s command `%s' in this buffer.\n%s"
                   (plist-get command :server) (plist-get command :id) (plist-get command :title)))))))
+
+;;;###autoload (autoload 'fate-lsp-menu "fate-lsp-mode" nil t)
+(transient-define-prefix fate-lsp-menu ()
+  "What the servers of this buffer can do, by key.
+What no server here provides is greyed out."
+  [["Go to"
+    ("D" "Definition" xref-find-definitions
+     :inapt-if-not (lambda () (fate-lsp--feature-p "definition")))
+    ("e" "Declaration" fate-lsp-find-declaration
+     :inapt-if-not (lambda () (fate-lsp--feature-p "declaration")))
+    ("t" "Type definition" fate-lsp-find-type-definition
+     :inapt-if-not (lambda () (fate-lsp--feature-p "type-definition")))
+    ("i" "Implementations" fate-lsp-find-implementation
+     :inapt-if-not (lambda () (fate-lsp--feature-p "implementation")))
+    ("R" "References" xref-find-references
+     :inapt-if-not (lambda () (fate-lsp--feature-p "references")))
+    ("<" "Callers" fate-lsp-incoming-calls
+     :inapt-if-not (lambda () (fate-lsp--feature-p "call-hierarchy")))
+    (">" "Callees" fate-lsp-outgoing-calls
+     :inapt-if-not (lambda () (fate-lsp--feature-p "call-hierarchy")))
+    ("w" "Symbol in the workspace" xref-find-apropos
+     :inapt-if-not (lambda () (fate-lsp--feature-p "workspace-symbol")))]
+   ["Change"
+    ("r" "Rename" fate-lsp-rename
+     :inapt-if-not (lambda () (fate-lsp--feature-p "rename")))
+    ("x" "Code actions" fate-lsp-code-actions
+     :inapt-if-not (lambda () (fate-lsp--feature-p "code-action")))
+    ("f" "Format" fate-lsp-format-buffer
+     :inapt-if-not (lambda () (fate-lsp--feature-p "formatting")))
+    ("c" "Command of a server" fate-lsp-run-command
+     :inapt-if-not fate-lsp--commands)]
+   ["Look"
+    ("o" "Documentation" fate-lsp-hover
+     :inapt-if-not (lambda () (fate-lsp--feature-p "hover")))
+    ("m" "Symbols of the file" imenu
+     :inapt-if-not (lambda () (fate-lsp--feature-p "document-symbol")))
+    ("s" "Servers" fate-lsp-describe)
+    ("M-r" "Restart" fate-lsp-restart)]])
 
 (provide 'fate-lsp-mode)
 ;;; fate-lsp-mode.el ends here

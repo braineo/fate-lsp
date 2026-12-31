@@ -299,9 +299,13 @@
               (insert "{\"demo.kept\": false}")
               (save-buffer)
               (kill-buffer))
-            (should (fake-wait (lambda () (> (length (fake-log "workspace/didChangeConfiguration")) before))))
-            (should (eq :false (plist-get (plist-get (plist-get (plist-get (car (last (fake-log "workspace/didChangeConfiguration")))
-                                                                           :params) :settings) :demo) :kept)))))
+            ;; Every running server is told, and servers left by earlier tests
+            ;; have settings of their own: look for the one with the new value.
+            (should (fake-wait
+                     (lambda ()
+                       (cl-some (lambda (sent)
+                                  (eq :false (plist-get (plist-get (plist-get (plist-get sent :params) :settings) :demo) :kept)))
+                                (nthcdr before (fake-log "workspace/didChangeConfiguration"))))))))
       (delete-directory (file-name-directory settings) t))))
 
 (add-hook 'kill-emacs-hook (lambda () (delete-directory fake-dir t)))

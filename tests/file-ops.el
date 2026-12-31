@@ -49,4 +49,14 @@
        (:start (0 8) :end (0 11) :text "")))        ; delete "ghi"
     (should (equal (buffer-string) "12abc XDEF \n"))))
 
+(ert-deftest fate-lsp-documentation-is-shown-without-its-markup ()
+  (skip-unless (and (treesit-language-available-p 'markdown)
+                    (treesit-language-available-p 'markdown-inline)))
+  (let ((shown (fate-lsp--render-markdown
+                "```rust\nfn area(&self) -> u32\n```\n\nReplaces **first** `N` matches. See [docs](https://x.y).\n")))
+    (should (equal (substring-no-properties shown)
+                   "fn area(&self) -> u32\n\nReplaces first N matches. See docs."))
+    ;; The code is coloured as the language it is in.
+    (should (eq (get-text-property 0 'face shown) 'font-lock-keyword-face))))
+
 (ert-run-tests-batch-and-exit)

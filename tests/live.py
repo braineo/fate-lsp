@@ -282,7 +282,7 @@ def rust(work):
     else:
         note("documentation popup: posframe is not on LIVE_LOAD_PATH, not tried")
     goto("= total(")
-    if not wait("signature help in ElDoc, above the hover", lambda: eldoc().lstrip().startswith("fn total(a: &") and "```" in eldoc()):
+    if not wait("signature help in ElDoc, above the hover", lambda: eldoc().lstrip().startswith("fn total(a: &") and eldoc().count("u32") >= 2):
         show("ElDoc has: " + eldoc()[:300])
     note("ElDoc shows: " + eldoc()[:160].replace("\n", " "))
 

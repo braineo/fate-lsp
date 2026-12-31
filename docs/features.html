@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Features · fate-lsp</title>
+<meta name="description" content="An LSP client for Emacs in which nothing on the keystroke path waits for a language server.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500&family=Newsreader:opsz,wght@6..72,400;6..72,500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="assets/site.css">
+</head>
+<body>
+<div class="wrap">
+
+<nav class="nav" aria-label="Site">
+  <a class="logo" href="index.html">fate-lsp</a>
+  <div>
+    <a class="l on" href="features.html">Features</a>
+    <a class="l" href="speed.html">Benchmark</a>
+    <a class="l" href="architecture.html">How it is built</a>
+    <a class="l" href="https://github.com/braineo/fate-lsp">GitHub</a>
+    <a class="pill" href="index.html#install">Install</a>
+  </div>
+</nav>
+
+<main>
+<div class="page-head">
+  <span class="chip">FEATURES</span>
+  <h1>What you get</h1>
+  <p class="lead">Real Emacs. Real code.</p>
+</div>
+<div class="row" id="completion">
+  <div class="txt"><span class="chip">COMPLETION</span><h3>From the first character.</h3><p>Ranked in the core. Docs, snippets and auto-import included.</p><p class="how">Corfu or the built-in completion UI</p></div>
+  <figure class="shot"><a href="assets/shots/completion.png" title="Open full size"><img src="assets/shots/completion.png" loading="lazy" width="1136" height="680" alt="Emacs with a completion popup listing string methods and the documentation of starts_with"></a></figure>
+</div>
+<div class="row" id="signature">
+  <div class="txt"><span class="chip">SIGNATURE HELP</span><h3>Signatures above the call.</h3><p>Opens on <code>(</code>. The current parameter is lit.</p><p class="how"><code>fate-lsp-signature-popup</code>; one line in the echo area by default</p></div>
+  <figure class="shot"><a href="assets/shots/signature.png" title="Open full size"><img src="assets/shots/signature.png" loading="lazy" width="1136" height="680" alt="A popup above a call to score showing its signature with the pattern parameter highlighted"></a></figure>
+</div>
+<div class="row" id="diagnostics">
+  <div class="txt"><span class="chip">DIAGNOSTICS</span><h3>Errors beside the line.</h3><p>From every server, through Flycheck or Flymake.</p><p class="how"><code>fate-lsp-diagnostics-delay</code></p></div>
+  <figure class="shot"><a href="assets/shots/diagnostics.png" title="Open full size"><img src="assets/shots/diagnostics.png" loading="lazy" width="1136" height="680" alt="A type error from rust-analyzer shown beside the line: expected usize, found &amp;str"></a></figure>
+</div>
+<div class="row" id="hover">
+  <div class="txt"><span class="chip">DOCUMENTATION</span><h3>Docs at the cursor.</h3><p>Call it again to scroll.</p><p class="how"><code>fate-lsp-hover</code></p></div>
+  <figure class="shot"><a href="assets/shots/hover.png" title="Open full size"><img src="assets/shots/hover.png" loading="lazy" width="1136" height="680" alt="A popup at the cursor with the documentation of Iterator::collect"></a></figure>
+</div>
+<div class="row" id="peek">
+  <div class="txt"><span class="chip">PEEK</span><h3>Peek, without leaving.</h3><p>Places on the right, source on the left. <code>RET</code> goes there.</p><p class="how">Xref (<code>M-?</code>, <code>M-.</code>) with <code>fate-lsp-peek</code> on</p></div>
+  <figure class="shot"><a href="assets/shots/peek.png" title="Open full size"><img src="assets/shots/peek.png" loading="lazy" width="1136" height="680" alt="A panel under the current line listing three references to score with a source preview"></a></figure>
+</div>
+<div class="row" id="calls">
+  <div class="txt"><span class="chip">CALL HIERARCHY</span><h3>Who calls this?</h3><p><code>TAB</code> unfolds a caller. <code>t</code> flips to callees.</p><p class="how"><code>fate-lsp-incoming-calls</code>, <code>fate-lsp-outgoing-calls</code></p></div>
+  <figure class="shot"><a href="assets/shots/calls.png" title="Open full size"><img src="assets/shots/calls.png" loading="lazy" width="1136" height="680" alt="A side window listing the two callers of score with the calling lines"></a></figure>
+</div>
+<div class="row" id="menu">
+  <div class="txt"><span class="chip">MENU</span><h3>One menu.</h3><p>What no server offers is greyed out.</p><p class="how"><code>fate-lsp-menu</code></p></div>
+  <figure class="shot"><a href="assets/shots/menu.png" title="Open full size"><img src="assets/shots/menu.png" loading="lazy" width="1136" height="680" alt="A menu at the bottom of the frame with three columns: Go to, Change, Look"></a></figure>
+</div>
+<section>
+  <div class="head"><span class="chip">ALSO</span><h2>And the rest</h2></div>
+  <div class="bento">
+    <div><h3>Edits</h3><p>Rename, format, code actions, format and organise imports on save, a fringe mark where a quick fix exists.</p></div>
+    <div><h3>Several servers per language</h3><p>A type checker and a linter on one buffer, merged in the core.</p></div>
+    <div><h3>Hints and highlighting</h3><p>Inlay hints, semantic tokens and occurrences of the symbol at point, as minor modes.</p></div>
+    <div><h3>Symbols</h3><p>Imenu for the file, workspace symbols through Xref, a breadcrumb of where you are.</p></div>
+    <div><h3>Files changed outside Emacs</h3><p>Reported to the servers automatically.</p></div>
+    <div><h3><code>fate-lsp-describe</code></h3><p><code>M-x fate-lsp-describe</code> lists what your server offers that fate-lsp does not do yet.</p></div>
+  </div>
+  <p class="fine"><a href="https://github.com/braineo/fate-lsp/blob/master/docs/CLIENTS.md">Feature table beside VS Code and the other clients</a> · <a href="https://github.com/braineo/fate-lsp/blob/master/docs/VSCODE.md">What differs from VS Code</a></p>
+</section>
+
+</main>
+
+<footer class="end">
+  <a href="index.html">Home</a>
+  <a href="features.html">Features</a>
+  <a href="speed.html">Benchmark</a>
+  <a href="architecture.html">How it is built</a>
+  <a href="https://github.com/braineo/fate-lsp/blob/master/docs/DESIGN.md">Design</a>
+  <a href="https://github.com/braineo/fate-lsp/blob/master/docs/CLIENTS.md">Clients compared</a>
+  <a href="https://github.com/braineo/fate-lsp">GitHub</a>
+  <span>GPL-3.0-or-later</span>
+</footer>
+</div>
+
+</body>
+</html>

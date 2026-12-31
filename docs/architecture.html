@@ -1,0 +1,261 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>How it is built · fate-lsp</title>
+<meta name="description" content="An LSP client for Emacs in which nothing on the keystroke path waits for a language server.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500&family=Newsreader:opsz,wght@6..72,400;6..72,500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="assets/site.css">
+</head>
+<body>
+<div class="wrap">
+
+<nav class="nav" aria-label="Site">
+  <a class="logo" href="index.html">fate-lsp</a>
+  <div>
+    <a class="l" href="features.html">Features</a>
+    <a class="l" href="speed.html">Benchmark</a>
+    <a class="l on" href="architecture.html">How it is built</a>
+    <a class="l" href="https://github.com/braineo/fate-lsp">GitHub</a>
+    <a class="pill" href="index.html#install">Install</a>
+  </div>
+</nav>
+
+<main>
+<div class="page-head">
+  <span class="chip">HOW IT IS BUILT</span>
+  <h1>A core between Emacs and the noise.</h1>
+  <p class="lead">Watch what gets through.</p>
+</div>
+
+<section id="flow" style="padding-top:0">
+  <div class="panel">
+    <header><span>live: messages between the three parts</span><span id="f-rate"></span></header>
+    <div class="pick" role="group" aria-label="What is happening">
+      <button type="button" id="f-type" aria-pressed="true">Typing</button>
+      <button type="button" data-noise="0" aria-pressed="true">Quiet servers</button>
+      <button type="button" data-noise="1">10,000 progress reports a second</button>
+      <button type="button" data-noise="2">Diagnostics on every key</button>
+      <button type="button" id="f-pause" aria-pressed="false" style="margin-left:auto">Pause</button>
+    </div>
+    <canvas id="flow-cv" role="img" aria-label="Animation. Keys leave Emacs as small one-way messages and never wait. A large completion answer from a server is parsed beside the core, cut to at most 100 candidates and reaches Emacs as a small message; answers for an older version of the buffer are cancelled or dropped. A flood of server messages piles into the core's outbox, where the newest replaces the one waiting, and a few a second go on to Emacs."></canvas>
+    <footer><span class="key"><i style="background:var(--accent)"></i>from Emacs, or bound for it</span><span class="key"><i style="background:var(--str)"></i>a server's raw answer</span><span class="key"><i style="background:#8089a0"></i>server noise</span><span class="key"><i style="background:var(--slow)"></i>cancelled or dropped</span></footer>
+  </div>
+  <div class="watch">
+    <div><b>Keys only go out.</b></div>
+    <div><b>Big answers shrink.</b></div>
+    <div><b>Old answers die.</b></div>
+    <div><b>Noise stops at the outbox.</b></div>
+  </div>
+  <p class="fine">The reasoning behind each choice is in the <a href="https://github.com/braineo/fate-lsp/blob/master/docs/DESIGN.md">design notes</a>.</p>
+</section>
+
+<section id="quirks">
+  <div class="head"><h2>Every server is odd. The oddness has one home.</h2>
+  <p>A new server is a few lines. Its quirks are one file.</p></div>
+  <div class="layers">
+    <div class="ly"><b>fate-lsp-mode.el</b><i>draws. Names no server.</i></div>
+    <div class="ly core"><b>the core</b><i>everything the protocol allows.</i></div>
+    <div class="ly split">
+      <div><b>configuration</b><i>what data can say.</i>
+<pre>[server.tsc]
+command = "tsc"
+args = ["--lsp", "-stdio"]
+
+[[language]]
+name = "typescript"
+servers = ["tsc", { name = "eslint",
+  only = ["diagnostics", "code-action"] }]</pre></div>
+      <div><b>an adapter</b><i>what only code can do.</i>
+<pre>pub trait Adapter: Sync {
+    fn capabilities(&amp;self) -> Value { … }
+    fn settings(&amp;self, tree, root, file) { … }
+    fn request(&amp;self, method, params) -> … { … }
+    fn notification(&amp;self, method, params) -> … { … }
+    fn commands(&amp;self) -> &amp;[UserCommand] { … }
+}</pre></div>
+    </div>
+  </div>
+  <div class="watch" style="grid-template-columns:repeat(3,1fr)">
+    <div><b>Two adapters so far.</b><p>ESLint and rust-analyzer. 270 lines each.</p></div>
+    <div><b>A fork reuses one.</b><p><code>adapter = "rust-analyzer"</code></p></div>
+    <div><b>No adapter?</b><p>Every standard feature still works.</p></div>
+  </div>
+</section>
+
+<section id="map">
+  <div class="head"><h2>The whole core.</h2></div>
+  <div class="tiles"><div style="flex:1 1 200px"><b>session.rs</b><i>routing, coalescing, restarts</i></div><div style="flex:1 1 200px"><b>session/requests.rs</b><i>fan-out, merge, edits</i></div><div style="flex:1 1 200px"><b>config.rs</b><i>servers, languages</i></div><div style="flex:1 1 200px"><b>digest.rs</b><i>LSP → editor values</i></div><div style="flex:1 1 200px"><b>completion.rs</b><i>filter, rank, bound</i></div><div style="flex:1 1 200px"><b>caps.rs</b><i>capability registry</i></div><div style="flex:1 1 200px"><b>server.rs</b><i>one server process</i></div><div style="flex:1 1 200px"><b>settings.rs</b><i>server settings</i></div><div style="flex:1 1 200px"><b>adapter/eslint.rs</b><i>quirks of ESLint</i></div><div style="flex:1 1 200px"><b>adapter/rust_analyzer.rs</b><i>quirks of rust-analyzer</i></div><div style="flex:1 1 200px"><b>wire.rs</b><i>the Emacs protocol</i></div><div style="flex:1 1 200px"><b>watch.rs</b><i>file watching</i></div><div style="flex:1 1 200px"><b>document.rs</b><i>text as a rope</i></div><div style="flex:1 1 200px"><b>adapter.rs</b><i>adapter interface</i></div><div style="flex:1 1 200px"><b>main.rs</b><i>start-up</i></div></div>
+</section>
+</main>
+
+<style>
+#flow-cv { display: block; width: 100%; height: 470px; }
+.watch { display: grid; grid-template-columns: repeat(4, 1fr); gap: 22px; margin-top: 28px; }
+.watch b { font: 500 15px var(--body); color: var(--fg); } .watch p { margin: 6px 0 0; font-size: 14px; color: var(--quiet); }
+@media (max-width: 860px) { .watch { grid-template-columns: 1fr 1fr; } #flow-cv { height: 380px; } }
+.layers { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; }
+.ly.split > div { min-width: 0; }
+.ly { border: 1px solid var(--border); border-radius: 10px; padding: 16px 20px; background: var(--bg-dim); }
+.ly b { font: 500 15px var(--mono); color: var(--fg); } .ly i { display: block; font-style: normal; color: var(--quiet); font-size: 14px; margin-top: 4px; }
+.ly.core { border-color: var(--accent); } .ly.split { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; }
+.ly pre { margin: 14px 0 0; font: 12.5px/1.6 var(--mono); color: var(--quiet); overflow-x: auto; }
+@media (max-width: 860px) { .ly.split { grid-template-columns: 1fr; } .watch[style] { grid-template-columns: 1fr !important; } }
+</style>
+<script>
+// A picture of how messages move, not a measurement: the rates shown are the ones the core is built to.
+(() => {
+  const cv = document.getElementById("flow-cv"), g = cv.getContext("2d");
+  const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+  const C = { accent: css("--accent"), raw: css("--str"), noise: "#8089a0", bad: css("--slow"), fg: css("--fg"),
+              quiet: css("--quiet"), faint: css("--faint"), border: css("--border"), dim: css("--bg-dim") };
+  let W = 0, H = 0, typing = true, noise = 0, paused = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  let version = 0, parts = [], flashes = [], now = 0, nextKey = 0, burst = 0, round = null;
+  let pending = 0, replaced = 0, nextFlush = 0, nextNoise = 0, sentIn = 0, sentOut = 0, popup = 0;
+  // Places, as fractions of the canvas.
+  const P = { keys: [.17, .26], capf: [.17, .53], show: [.17, .8], text: [.44, .26], route: [.41, .53],
+              rank: [.515, .53], reader: [.62, .53], reader2: [.62, .8], outbox: [.47, .8],
+              s1: [.85, .4], s2: [.85, .8] };
+  const at = n => [P[n][0] * W, P[n][1] * H];
+  const send = (path, o) => parts.push(Object.assign({ path, leg: 0, t: 0, r: 3, color: C.accent, speed: 0.9 }, o));
+  const flash = (place, text, color) => flashes.push({ place, text, color, until: now + 1100 });
+
+  function key() {
+    version++;
+    send(["keys", "text"], { then: () => { send(["text", "s1"], { r: 2 }); } });
+    // A new request cancels the round before it.
+    if (round && !round.done) { round.cancelled = true; send(["route", "s1"], { color: C.bad, r: 2.5 }); flash("route", "cancel", C.bad); }
+    const mine = round = { v: version, cancelled: false, done: false };
+    send(["capf", "route", "s1"], { ring: true, then: () => setTimeout(() => answer(mine), 260) });
+    // A server publishes more than once per key (syntax, then types); one set goes on.
+    if (noise === 2) [120, 160, 200].forEach(ms => setTimeout(() => paused || send(["s2", "reader2", "outbox"],
+      { r: 4, color: C.noise, speed: 1.2, then: () => { if (pending) replaced++; pending = 1; } }), ms));
+  }
+  function answer(mine) {
+    if (paused || mine.cancelled) { mine.done = true; return; }
+    send(["s1", "reader"], { r: 11, color: C.raw, speed: 0.75, then: () => {
+      flash("reader", "parsed here", C.faint);
+      send(["reader", "rank"], { r: 11, color: C.raw, shrink: true, then: () => {
+        mine.done = true;
+        if (mine.cancelled) return flash("rank", "dropped", C.bad);
+        send(["rank", "capf"], { r: 3, then: () => {
+          if (mine.v !== version) return flash("capf", "old version, dropped", C.bad);
+          popup = now + 1400; flash("capf", "popup: 100 candidates", C.accent);
+        } });
+      } });
+    } });
+  }
+  function tick(dt) {
+    now += dt;
+    if (typing && now >= nextKey) {
+      key(); burst++;
+      nextKey = now + (burst % 5 ? 170 : 1500);   // a word, then a pause in which an answer gets through
+    }
+    if (noise === 1 && now >= nextNoise) {         // drawn at a rate the eye can follow
+      nextNoise = now + 22;
+      send(["s2", "reader2", "outbox"], { r: 2.5, color: C.noise, speed: 1.5, then: () => { if (pending) replaced++; pending = 1; } });
+    }
+    if (pending && now >= nextFlush) {             // 250 ms for progress, 150 ms for diagnostics
+      nextFlush = now + (noise === 2 ? 150 : 250); pending = 0; sentOut++;
+      send(["outbox", "show"], { r: 3 });
+    }
+    if (noise === 1) sentIn += dt * 10;
+    parts = parts.filter(p => {
+      const a = at(p.path[p.leg]), b = at(p.path[p.leg + 1]), len = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
+      p.t += dt * p.speed * 0.5 / len;
+      if (p.t < 1) return true;
+      p.t = 0; p.leg++;
+      if (p.leg < p.path.length - 1) return true;
+      if (p.then) p.then();
+      return false;
+    });
+    flashes = flashes.filter(f => f.until > now);
+  }
+  function box(x, y, w, h, title, sub, lit) {
+    g.beginPath(); g.roundRect(x * W, y * H, w * W, h * H, 10); g.fillStyle = C.dim; g.fill();
+    g.strokeStyle = lit ? C.accent : C.border; g.lineWidth = 1; g.stroke();
+    g.fillStyle = C.fg; g.font = "500 16px 'IBM Plex Sans', sans-serif"; g.textAlign = "left"; g.fillText(title, x * W + 14, y * H + 24);
+    if (W >= 640) { g.fillStyle = C.faint; g.font = "12px 'IBM Plex Sans', sans-serif"; g.fillText(sub, x * W + 14, y * H + 42); }
+  }
+  function label(place, text, dy, color, always) {
+    if (W < 640 && !always) return;   // too narrow for every label: the captions below say the same
+    const [x, y] = at(place);
+    g.fillStyle = color || C.quiet; g.font = "12px 'IBM Plex Mono', monospace"; g.textAlign = "center"; g.fillText(text, x, y + dy);
+  }
+  function station(place, lit) {
+    const [x, y] = at(place);
+    g.beginPath(); g.arc(x, y, 5, 0, 7); g.fillStyle = lit ? C.accent : "#2a2f38"; g.fill();
+  }
+  function draw() {
+    g.clearRect(0, 0, W, H);
+    box(.04, .08, .26, .84, "Emacs", "one thread: your keys and the screen", false);
+    box(.345, .08, .34, .84, "Core", "Rust, one event at a time", true);
+    box(.735, .08, .225, .84, "Servers", "as noisy as they like", false);
+    // The lanes.
+    g.strokeStyle = "#1c2028"; g.lineWidth = 1; g.setLineDash([3, 5]);
+    [["keys", "text", "s1"], ["capf", "route", "s1"], ["s1", "reader", "rank", "capf"], ["s2", "reader2", "outbox", "show"]]
+      .forEach(path => { g.beginPath(); path.forEach((n, i) => { const [x, y] = at(n); i ? g.lineTo(x, y) : g.moveTo(x, y); }); g.stroke(); });
+    g.setLineDash([]);
+    ["keys", "capf", "show", "text", "route", "rank", "reader", "reader2", "outbox", "s1", "s2"].forEach(n => station(n, n === "capf" && popup > now));
+    label("keys", "your keys", -14); label("capf", "completion popup", 22); label("show", "diagnostics, progress", 22);
+    label("text", "its copy of the text", -14); label("route", "newest round only", 22); label("rank", "cut to 100", -26);
+    label("reader", "parsed aside", 22, C.faint); label("reader2", "parsed aside", 22, C.faint); label("outbox", "outbox: newest wins", 22);
+    label("s1", "language server", -16); label("s2", "a chatty server", 22);
+    if (pending || replaced) { const [x, y] = at("outbox"); g.beginPath(); g.arc(x, y, 9, 0, 7); g.strokeStyle = C.accent; g.stroke(); }
+    parts.forEach(p => {
+      const a = at(p.path[p.leg]), b = at(p.path[p.leg + 1]);
+      const x = a[0] + (b[0] - a[0]) * p.t, y = a[1] + (b[1] - a[1]) * p.t, r = p.shrink ? p.r - (p.r - 3) * p.t : p.r;
+      g.beginPath(); g.arc(x, y, r, 0, 7);
+      if (p.ring) { g.strokeStyle = p.color; g.lineWidth = 1.5; g.stroke(); } else { g.fillStyle = p.color; g.fill(); }
+    });
+    (W < 640 ? flashes.slice(-1) : flashes).forEach(f => label(f.place, f.text, f.place === "capf" ? -14 : 38, f.color, true));
+    // What goes in at the right and what comes out at the left.
+    g.textAlign = "left"; g.font = "12px 'IBM Plex Mono', monospace";
+    g.fillStyle = C.quiet; g.fillText("buffer version " + version, .04 * W + 14, .92 * H - 12);
+    if (noise === 1) {
+      g.fillStyle = C.quiet; g.fillText(Math.round(sentIn).toLocaleString("en") + " sent", .735 * W + 14, .92 * H - 12);
+      g.fillStyle = C.accent; g.fillText(sentOut + " reached Emacs", .345 * W + 14, .92 * H - 12);
+    }
+  }
+  let last = 0;
+  function frame(t) {
+    const dt = Math.min(50, t - last); last = t;
+    if (!paused) tick(dt);
+    draw(); requestAnimationFrame(frame);
+  }
+  function size() {
+    const dpr = devicePixelRatio || 1; W = cv.clientWidth; H = cv.clientHeight;
+    cv.width = W * dpr; cv.height = H * dpr; g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+  const press = (b, on) => b.setAttribute("aria-pressed", on);
+  document.getElementById("f-type").onclick = e => { typing = !typing; press(e.target, typing); };
+  document.getElementById("f-pause").onclick = e => { paused = !paused; press(e.target, paused); e.target.textContent = paused ? "Play" : "Pause"; };
+  document.querySelectorAll("[data-noise]").forEach(b => b.onclick = () => {
+    noise = +b.dataset.noise; sentIn = sentOut = replaced = pending = 0;
+    document.querySelectorAll("[data-noise]").forEach(o => press(o, o === b));
+    document.getElementById("f-rate").textContent = ["", "progress: at most one every 250 ms per server", "diagnostics: at most one every 150 ms per buffer"][noise];
+  });
+  if (paused) { press(document.getElementById("f-pause"), true); document.getElementById("f-pause").textContent = "Play"; }
+  addEventListener("resize", size); size(); requestAnimationFrame(t => { last = t; frame(t); });
+  if (document.fonts) document.fonts.ready.then(draw);
+})();
+</script>
+
+
+<footer class="end">
+  <a href="index.html">Home</a>
+  <a href="features.html">Features</a>
+  <a href="speed.html">Benchmark</a>
+  <a href="architecture.html">How it is built</a>
+  <a href="https://github.com/braineo/fate-lsp/blob/master/docs/DESIGN.md">Design</a>
+  <a href="https://github.com/braineo/fate-lsp/blob/master/docs/CLIENTS.md">Clients compared</a>
+  <a href="https://github.com/braineo/fate-lsp">GitHub</a>
+  <span>GPL-3.0-or-later</span>
+</footer>
+</div>
+
+</body>
+</html>

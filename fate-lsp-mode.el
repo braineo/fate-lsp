@@ -1753,7 +1753,8 @@ The cdr of the value is the row of the item at INDEX."
   "What the tree shows, a plist: :kind of request, :symbol, :origin MARKER, :nodes.
 A node is a plist: :name, :path, :def [LINE BYTE-COLUMN], :sites, a list
 of places of the core, :state, nil before it is asked, `open', `closed'
-or `leaf', and :children, nodes.")
+`leaf' or `again' for one that is its own caller, :children, nodes, and
+:trail, the nodes above it.")
 
 (defun fate-lsp--icon (kind name)
   "An icon of nerd-icons for the file NAME, or a function with KIND `function'."
@@ -1798,7 +1799,7 @@ or `leaf', and :children, nodes.")
     (insert (propertize
              (concat indent
                      (propertize (pcase (plist-get node :state)
-                                   ('open "▾") ('leaf " ") (_ "▸"))
+                                   ('open "▾") ('leaf " ") ('again "↻") (_ "▸"))
                                  'face 'fate-lsp-calls-chevron)
                      " " (fate-lsp--icon 'function nil)
                      (propertize (plist-get node :name) 'face 'fate-lsp-calls-name)
@@ -1857,9 +1858,18 @@ or `leaf', and :children, nodes.")
     (pcase (plist-get node :state)
       ('nil (let ((children (fate-lsp--calls-ask (plist-get fate-lsp--calls :kind)
                                                  (plist-get node :path) (plist-get node :def))))
+              ;; A function that calls itself, or one further up, is not unfolded again.
+              (let ((key (lambda (n) (list (plist-get n :name) (plist-get n :path)
+                                           (append (plist-get n :def) nil))))
+                    (trail (cons node (plist-get node :trail))))
+                (dolist (child children)
+                  (plist-put child :trail trail)
+                  (when (member (funcall key child) (mapcar key trail))
+                    (plist-put child :state 'again))))
               (plist-put node :children children)
               (plist-put node :state (if children 'open 'leaf))
               (unless children (message "Nothing further for %s" (plist-get node :name)))))
+      ('again (message "%s is already above" (plist-get node :name)))
       ('open (plist-put node :state 'closed))
       ('closed (plist-put node :state 'open)))
     ;; To the line of the name, which stays when what is under it goes.

@@ -188,7 +188,8 @@
           (forward-line 1)
           (fate-lsp-calls-toggle)
           (should (= (line-number-at-pos) 1))
-          (should (equal (nth 3 (funcall lines)) "   caller  a.fake 2"))
+          ;; The fake caller is called by itself: marked, and not unfolded again.
+          (should (equal (nth 3 (funcall lines)) "  ↻ caller  a.fake 2"))
           (should (= (length (funcall lines)) 6))
           (fate-lsp-calls-toggle)
           (should (= (length (funcall lines)) 3))

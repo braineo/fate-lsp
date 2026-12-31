@@ -1,3 +1,6 @@
+// The capabilities sent to servers are one large json! literal.
+#![recursion_limit = "256"]
+
 mod adapter;
 mod caps;
 mod completion;

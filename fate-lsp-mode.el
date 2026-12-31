@@ -72,7 +72,7 @@ build there; when there is neither, you are asked whether to download."
 
 (defcustom fate-lsp-commit-characters t
   "Whether a server's commit characters accept the chosen candidate.
-With the popup of Corfu or Company open and a candidate chosen in it,
+With Corfu's popup open and a candidate chosen in it,
 typing one of that candidate's commit characters (often `.', `(' or `;')
 inserts the candidate and then the character, as in VS Code."
   :type 'boolean)
@@ -152,12 +152,7 @@ LEVEL is 1 for an error, 2 for a warning; a server that is fine is absent.")
 (defvar compilation-environment)
 (defvar corfu--index)
 (defvar corfu--candidates)
-(defvar company-candidates)
-(defvar company-selection)
 (declare-function corfu-insert "ext:corfu")
-(declare-function company-cancel "ext:company")
-(declare-function company-idle-begin "ext:company")
-(declare-function company-complete-selection "ext:company")
 (defvar fate-lsp-mode)
 (defvar fate-lsp-inlay-hints-mode)
 (defvar fate-lsp-highlight-mode)
@@ -608,6 +603,7 @@ for them briefly, giving up as soon as the user types."
            :exclusive 'no
            ;; After a trigger character there is no prefix yet, and the
            ;; candidates are wanted all the same.
+           ;; The capf properties named company- are read by Corfu too.
            :company-prefix-length (and (= start (point)) t)
            :annotation-function
            ;; What the server adds to the label, then what kind of thing it is.
@@ -624,31 +620,23 @@ for them briefly, giving up as soon as the user types."
            :exit-function #'fate-lsp--completion-exit))))
 
 (defun fate-lsp--refresh-popup ()
-  "Make the popup of Corfu or Company show the candidates that just arrived.
+  "Make Corfu's popup show the candidates that just arrived.
 Only after a command that asks for candidates: once the user moves in
 the popup, it is left alone."
-  (when (memq last-command fate-lsp-completion-commands)
-    (cond
-     ((and (bound-and-true-p corfu-mode) (bound-and-true-p corfu-auto))
-      ;; What Corfu's own timer calls; it has no public name for it, and
-      ;; the name changed between Corfu 1 and 2.
-      (when-let* ((show (cl-find-if #'fboundp '(corfu-auto--complete-deferred
-                                                corfu--auto-complete-deferred))))
-        (when completion-in-region-mode (corfu-quit))
-        (funcall show)))
-     ((and (bound-and-true-p company-mode) (bound-and-true-p company-idle-delay))
-      ;; What Company's own timer calls.
-      (when company-candidates (company-cancel))
-      (company-idle-begin (current-buffer) (selected-window)
-                          (buffer-chars-modified-tick) (point))))))
+  (when (and (memq last-command fate-lsp-completion-commands)
+             (bound-and-true-p corfu-mode) (bound-and-true-p corfu-auto))
+    ;; What Corfu's own timer calls; it has no public name for it, and
+    ;; the name changed between Corfu 1 and 2.
+    (when-let* ((show (cl-find-if #'fboundp '(corfu-auto--complete-deferred
+                                              corfu--auto-complete-deferred))))
+      (when completion-in-region-mode (corfu-quit))
+      (funcall show))))
 
 (defun fate-lsp--chosen-candidate ()
-  "Return the candidate chosen in the popup of Corfu or Company, if any."
-  (cond ((and (bound-and-true-p corfu-mode) completion-in-region-mode
-              (>= corfu--index 0))
-         (nth corfu--index corfu--candidates))
-        ((bound-and-true-p company-candidates)
-         (nth company-selection company-candidates))))
+  "Return the candidate chosen in Corfu's popup, if any."
+  (and (bound-and-true-p corfu-mode) completion-in-region-mode
+       (>= corfu--index 0)
+       (nth corfu--index corfu--candidates)))
 
 (defun fate-lsp--commit ()
   "Accept the chosen candidate when one of its commit characters is typed."
@@ -658,9 +646,7 @@ the popup, it is left alone."
     (when-let* ((candidate (fate-lsp--chosen-candidate))
                 (commit (plist-get (get-text-property 0 'fate-lsp-item candidate) :commit))
                 ((seq-contains-p commit last-command-event)))
-      (if (bound-and-true-p company-candidates)
-          (company-complete-selection)
-        (corfu-insert)))))
+      (corfu-insert))))
 
 ;;;; Diagnostics
 

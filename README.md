@@ -14,7 +14,7 @@ Status: early, usable. With several servers per language:
 
 | Feature | Emacs interface |
 |---|---|
-| Completion with fuzzy matching, snippets, documentation, auto-import | `completion-at-point-functions` (Corfu, Company, built-in) |
+| Completion with fuzzy matching, snippets, documentation, auto-import | `completion-at-point-functions` (Corfu, built-in) |
 | Diagnostics, pushed and pulled | Flycheck or Flymake; shown once typing pauses (`fate-lsp-diagnostics-delay`) |
 | Documentation of the thing at point | `fate-lsp-hover`: a popup at point (with [posframe](https://github.com/tumashu/posframe)), else a window |
 | Signature help | ElDoc, one line; documentation too with `fate-lsp-eldoc-hover` |
@@ -47,8 +47,8 @@ and macOS, x86_64 and aarch64), checked against its published checksum;
 `cargo build --release` in the package directory, or set
 `fate-lsp-server-path` to any build.
 
-Completion candidates arrive asynchronously. With Corfu (`corfu-auto`) or
-Company the popup is refreshed when they land; other frontends pick them up
+Completion candidates arrive asynchronously. With Corfu (`corfu-auto`) the
+popup is refreshed when they land; other frontends pick them up
 on the next keystroke (see `fate-lsp-completion-ready-hook`). After a
 character the server names (a dot, say) candidates are offered before any
 letter is typed. A character the server names for a candidate

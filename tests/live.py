@@ -298,7 +298,7 @@ def rust(work):
         keys("RET")
     if true("(require 'posframe nil t)")():
         panel = '(and fate-lsp--peek (frame-visible-p (buffer-local-value (quote posframe--frame) (get-buffer " *fate-lsp-peek*"))) (with-current-buffer " *fate-lsp-peek*" (buffer-string)))'
-        wait("references open in a panel under the line", lambda: all(n in (string(panel) or "") for n in ("references in 2 files", "shapes.rs", "Square::new(4)")))
+        wait("references open in a panel under the line", lambda: all(n in (string(panel) or "") for n in (" references", "shapes.rs", "Square::new(4)")))
         before = string(panel) or ""
         keys("M-n")
         wait("M-n chooses the next place", lambda: "2 of " in (string(panel) or "") and string(panel) != before)
@@ -336,16 +336,18 @@ def rust(work):
         wait("Imenu jumps to a function", lambda: where().startswith("main.rs:5:"))
 
     # ---- who calls a function and what it calls; what point is in
-    xref = lambda: string('(live-text "*xref*")') or ""
-    ev('(when (get-buffer "*xref*") (kill-buffer "*xref*"))')
+    tree = lambda: string('(live-text "*fate-lsp calls*")') or ""
     goto("fn total", 2)
     command("fate-lsp-incoming-calls")
-    wait("incoming calls: the caller by name, at the line that calls", lambda: "main: let sum = total(&first, &second);" in xref())
-    ev('(when (get-buffer "*xref*") (kill-buffer "*xref*"))')
-    visit(main)
+    wait("incoming calls: the caller by name, over the line that calls", lambda: "main" in tree() and "let sum = total(&first, &second);" in tree())
+    keys("TAB")
+    wait("TAB unfolds a caller: nothing calls main", lambda: "Nothing further for main" in (string("(current-message)") or ""))
+    keys("n RET")
+    wait("RET on a call goes to it", lambda: where().startswith("main.rs:") and "let sum = total" in where())
     goto("fn total", 2)
     command("fate-lsp-outgoing-calls")
-    wait("outgoing calls: what is called, where it is defined", lambda: "area: fn area(&self) -> u32;" in xref() and "shapes.rs" in xref())
+    wait("outgoing calls: what is called, where it is defined", lambda: "area" in tree() and "shapes.rs" in tree() and "fn area(&self) -> u32;" in tree())
+    keys("q")
     ev('(when (get-buffer "*xref*") (kill-buffer "*xref*"))')
     visit(main)
     goto("let first", 2)

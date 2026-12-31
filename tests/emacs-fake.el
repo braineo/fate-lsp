@@ -167,18 +167,41 @@
         (let ((last-command 'self-insert-command)) (fate-lsp--refresh-popup))
         (should (= calls 1))))))
 
-(ert-deftest fake-call-hierarchy-is-shown-with-xref ()
+(ert-deftest fake-call-hierarchy-is-a-tree ()
   (fake-with-buffer
     (goto-char (point-min))
     (forward-line 1)
-    (let (shown)
-      (cl-letf (((symbol-function 'xref-show-xrefs) (lambda (fetcher _) (setq shown (funcall fetcher)))))
+    (let ((lines (lambda ()
+                   (with-current-buffer "*fate-lsp calls*"
+                     (mapcar (lambda (l) (string-trim-right (replace-regexp-in-string "[▸▾]" "" l)))
+                             (split-string (buffer-substring-no-properties (point-min) (point-max))
+                                           "\n" t))))))
+      (save-window-excursion
         (fate-lsp-incoming-calls)
-        (should (equal (mapcar #'xref-item-summary shown)
-                       '("caller: print(żółw) // żółw" "caller: last line")))
-        (should (equal (mapcar (lambda (x) (xref-location-line (xref-item-location x))) shown) '(2 3)))
-        (fate-lsp-outgoing-calls)
-        (should (equal (mapcar #'xref-item-summary shown) '("callee: last line")))))))
+        ;; One caller, with the two lines where it calls under its name.
+        (should (equal (funcall lines)
+                       '(" caller  a.fake 2" "    2  print(żółw) // żółw" "    3  last line")))
+        (with-current-buffer "*fate-lsp calls*"
+          (should (string-match-p "1 caller" (format "%s" header-line-format)))
+          ;; Unfolded, the callers of the caller are under it; folded, they go.
+          (goto-char (point-min))
+          (forward-line 1)
+          (fate-lsp-calls-toggle)
+          (should (= (line-number-at-pos) 1))
+          (should (equal (nth 3 (funcall lines)) "   caller  a.fake 2"))
+          (should (= (length (funcall lines)) 6))
+          (fate-lsp-calls-toggle)
+          (should (= (length (funcall lines)) 3))
+          ;; RET on a line that calls goes to it.
+          (forward-line 2)
+          (fate-lsp-calls-visit)
+          (should (equal (buffer-file-name (window-buffer)) fake-file))
+          (should (= (line-number-at-pos (window-point)) 3)))
+        (with-current-buffer "*fate-lsp calls*"
+          (fate-lsp-calls-other-direction)
+          (should (equal (funcall lines) '(" callee  a.fake 1" "    3  last line")))
+          (should (string-match-p "1 callee" (format "%s" header-line-format))))
+        (kill-buffer "*fate-lsp calls*")))))
 
 (ert-deftest fake-highlight-marks-occurrences ()
   (fake-with-buffer
@@ -425,9 +448,10 @@
           (should (equal (mapcar (lambda (i) (xref-file-location-line (xref-item-location i)))
                                  (plist-get fate-lsp--peek :items))
                          '(2 3 1)))
-          (should (string-match-p "1 of 3 references in 2 files" shown))
+          (should (string-match-p "1 of 3 references" shown))
           (should (string-match-p "   2 second żółw here" shown))
-          (should (string-match-p "other.fake 2" shown))
+          (should (string-match-p "^ other.fake " shown))
+          (should (string-match-p "▾ other.fake 2 " shown))
           (let ((at (string-match "żółw here" shown)))
             (should (memq 'fate-lsp-peek-match (ensure-list (get-text-property at 'face shown)))))
           (fate-lsp-peek-next 2)

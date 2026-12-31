@@ -18,7 +18,7 @@ Status: early, usable. With several servers per language:
 | Diagnostics, pushed and pulled | Flycheck or Flymake; shown once typing pauses (`fate-lsp-diagnostics-delay`) |
 | Documentation of the thing at point | `fate-lsp-hover`: a popup at point, drawn with [posframe](https://github.com/tumashu/posframe); a window in a terminal |
 | Signature help | one line in the echo area (ElDoc) with the parameter being typed highlighted. With `fate-lsp-signature-popup`: a popup above the call, opened by `(` or `,`, with the parameter's and the function's documentation; `M-n`/`M-p` go through overloads while it is shown |
-| Who calls a function, what it calls | `fate-lsp-incoming-calls`, `fate-lsp-outgoing-calls`, shown by Xref |
+| Who calls a function, what it calls | `fate-lsp-incoming-calls`, `fate-lsp-outgoing-calls`: a tree in a side window, each function over the lines that call. `TAB` unfolds a function to its own callers, `SPC` shows a line, `RET` goes there, `t` turns callers into callees |
 | Definition, references, workspace symbols | Xref (`M-.`, `M-?`, `xref-find-apropos`) |
 | Peek: references, and definitions when there are several, in a panel under the line of point, with the source around the chosen place | `fate-lsp-peek`, on. `M-n`/`M-p` choose, `RET` goes there, `M-RET` in another window, `C-o` hands the places to `xref-show-xrefs-function`, any other key closes |
 | Implementation, type definition, declaration | `fate-lsp-find-implementation`, `-type-definition`, `-declaration` |

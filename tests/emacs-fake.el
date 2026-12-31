@@ -49,6 +49,7 @@
                         server (concat fake-dir "server.log") server (concat fake-dir "server.log")
                         server (concat fake-dir "server.log") server (concat fake-dir "server.log"))
                 nil (concat fake-dir "config.toml") nil 'silent)
+  (setq fate-lsp-diagnostics-delay 0)   ; batch Emacs is never idle
   (setq fate-lsp-server-path (expand-file-name "target/release/fate-lsp")
         fate-lsp-config-file (concat fake-dir "config.toml")
         fate-lsp-diagnostics-frontend 'flymake
@@ -281,6 +282,27 @@
         (setq-default fate-lsp-formatters nil)
         (set-buffer-modified-p nil)
         (kill-buffer)))))
+
+(ert-deftest fake-diagnostics-wait-until-typing-pauses ()
+  (fake-with-buffer
+    (let ((fate-lsp-diagnostics-delay 60) (shown 0))
+      (cl-letf (((symbol-function 'fate-lsp--report-diagnostics) (lambda () (cl-incf shown))))
+        (fate-lsp--diagnostics-arrived)
+        (fate-lsp--diagnostics-arrived)
+        (should (= shown 0))
+        ;; One timer for the latest of them.
+        (should (= 1 (cl-count (current-buffer) timer-idle-list :key (lambda (timer) (car (timer--args timer))))))
+        (timer-event-handler fate-lsp--diagnostics-timer)
+        (should (= shown 1))))))
+
+(ert-deftest fake-documentation-is-shown-on-request-not-by-eldoc ()
+  (fake-with-buffer
+    (should-not (fate-lsp-hover-eldoc #'ignore))
+    (fate-lsp-hover)
+    (should (fake-wait (lambda () (get-buffer "*fate-lsp: documentation*"))))
+    (with-current-buffer "*fate-lsp: documentation*"
+      (should (> (buffer-size) 0))
+      (kill-buffer))))
 
 (ert-deftest fake-eldoc-shows-signature-and-hover ()
   (fake-with-buffer

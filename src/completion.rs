@@ -115,7 +115,7 @@ pub fn convert(
                 .map(|r| &r["start"])
                 .filter(|p| p.is_object())
                 .map(&position);
-            // An edit that starts before the word (JSON's begins at the quote)
+            // An edit that starts before the word (at an opening quote, say)
             // is matched from where it starts, as its filter text is.
             let typed = from
                 .filter(|p| p.0 == end.0 && p.1 <= end.1)
@@ -265,7 +265,7 @@ mod tests {
             (items[2].from, items[2].to, items[2].snippet),
             (Some((0, 1)), None, false)
         );
-        // An edit that starts at the quote before the word, as JSON's do.
+        // An edit that starts at the quote before the word.
         let keys = json!([
             {"label": "scripts", "filterText": "\"scripts\"", "textEdit": {"newText": "\"scripts\"", "range": at(2, 6)}},
             {"label": "name", "filterText": "\"name\"", "textEdit": {"newText": "\"name\"", "range": at(2, 6)}},

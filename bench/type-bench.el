@@ -15,7 +15,10 @@
   (dolist (d (directory-files (getenv "BENCH_ELPA") t "\\`[^.]"))
     (when (file-directory-p d) (add-to-list 'load-path d))))
 
-(defconst b-script
+;; BENCH_LOAD: a file of your own to load first, to time or trace a run.
+(when (getenv "BENCH_LOAD") (load (getenv "BENCH_LOAD")))
+
+(defvar b-script
   '("\r" "let mut names = Vec::new();" "\r"
     "for doc in self.ed" (tab "editor") ".docu" (tab "documents") ".values() {" "\r"
     "na" (tab "names") ".push(doc.version());" "\r" "}" "\r"
@@ -29,6 +32,20 @@
     "self.edi" (keys "DEL" "DEL" "DEL") "edit" (tab "editor") ".docum" (tab "documents") ".len();" "\r"
     "let params = lsp_types::ShowMessagePa" (tab "ShowMessageParams")
     " { typ: level, message: format!(\"{total}\") };" "\r"))
+
+;; The same session for this repository: BENCH_SCRIPT=fate, with
+;; BENCH_FILE=src/session.rs and BENCH_ANCHOR='fn server_exit(&mut self'.
+(when (equal (getenv "BENCH_SCRIPT") "fate")
+  (setq b-script
+        '("\r" "let mut names = Vec::new();" "\r"
+          "for doc in self.do" (tab "docs") ".values() {" "\r"
+          "na" (tab "names") ".push(doc.version);" "\r" "}" "\r"
+          "let total = nmaes.len();" (keys "C-a" "C-k")
+          "let total = na" (tab "names") ".len();" "\r"
+          "let level = serde_json::Vlaue" (keys "M-DEL") "Val" (tab "Value") ; typos:ignore
+          "::Nu" (tab "Null") ";" "\r"
+          "self.ser" (keys "DEL" "DEL" "DEL") "serv" (tab "servers") ".len();" "\r"
+          "let state = State::Rea" (tab "Ready") ";" "\r")))
 
 (defun b-ev (type &optional value) (push (cons type (or value (float-time))) b-events))
 
@@ -100,7 +117,7 @@ SINCE is when the prefix was finished.  Give up after half a second and type it.
   (end-of-line)
   (let ((cpu0 (float-time (get-internal-run-time))) (t0 (float-time)))
     ;; K: the command has run and the screen is redrawn.
-    (add-hook 'post-command-hook (lambda () (redisplay t) (b-ev "K")) 90)
+    (add-hook 'post-command-hook (lambda () (redisplay t) (b-ev "K") (b-ev "N" (format "%s after %S" this-command (buffer-substring (max (pos-bol) (- (point) 12)) (point))))) 90)
     (setq b-finish
           (lambda ()
             (when (bound-and-true-p fate-lsp-mode)
@@ -145,6 +162,16 @@ SINCE is when the prefix was finished.  Give up after half a second and type it.
          lsp-proxy-server-path (expand-file-name "target/release/emacs-lsp-proxy" (getenv "LSP_PROXY_DIR")))
    (b-corfu)
    (lsp-proxy-mode 1))
+  ;; The baseline: the same popup, filled from the buffer's words, no server.
+  ("words"
+   (b-corfu)
+   ;; Collected once: scanning the buffer on every key would be the cost measured.
+   (let ((words (delete-dups (split-string (buffer-string) "[^[:alnum:]_]+" t))))
+     (add-hook 'completion-at-point-functions
+               (lambda ()
+                 (when-let* ((b (bounds-of-thing-at-point 'symbol)))
+                   (list (car b) (cdr b) words)))
+               nil t)))
   ("fate"
    (add-to-list 'load-path (getenv "FATE_DIR"))
    (require 'fate-lsp-mode)

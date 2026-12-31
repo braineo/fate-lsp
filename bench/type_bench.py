@@ -4,7 +4,8 @@
 usage: BENCH_FILE=/project/src/file.rs BENCH_ANCHOR='fn some_function(' \\
        type_bench.py CLIENT WARMUP_SECS LABEL
 
-CLIENT is fate, eglot, lsp-proxy or lsp-bridge. The session (see `b-script' in
+CLIENT is fate, eglot, lsp-proxy, lsp-bridge, or words: Corfu filled from the
+buffer's words and no server, the baseline for what the popup itself costs. The session (see `b-script' in
 type-bench.el) is typed on a new line after the first line containing
 BENCH_ANCHOR: prefixes completed with TAB, typos, word and line deletes.
 Before each TAB the driver waits, as a person would, until the wanted
@@ -21,6 +22,7 @@ Reported:
 Environment:
   BENCH_GUI=1        real GUI Emacs with your init; default is `emacs -nw -Q`
   KEY_INTERVAL       seconds between keys (default 0.1)
+  BENCH_SCRIPT=fate  the session written for this repository's src/session.rs
   BENCH_ELPA         directory containing corfu-*/ (for fate, eglot, lsp-proxy)
   LSP_PROXY_DIR, LSP_BRIDGE_DIR, LSP_BRIDGE_PYTHON   the other clients
 """
@@ -84,12 +86,13 @@ for p in procs:
 if not os.path.exists(out):
     print("%-10s %-10s | NO RESULT" % (client, label))
     sys.exit(1)
-cpu, sent, done, waits, missed, wrong = "?", [], [], [], [], []
+cpu, sent, done, waits, missed, wrong, names = "?", [], [], [], [], [], []
 for line in open(out):
     kind, _, value = line.rstrip("\n").partition(" ")
     if kind == "C": cpu = value
     elif kind == "S": sent.append(float(value))
     elif kind == "K": done.append(float(value))
+    elif kind == "N": names.append(value)
     elif kind == "W": waits.append(float(value) * 1000)
     elif kind == "M": missed.append(value)
     elif kind == "X": wrong.append(value)
@@ -105,5 +108,8 @@ print("%-10s %-10s | key->screen ms p50 %5.1f p90 %5.1f max %5.1f, >50ms %2d/%d 
       % (client, label, pct(lat, .5), pct(lat, .9), lat[-1], sum(x > 50 for x in lat), len(lat),
          len(waits), len(waits) + len(missed), pct(waits, .5), waits[-1] if waits else float("nan"),
          " | WRONG INSERT %s" % wrong if wrong else "", cpu, sync))
+for s, d, name in zip(sent, done, names):
+    if (d - s) * 1000 > 50:
+        print("%-10s %-10s | %.0f ms: %s" % ("", "", (d - s) * 1000, name))
 if missed:
     print("%-10s %-10s | typed by hand after waiting 500 ms: %s" % ("", "", " ".join(missed)))

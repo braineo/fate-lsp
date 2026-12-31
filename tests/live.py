@@ -257,6 +257,19 @@ def rust(work):
     time.sleep(2)
     keys("C-b")
     wait("hover in ElDoc", lambda: "fn total(a: &dyn Shape" in eldoc())
+    if true("(require 'posframe nil t)")():
+        ev("(setq fate-lsp-eldoc-hover nil)")
+        command("fate-lsp-hover")
+        popup = '(and (frame-live-p (buffer-local-value (quote posframe--frame) (get-buffer " *fate-lsp-hover*"))) (frame-visible-p (buffer-local-value (quote posframe--frame) (get-buffer " *fate-lsp-hover*"))))'
+        wait("documentation in a popup at point", lambda: "fn total(a: &dyn Shape" in (string('(live-text " *fate-lsp-hover*")') or "") and true(popup)())
+        echo = string("(or (current-message) \"\")") or ""
+        wait("and nothing of it in the echo area", lambda: "Shape" not in echo, 0)
+        keys("C-f")
+        wait("the popup goes away with the next command", lambda: not true(popup)())
+        keys("C-b")
+        ev("(setq fate-lsp-eldoc-hover t)")
+    else:
+        note("documentation popup: posframe is not on LIVE_LOAD_PATH, not tried")
     goto("= total(")
     wait("signature help in ElDoc, above the hover", lambda: eldoc().lstrip().startswith("fn total(a: &") and "```" in eldoc())
     note("ElDoc shows: " + eldoc()[:160].replace("\n", " "))

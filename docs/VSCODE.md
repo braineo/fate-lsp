@@ -75,7 +75,7 @@ The VS Code extensions for those add client-side logic of their own.
 | Area | VS Code | fate-lsp |
 |---|---|---|
 | Hover | on mouse hover | `fate-lsp-hover`: a popup at point, gone with the next command; through ElDoc as well with `fate-lsp-eldoc-hover` |
-| Signature help | popup on trigger characters | one line in the echo area, through ElDoc |
+| Signature help | popup on trigger characters | the same, above the call, with posframe; the server is not told which overload is being looked at. Otherwise one line in the echo area, through ElDoc |
 | Diagnostics while typing | drawn as they arrive | held until typing pauses for `fate-lsp-diagnostics-delay`, so that text does not move where errors are drawn as lines of their own |
 | Code actions | requested on every cursor move | requested by `fate-lsp-code-actions` |
 | Document symbols | kept current for the outline | requested when Imenu is used |

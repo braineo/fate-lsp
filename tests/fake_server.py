@@ -69,11 +69,18 @@ def handle(method, params):
     if method == "initialize":
         return {"capabilities": {
             "positionEncoding": encoding, "textDocumentSync": {"openClose": True, "change": 2, "save": {"includeText": True}},
-            "hoverProvider": True, "documentHighlightProvider": True, "documentSymbolProvider": True,
+            "hoverProvider": True, "signatureHelpProvider": {"triggerCharacters": ["("], "retriggerCharacters": [","]}, "documentHighlightProvider": True, "documentSymbolProvider": True,
             "completionProvider": {"triggerCharacters": ["."], "allCommitCharacters": ["!"]}, "callHierarchyProvider": True,
             **({"diagnosticProvider": {"interFileDependencies": False, "workspaceDiagnostics": False}} if name == "rusty" else {}), "documentFormattingProvider": True,
             "renameProvider": {"prepareProvider": True}, "codeActionProvider": True,
             "executeCommandProvider": {"commands": ["fake.applyEdit", "fake.crash", "fake.silent"]}}}
+    if method == "textDocument/signatureHelp":
+        before = docs[uri].split("\n")[position["line"]][:offset(docs[uri].split("\n")[position["line"]], position["character"])]
+        if before.count("(") <= before.count(")"):
+            return None  # not in a call
+        return {"activeSignature": 1, "activeParameter": 0, "signatures": [
+            {"label": "print()"},
+            {"label": "print(what: str)", "documentation": "Prints it.", "parameters": [{"label": "what: str", "documentation": "the text"}]}]}
     if method == "textDocument/hover":
         line = docs[uri].split("\n")[position["line"]]
         if "SLOW" in line:

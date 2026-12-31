@@ -17,7 +17,7 @@ Status: early, usable. With several servers per language:
 | Completion with fuzzy matching, snippets, documentation, auto-import | `completion-at-point-functions` (Corfu, built-in) |
 | Diagnostics, pushed and pulled | Flycheck or Flymake; shown once typing pauses (`fate-lsp-diagnostics-delay`) |
 | Documentation of the thing at point | `fate-lsp-hover`: a popup at point (with [posframe](https://github.com/tumashu/posframe)), else a window |
-| Signature help | ElDoc, one line; documentation too with `fate-lsp-eldoc-hover` |
+| Signature help | a popup above the call, opened by `(` or `,`, with the parameter's and the function's documentation; `M-n`/`M-p` go through overloads while it is shown. Without posframe, or with `fate-lsp-signature-popup` off: one line in ElDoc |
 | Who calls a function, what it calls | `fate-lsp-incoming-calls`, `fate-lsp-outgoing-calls`, shown by Xref |
 | Definition, references, workspace symbols | Xref (`M-.`, `M-?`, `xref-find-apropos`) |
 | Implementation, type definition, declaration | `fate-lsp-find-implementation`, `-type-definition`, `-declaration` |
@@ -28,7 +28,8 @@ Status: early, usable. With several servers per language:
 | Format on save | `fate-lsp-format-on-save` |
 | Files changed outside Emacs | reported to servers automatically |
 
-No keys are bound. [docs/VSCODE.md](docs/VSCODE.md) compares the behaviour
+No keys are bound, except `M-n` and `M-p` while a signature popup with
+several overloads is shown. [docs/VSCODE.md](docs/VSCODE.md) compares the behaviour
 with VS Code and lists what is missing. Everything else is listed, per buffer, by `M-x fate-lsp-describe`
 as "not implemented in fate-lsp yet". See [docs/DESIGN.md](docs/DESIGN.md).
 

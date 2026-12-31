@@ -145,6 +145,9 @@ pub enum ToEmacs {
         servers: Vec<ServerInfo>,
         features: Vec<&'static str>,
         triggers: Vec<String>,
+        /// Characters after which a signature is asked for.
+        #[serde(rename = "signature-triggers")]
+        signature_triggers: Vec<String>,
         commands: Vec<CommandInfo>,
     },
     Completion {

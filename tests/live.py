@@ -267,7 +267,18 @@ def rust(work):
         keys("C-f")
         wait("the popup goes away with the next command", lambda: not true(popup)())
         keys("C-b")
-        ev("(setq fate-lsp-eldoc-hover t)")
+        ev("(setq fate-lsp-eldoc-hover t fate-lsp-signature-popup t)")
+        goto("let sum", 0)
+        keys("C-e RET")
+        type_("total(")
+        signature = lambda: string('(live-text " *fate-lsp-signature*")') or ""
+        shown = '(and (live-in fate-lsp--signature) (frame-visible-p (buffer-local-value (quote posframe--frame) (get-buffer " *fate-lsp-signature*"))))'
+        wait("the signature in a popup after an opening parenthesis", lambda: "fn total(a: &" in signature() and true(shown)())
+        type_("&first, ")
+        wait("the popup follows to the second parameter", lambda: true("(live-in (equal (plist-get fate-lsp--signature :param) (quote (%d %d))))" % (signature().find("b: &"), signature().find(") ->")))(), 5)
+        keys("C-a C-k C-k")
+        wait("and goes away when point leaves the call", lambda: not true("(live-in fate-lsp--signature)")())
+        ev("(setq fate-lsp-signature-popup nil)")
     else:
         note("documentation popup: posframe is not on LIVE_LOAD_PATH, not tried")
     goto("= total(")

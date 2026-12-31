@@ -330,6 +330,7 @@ impl Session {
                 servers: vec![],
                 features: vec![],
                 triggers: vec![],
+                signature_triggers: vec![],
                 commands: vec![],
             });
             return;
@@ -539,25 +540,35 @@ impl Session {
             .filter(|f| f.implemented && !self.providers(doc, f.name).is_empty())
             .map(|f| f.name)
             .collect();
-        let mut triggers: Vec<String> = self
-            .providers(doc, COMPLETION)
-            .iter()
-            .flat_map(|(_, _, options)| {
-                options["triggerCharacters"]
-                    .as_array()
-                    .cloned()
-                    .unwrap_or_default()
-            })
-            .filter_map(|c| c.as_str().map(String::from))
-            .collect();
-        triggers.sort();
-        triggers.dedup();
+        // Characters after which servers want to be asked, per feature.
+        let characters = |feature: &str, keys: &[&str]| {
+            let mut found: Vec<String> = self
+                .providers(doc, feature)
+                .iter()
+                .flat_map(|(_, _, options)| {
+                    keys.iter()
+                        .filter_map(|key| options[*key].as_array())
+                        .flatten()
+                        .filter_map(|c| c.as_str().map(String::from))
+                        .collect::<Vec<_>>()
+                })
+                .collect();
+            found.sort();
+            found.dedup();
+            found
+        };
+        let triggers = characters(COMPLETION, &["triggerCharacters"]);
+        let signature_triggers = characters(
+            "signature-help",
+            &["triggerCharacters", "retriggerCharacters"],
+        );
         let commands = self.commands(doc);
         self.send(ToEmacs::Buffer {
             path: path.to_string(),
             servers,
             features,
             triggers,
+            signature_triggers,
             commands,
         });
     }

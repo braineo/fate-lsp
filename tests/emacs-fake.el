@@ -296,6 +296,33 @@
         (timer-event-handler fate-lsp--diagnostics-timer)
         (should (= shown 1))))))
 
+(ert-deftest fake-signature-popup-opens-follows-and-leaves ()
+  (fake-with-buffer
+    (let ((fate-lsp--posframe t) shown hidden)
+      (cl-letf (((symbol-function 'display-graphic-p) (lambda (&rest _) t))
+                ((symbol-function 'posframe-show)
+                 (lambda (_buffer &rest keys) (setq shown (substring-no-properties (plist-get keys :string)))))
+                ((symbol-function 'posframe-hide) (lambda (&rest _) (setq hidden t))))
+        ;; ElDoc leaves the signature to the popup.
+        (should-not (fate-lsp-signature-eldoc #'ignore))
+        (goto-char (point-min))
+        (forward-line 1)
+        (search-forward "print(")
+        ;; Moving there opens nothing; typing the parenthesis does.
+        (let ((this-command 'forward-char)) (fate-lsp--signature-post-command))
+        (let ((this-command 'self-insert-command)) (fate-lsp--signature-post-command))
+        (should (fake-wait (lambda () shown)))
+        (should (equal shown "2/2  print(what: str)\n\nthe text\n\nPrints it."))
+        (should fate-lsp--signature-several)
+        (fate-lsp-signature-next)
+        (should (equal shown "1/2  print()"))
+        ;; Past the closing parenthesis the server has no signature: it goes.
+        (search-forward ")")
+        (let ((this-command 'forward-char)) (fate-lsp--signature-post-command))
+        (should (fake-wait (lambda () hidden)))
+        (should-not fate-lsp--signature)
+        (should-not fate-lsp--signature-several)))))
+
 (ert-deftest fake-documentation-is-shown-on-request-not-by-eldoc ()
   (fake-with-buffer
     (should-not (fate-lsp-hover-eldoc #'ignore))

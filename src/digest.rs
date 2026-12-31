@@ -242,50 +242,62 @@ pub fn symbols(doc: &Document, result: &Value, utf8: bool) -> Value {
         .collect()
 }
 
-/// The active signature as {label, doc, param: [start, end] in chars or null}.
+/// The active signature as {label, doc, param: [start, end] in chars or
+/// null, pdoc: what the active parameter is for}, with `index` and `all`
+/// (every overload in that shape) when there are several.
 pub fn signature(result: &Value) -> Value {
-    let active: usize = result["activeSignature"].as_u64().unwrap_or(0).fit();
-    let Some(sig) = result["signatures"]
-        .as_array()
-        .and_then(|s| s.get(active).or(s.first()))
-    else {
+    let Some(signatures) = result["signatures"].as_array().filter(|s| !s.is_empty()) else {
         return Value::Null;
     };
+    let active: usize = result["activeSignature"].as_u64().unwrap_or(0).fit();
+    let active = if active < signatures.len() { active } else { 0 };
+    let all: Vec<Value> = signatures
+        .iter()
+        .map(|sig| one_signature(sig, result))
+        .collect();
+    let mut shown = all[active].clone();
+    if all.len() > 1 {
+        shown["index"] = json!(active);
+        shown["all"] = json!(all);
+    }
+    shown
+}
+
+fn one_signature(sig: &Value, result: &Value) -> Value {
     let label = sig["label"].as_str().unwrap_or_default();
     let index: usize = sig["activeParameter"]
         .as_u64()
         .or(result["activeParameter"].as_u64())
         .unwrap_or(0)
         .fit();
-    let param = sig["parameters"]
-        .as_array()
-        .and_then(|p| p.get(index))
-        .and_then(|p| match &p["label"] {
-            // Offsets are UTF-16 units into the label; Emacs wants characters.
-            Value::Array(range) => {
-                let chars = |units: u64| {
-                    label
-                        .chars()
-                        .scan(0, |seen, c| {
-                            let at = *seen;
-                            *seen += c.len_utf16() as u64;
-                            Some(at)
-                        })
-                        .take_while(|at| *at < units)
-                        .count()
-                };
-                Some((
-                    chars(range.first()?.as_u64()?),
-                    chars(range.get(1)?.as_u64()?),
-                ))
-            }
-            Value::String(text) => label.find(text.as_str()).map(|at| {
-                let start = label[..at].chars().count();
-                (start, start + text.chars().count())
-            }),
-            _ => None,
-        });
-    json!({"label": label, "doc": markup(&sig["documentation"]), "param": param})
+    let parameter = sig["parameters"].as_array().and_then(|p| p.get(index));
+    let param = parameter.and_then(|p| match &p["label"] {
+        // Offsets are UTF-16 units into the label; Emacs wants characters.
+        Value::Array(range) => {
+            let chars = |units: u64| {
+                label
+                    .chars()
+                    .scan(0, |seen, c| {
+                        let at = *seen;
+                        *seen += c.len_utf16() as u64;
+                        Some(at)
+                    })
+                    .take_while(|at| *at < units)
+                    .count()
+            };
+            Some((
+                chars(range.first()?.as_u64()?),
+                chars(range.get(1)?.as_u64()?),
+            ))
+        }
+        Value::String(text) => label.find(text.as_str()).map(|at| {
+            let start = label[..at].chars().count();
+            (start, start + text.chars().count())
+        }),
+        _ => None,
+    });
+    let pdoc = parameter.map_or(String::new(), |p| markup(&p["documentation"]));
+    json!({"label": label, "doc": markup(&sig["documentation"]), "param": param, "pdoc": pdoc})
 }
 
 /// InlayHint[] as [{pos, text, left, right}].
@@ -330,6 +342,28 @@ mod tests {
         assert_eq!(signature(&result)["param"], json!([9, 14]));
         let by_offset = json!({"activeParameter": 0, "signatures": [{"label": "f(é: u8)", "parameters": [{"label": [2, 7]}]}]});
         assert_eq!(signature(&by_offset)["param"], json!([2, 7]));
+        // Several overloads: the active one on top, all of them listed, each
+        // with what its active parameter is for.
+        let two = json!({"activeSignature": 1, "activeParameter": 0, "signatures": [
+            {"label": "f()"},
+            {"label": "f(a: u8)", "documentation": "Does f.", "parameters": [{"label": "a: u8", "documentation": "how many"}]}]});
+        let shown = signature(&two);
+        assert_eq!(
+            (
+                &shown["label"],
+                &shown["index"],
+                &shown["pdoc"],
+                &shown["doc"]
+            ),
+            (
+                &json!("f(a: u8)"),
+                &json!(1),
+                &json!("how many"),
+                &json!("Does f.")
+            )
+        );
+        assert_eq!(shown["all"][0]["label"], "f()");
+        assert_eq!(signature(&json!({"signatures": []})), Value::Null);
     }
 
     #[test]

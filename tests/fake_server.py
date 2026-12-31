@@ -122,7 +122,7 @@ def handle(method, params):
         return {"isIncomplete": False, "itemDefaults": {"commitCharacters": [";"]}, "items": [
             {"label": "pop_item", "sortText": "a", "textEdit": {"newText": "pop_item", "range": rng(n, line, start, end)}},  # a plain edit of the whole word
             {"label": "println", "sortText": "b", "insertText": "println()"},
-            {"label": "print", "sortText": "c", "commitCharacters": ["("],
+            {"label": "print", "sortText": "c", "commitCharacters": ["("], "kind": 3,
              "textEdit": {"newText": "print", "insert": rng(n, line, start, at), "replace": rng(n, line, start, end)}}]}
     if method in ("textDocument/prepareCallHierarchy", "callHierarchy/incomingCalls", "callHierarchy/outgoingCalls"):
         at = lambda l0, c0, l1, c1: {"start": {"line": l0, "character": c0}, "end": {"line": l1, "character": c1}}

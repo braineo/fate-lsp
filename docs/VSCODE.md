@@ -74,8 +74,9 @@ The VS Code extensions for those add client-side logic of their own.
 
 | Area | VS Code | fate-lsp |
 |---|---|---|
-| Hover | on mouse hover | through ElDoc when point rests on a symbol |
-| Signature help | popup on trigger characters | through ElDoc |
+| Hover | on mouse hover | `fate-lsp-hover`: a popup at point, gone with the next command; through ElDoc as well with `fate-lsp-eldoc-hover` |
+| Signature help | popup on trigger characters | one line in the echo area, through ElDoc |
+| Diagnostics while typing | drawn as they arrive | held until typing pauses for `fate-lsp-diagnostics-delay`, so that text does not move where errors are drawn as lines of their own |
 | Code actions | requested on every cursor move | requested by `fate-lsp-code-actions` |
 | Document symbols | kept current for the outline | requested when Imenu is used |
 | Noisy servers | every `$/progress` and message reaches the UI thread | coalesced in the core; logs stay out of Emacs |
@@ -94,17 +95,13 @@ Ordered by how much a user would notice.
 
 1. `willSaveWaitUntil`, and code actions on save (organize imports, fix
    all).
-2. Code lens, semantic tokens, folding ranges, call and
-   type hierarchy, document links, on-type formatting, selection ranges.
+2. Code lens, semantic tokens, folding ranges, type hierarchy, document links, on-type formatting, selection ranges.
    `M-x fate-lsp-describe` lists these as not implemented when a server
    offers them.
 3. `window/showMessageRequest` buttons (the text is shown, no choice is sent
    back) and `window/showDocument`.
-4. Completion: commit characters, insert/replace edits, per-character fuzzy
-   scoring (three tiers are used: prefix, case-insensitive prefix,
-   subsequence).
-5. Dynamic registration limited to a `documentSelector` with a `pattern`
-   or `scheme` (only `language` is evaluated).
+4. Completion: VS Code's scoring is approximated (first character must
+   match; consecutive characters and word starts score higher), not copied.
 
 Known limits of what exists: for directories created after start, only the
 project root's `.gitignore` is consulted; buffers visiting files under a

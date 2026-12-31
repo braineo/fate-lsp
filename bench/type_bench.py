@@ -4,7 +4,8 @@
 usage: BENCH_FILE=/project/src/file.rs BENCH_ANCHOR='fn some_function(' \\
        type_bench.py CLIENT WARMUP_SECS LABEL
 
-CLIENT is fate, eglot, lsp-proxy, lsp-bridge, or words: Corfu filled from the
+CLIENT is fate, eglot, eglot-booster, lsp-mode, lsp-mode-booster, lsp-proxy,
+lsp-bridge, or words: Corfu filled from the
 buffer's words and no server, the baseline for what the popup itself costs. The session (see `b-script' in
 type-bench.el) is typed on a new line after the first line containing
 BENCH_ANCHOR: prefixes completed with TAB, typos, word and line deletes.
@@ -23,7 +24,8 @@ Environment:
   BENCH_GUI=1        real GUI Emacs with your init; default is `emacs -nw -Q`
   KEY_INTERVAL       seconds between keys (default 0.1)
   BENCH_SCRIPT=fate  the session written for this repository's src/session.rs
-  BENCH_ELPA         directory containing corfu-*/ (for fate, eglot, lsp-proxy)
+  BENCH_ELPA         directories, colon separated, whose subdirectories hold
+                     Corfu and whatever the client needs (all but lsp-bridge)
   LSP_PROXY_DIR, LSP_BRIDGE_DIR, LSP_BRIDGE_PYTHON   the other clients
 """
 import fcntl, os, pty, select, struct, subprocess, sys, termios, time

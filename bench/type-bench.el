@@ -12,8 +12,9 @@
 (defvar b-queue nil "Remaining script items: events and (tab EXPECTED).")
 (defvar b-finish nil)
 (when (getenv "BENCH_ELPA")
-  (dolist (d (directory-files (getenv "BENCH_ELPA") t "\\`[^.]"))
-    (when (file-directory-p d) (add-to-list 'load-path d))))
+  (dolist (root (split-string (getenv "BENCH_ELPA") ":" t))
+    (dolist (d (directory-files root t "\\`[^.]"))
+      (when (file-directory-p d) (add-to-list 'load-path d)))))
 
 ;; BENCH_LOAD: a file of your own to load first, to time or trace a run.
 (when (getenv "BENCH_LOAD") (load (getenv "BENCH_LOAD")))
@@ -155,6 +156,38 @@ SINCE is when the prefix was finished.  Give up after half a second and type it.
    (require 'eglot)
    (b-corfu)
    (apply #'eglot (eglot--guess-contact)))
+  ("eglot-booster"                     ; emacs-lsp-booster must be on PATH
+   (require 'eglot)
+   (require 'eglot-booster)
+   (eglot-booster-mode 1)
+   (b-corfu)
+   (apply #'eglot (eglot--guess-contact)))
+  ((or "lsp-mode" "lsp-mode-booster")  ; the latter needs LSP_USE_PLISTS=true as well
+   (add-to-list 'load-path (expand-file-name "clients" (locate-dominating-file (locate-library "lsp-mode") "clients")))
+   (require 'lsp-mode)
+   (require 'lsp-completion)
+   (require 'lsp-rust)
+   ;; What a package install would autoload.
+   (dolist (part '(lsp-lens lsp-modeline lsp-headerline lsp-diagnostics lsp-semantic-tokens yasnippet))
+     (require part))
+   (setq lsp-auto-guess-root t lsp-completion-provider :none lsp-warn-no-matched-clients nil
+         lsp-enable-suggest-server-download nil lsp-session-file (make-temp-file "lsp-session"))
+   (when (equal b-client "lsp-mode-booster")
+     ;; From emacs-lsp-booster's README.
+     (advice-add 'json-parse-buffer :around
+                 (lambda (old-fn &rest args)
+                   (or (when (equal (following-char) ?#)
+                         (let ((bytecode (read (current-buffer))))
+                           (when (byte-code-function-p bytecode) (funcall bytecode))))
+                       (apply old-fn args))))
+     (advice-add 'lsp-resolve-final-command :around
+                 (lambda (old-fn cmd &optional test?)
+                   (let ((result (funcall old-fn cmd test?)))
+                     (if (and (not test?) (bound-and-true-p lsp-use-plists))
+                         (cons "emacs-lsp-booster" result)
+                       result)))))
+   (b-corfu)
+   (lsp))
   ("lsp-proxy"
    (add-to-list 'load-path (getenv "LSP_PROXY_DIR"))
    (require 'lsp-proxy)

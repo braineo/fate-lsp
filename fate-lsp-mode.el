@@ -610,9 +610,13 @@ for them briefly, giving up as soon as the user types."
            ;; candidates are wanted all the same.
            :company-prefix-length (and (= start (point)) t)
            :annotation-function
+           ;; What the server adds to the label, then what kind of thing it is.
            (lambda (c)
-             (when-let* ((detail (plist-get (get-text-property 0 'fate-lsp-item c) :detail)))
-               (concat " " detail)))
+             (let* ((item (get-text-property 0 'fate-lsp-item c))
+                    (detail (plist-get item :detail))
+                    (kind (aref fate-lsp--kinds (min 25 (or (plist-get item :kind) 0)))))
+               (concat (and detail (concat " " detail))
+                       (and kind (concat "  " (capitalize (string-replace "-" " " (symbol-name kind))))))))
            :company-kind
            (lambda (c)
              (aref fate-lsp--kinds (min 25 (or (plist-get (get-text-property 0 'fate-lsp-item c) :kind) 0))))

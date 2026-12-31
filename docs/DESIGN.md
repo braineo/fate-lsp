@@ -90,31 +90,55 @@ adapter; see Server quirks.
 
 ## Latency budget
 
-Measured with `bench/` on rust-analyzer and a 22k-line Rust project; one run
-per figure, so differences of a few milliseconds are noise.
+Measured with `bench/` and rust-analyzer; one run per figure unless a range
+is given, so differences of a few milliseconds are noise. The first three
+rows are from this repository (`BENCH_SCRIPT=fate`, `src/session.rs`), the
+last two from a 22k-line Rust project.
 
-| Metric                                               | Budget                                       | Measured                                                           | Met           |
-| ---------------------------------------------------- | -------------------------------------------- | ------------------------------------------------------------------ | ------------- |
-| Key to screen, median                                | within 2 ms of Emacs with no LSP client      | 10.4 ms against 3.8 ms (terminal, `-Q`)                            | no, see below |
-| Key to screen, worst                                 | no key over 50 ms attributable to fate-lsp   | 0 of 307 over 50 ms (terminal); 0-1 of 307 in GUI with a full init | yes           |
-| Wanted candidate on top when the prefix is typed     | 9 of 9 TAB completions, at 100 and 70 ms/key | 9 of 9 at both speeds, typical wait 0 ms, worst 66 ms              | yes           |
-| Emacs CPU under a 10,000 msg/s log or progress flood | under 10%                                    | 2%, the same as idle                                               | yes           |
-| Emacs CPU under 500 publishes/s of 300 diagnostics   | (none set)                                   | 13%, no key over 26 ms                                             | -             |
+| Metric                                               | Budget                                                        | Measured                                                      | Met |
+| ---------------------------------------------------- | ------------------------------------------------------------- | ------------------------------------------------------------- | --- |
+| Key to screen, median                                | within 2 ms of the same popup filled from a local word list   | 8.9 to 11.6 ms against 9.1 to 12.4 ms (terminal, `-Q`, 4 runs) | yes |
+| Key to screen, worst                                 | no key over 50 ms attributable to fate-lsp                    | 0 of 220 over 50 ms, worst 41 to 48 ms                        | yes |
+| Wanted candidate on top when the prefix is typed     | every TAB completion, at 100 ms/key                           | 7 of 7, typical wait 0 ms, worst 5 ms                         | yes |
+| Emacs CPU under a 10,000 msg/s log or progress flood | under 10%                                                     | 2%, the same as idle                                          | yes |
+| Emacs CPU under 500 publishes/s of 300 diagnostics   | (none set)                                                    | 13%, no key over 26 ms                                        | -   |
 
-The median budget is not met as written, but the comparison is unfair to it:
-the no-client run draws no completion popup at all, and the 6.6 ms difference
-is mostly Corfu drawing one on every key. The budget needs a baseline that
-shows a popup from a local source before it can be judged.
+The baseline is the `words` client of the bench: Corfu drawing its popup on
+every key from a list of the buffer's words, with no server. Most of a key's
+cost is that popup, whoever fills it. One key used to exceed 50 ms, the
+first snippet accepted in a session, which loaded yasnippet; the library is
+now loaded while Emacs is idle.
+
+The same session with other clients, one run each, all byte-compiled, each
+with Corfu as the popup except lsp-bridge, which draws its own:
+
+| Client                                | Median | 90th percentile | Worst  | Keys over 50 ms | Candidate wait, median |
+| ------------------------------------- | ------ | --------------- | ------ | --------------- | ---------------------- |
+| No server, words of the buffer        | 12.4   | 21.7            | 36.1   | 0 of 227        | 0 ms                   |
+| fate-lsp                              | 11.6   | 23.6            | 40.7   | 0 of 220        | 0 ms                   |
+| lsp-bridge                            | 12.9   | 27.3            | 38.2   | 0 of 220        | 38 ms                  |
+| lsp-proxy                             | 14.2   | 33.4            | 97.9   | 11 of 220       | 1 ms                   |
+| lsp-mode                              | 15.3   | 30.0            | 105.3  | 3 of 222        | 0 ms                   |
+| Eglot                                 | 17.3   | 33.4            | 55.7   | 2 of 220        | 0 ms                   |
+| lsp-mode with emacs-lsp-booster       | 17.5   | 37.5            | 141.4  | 9 of 222        | 0 ms                   |
+| Eglot with emacs-lsp-booster          | 17.8   | 34.9            | 68.9   | 3 of 220        | 0 ms                   |
+
+Times in milliseconds from a key being due until the screen is redrawn. The
+file is 1,300 lines in a 6,000-line project: small, so parsing large
+answers, where the booster helps, hardly shows. In the lsp-mode and
+lsp-bridge runs two of the seven completions inserted something other than
+the wanted text, which the driver repaired; that is a flaw of the bench
+setup for those clients as likely as of the clients.
 
 ## Status against the goals
 
 | Goal                                  | Status                          | Evidence, and what is missing                                                                                                                                                                                                                                      |
 | ------------------------------------- | ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | 1. Typing never waits | Met | Nothing on the typing path waits: completion, diagnostics, ElDoc, inlay hints and edits are asynchronous. Floods are absorbed in the core. Xref, Imenu and the code action menu must return a value to Emacs, so those commands wait for their answer, up to `fate-lsp-sync-timeout`, interruptible with `C-g`. One bounded wait remains near typing: documentation for the selected candidate (0.3 s at most, abandoned on the next key). |
-| 2. Completion is on time | Met for timing, partly for quality | No debounce, stale rounds cancelled, answers shown per server as they land. Fuzzy matching in three tiers, `completionItem/resolve` for documentation and auto-import, text edits that start before the prefix. Missing: commit characters, insert/replace edits, per-character scoring. |
-| 3. Capabilities are explicit          | Mostly met                      | `fate-lsp-describe` shows state, static or dynamic source, config filters, unimplemented features and logs. Dynamic registration is honoured except for glob selectors. A command that is not on offer says so at once, and one that gets no answer says so after `fate-lsp-sync-timeout`. |
+| 2. Completion is on time | Met | No debounce, stale rounds cancelled, answers shown per server as they land. Fuzzy matching in three tiers, `completionItem/resolve` for documentation and auto-import, text edits that start before the prefix. Each character scored (consecutive runs and word starts first), insert/replace edits, commit characters, candidates offered after a trigger character before any letter. |
+| 3. Capabilities are explicit          | Met                             | `fate-lsp-describe` shows state, static or dynamic source, config filters, unimplemented features and logs. Dynamic registration is honoured, with language, scheme and glob selectors. A command that is not on offer says so at once, and one that gets no answer says so after `fate-lsp-sync-timeout`. |
 | 4. Several servers is the normal case | Met | One code path. Verified with tsgo + ESLint, pyright + ruff, and servers with different position encodings in one buffer. Each request kind either merges all providers or takes the first in the language's list (`merged` in `session/requests.rs`). |
-| 5. Standard Emacs interfaces | Mostly met | capf, Flycheck, Flymake, ElDoc, Xref, Imenu. Popup refresh on arrival works only with Corfu and uses two of its internal functions. |
+| 5. Standard Emacs interfaces | Met | capf, Flycheck, Flymake, ElDoc, Xref, Imenu. The popup is refreshed on arrival with Corfu and with Company, through one internal function of each; other frontends show the candidates on the next key. Documentation at point is the one thing shown outside these interfaces by default: a popup (`fate-lsp-hover`), because ElDoc's echo area changes height as point moves. |
 
 ## Client design
 
@@ -396,4 +420,4 @@ applied by Emacs, refused when the document has moved on, answered back for
    schema URL per server. Debugging a runnable needs a debugger client and
    is not planned here. Then the rest of the "Missing" list in
    [VSCODE.md](VSCODE.md).
-4. Later: glob document selectors, remote files.
+4. Later: remote files.

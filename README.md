@@ -138,6 +138,33 @@ the protocol. A server definition can say, and give a title for the list:
 no arguments; servers differ in what they do then (Ruff answers and does
 nothing).
 
+## Server adapters
+
+Some servers need code beyond the protocol: requests of their own, settings
+computed per file, status notifications. That code is an adapter in the core
+([src/adapter.rs](src/adapter.rs), one file per server in `src/adapter/`),
+chosen by name in the server definition, never by the server's name:
+
+```toml
+[server.my-eslint-fork]
+adapter = "eslint"
+command = "..."
+```
+
+| Adapter | What it adds |
+|---|---|
+| `rust-analyzer` | commands: expand macro, open documentation, parent module, open Cargo.toml, status, reload workspace, rebuild proc macros; the server's health in the mode line |
+| `eslint` | settings as the server wants them (`eslint.*` keys, the workspace folder, the working directory of each file from `eslint.workingDirectories`); "Show documentation" opens the rule's page; the server's status; only "fix all" is offered as a command |
+
+An adapter can only ask Emacs for four things: show a server's status (a `!`
+after its name in the mode line, with the text as a tooltip), show text in a
+buffer, open a page, or go to a place. Adding a server adds no Elisp.
+
+A server without an adapter still gets every standard feature. Requests and
+notifications that nothing handles are answered "method not found" or
+dropped, and `M-x fate-lsp-describe` lists them, so it is visible what an
+adapter would have to handle.
+
 ## Settings
 
 Server settings are JSON with the same keys VS Code uses, so a server's

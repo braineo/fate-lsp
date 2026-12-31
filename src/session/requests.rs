@@ -95,7 +95,7 @@ impl Session {
             "resolve" => return self.resolve_completion(id, path, &args),
             _ if doc.version != version => return self.fail(id, "superseded by an edit"),
             "execute-action" => return self.execute_action(id, path, &args),
-            "run-command" => return self.run_user_command(id, path, &args),
+            "run-command" => return self.run_user_command(id, path, &args, start),
             _ => {}
         }
         // Formatting is done by one server, and which one is the user's choice.
@@ -342,6 +342,13 @@ impl Session {
                 return self.apply_action(id, job.path, server, &action);
             }
             "command" => json!(true),
+            "adapter-command" => {
+                let server = job.args["server"].as_u64().unwrap_or(0) as usize;
+                let value = first.map_or(Value::Null, |(_, v, _)| v.clone());
+                let effects = self.servers[server].adapter.result(job.args["command"].as_str().unwrap_or_default(), &value);
+                self.effects(server, effects);
+                json!(true)
+            }
             "resolve" => {
                 let item = first.map_or(job.args["item"].clone(), |(_, v, _)| v.clone());
                 let utf8 = job.args["utf8"] == true;
@@ -415,7 +422,7 @@ impl Session {
     }
 
     /// A command from the buffer's list, run by the user.
-    fn run_user_command(&mut self, id: u64, path: String, args: &Value) {
+    fn run_user_command(&mut self, id: u64, path: String, args: &Value, start: Option<Pos>) {
         use crate::config::Arguments;
         let doc = &self.docs[&path];
         let name = args["command"].as_str().unwrap_or_default();
@@ -423,6 +430,12 @@ impl Session {
             return self.fail(id, format!("no server offers the command `{name}` here"));
         };
         let Some(server) = doc.servers.iter().copied().find(|s| self.servers[*s].name == info.server) else { return };
+        // An adapter's command is a request of the server's own.
+        let utf8 = self.servers[server].utf8;
+        let target = crate::adapter::Target { uri: doc.uri.as_str(), start: position(doc.to_lsp(start.unwrap_or((0, 0)), utf8)) };
+        if let Some((method, params)) = self.servers[server].adapter.run(name, &target) {
+            return self.start_job(id, "adapter-command", path, json!({"server": server, "command": name}), method, vec![(server, params)]);
+        }
         let shape = self.servers[server].config.commands.get(name).map(|c| c.arguments).unwrap_or_default();
         let arguments = match shape {
             Arguments::None => json!([]),

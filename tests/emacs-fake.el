@@ -45,7 +45,8 @@
 
 (let ((server (expand-file-name "tests/fake_server.py")))
   (write-region "" nil (concat fake-dir ".git") nil 'silent)
-  (write-region (format "[server.fake]\ncommand = \"python3\"\nargs = [%S, \"fake\", \"utf-16\", %S]\n[server.fake.commands.\"fake.applyEdit\"]\ntitle = \"Insert a line\"\narguments = \"uri\"\n[server.other]\ncommand = \"python3\"\nargs = [%S, \"other\", \"utf-8\", %S]\n[[language]]\nname = \"fake\"\nextensions = [\"fake\"]\nservers = [\"fake\"]\n[[language]]\nname = \"pair\"\nextensions = [\"pair\"]\nservers = [\"fake\", \"other\"]\n"
+  (write-region (format "[server.fake]\ncommand = \"python3\"\nargs = [%S, \"fake\", \"utf-16\", %S]\n[server.fake.commands.\"fake.applyEdit\"]\ntitle = \"Insert a line\"\narguments = \"uri\"\n[server.other]\ncommand = \"python3\"\nargs = [%S, \"other\", \"utf-8\", %S]\n[server.rusty]\nadapter = \"rust-analyzer\"\ncommand = \"python3\"\nargs = [%S, \"rusty\", \"utf-8\", %S]\n[server.lint]\nadapter = \"eslint\"\ncommand = \"python3\"\nargs = [%S, \"lint\", \"utf-8\", %S]\n[[language]]\nname = \"adapted\"\nextensions = [\"adp\"]\nservers = [\"rusty\", \"lint\"]\n[[language]]\nname = \"fake\"\nextensions = [\"fake\"]\nservers = [\"fake\"]\n[[language]]\nname = \"pair\"\nextensions = [\"pair\"]\nservers = [\"fake\", \"other\"]\n"
+                        server (concat fake-dir "server.log") server (concat fake-dir "server.log")
                         server (concat fake-dir "server.log") server (concat fake-dir "server.log"))
                 nil (concat fake-dir "config.toml") nil 'silent)
   (setq fate-lsp-server-path (expand-file-name "target/release/fate-lsp")
@@ -208,6 +209,39 @@
                                   (cadr (should-error (funcall (fate-lsp-command "nope")) :type 'user-error)))))
       (set-buffer-modified-p nil)
       (kill-buffer))))
+
+(ert-deftest fake-adapters-reach-emacs ()
+  (let ((file (concat fake-dir "x.adp")) opened)
+    (write-region "one\ntwo\nTALK\n" nil file nil 'silent)
+    (with-current-buffer (find-file-noselect file)
+      (unwind-protect
+          (cl-letf (((symbol-function 'browse-url) (lambda (url &rest _) (push url opened))))
+            (switch-to-buffer (current-buffer))
+            (fate-lsp-mode 1)
+            (should (fake-wait (lambda () (cl-find "rust-analyzer.expandMacro" (fate-lsp--commands)
+                                                   :key (lambda (c) (plist-get c :id)) :test #'equal))))
+            ;; Text in a buffer of its own; the command was sent point.
+            (goto-char (point-min)) (forward-line 1) (forward-char 2)
+            (call-interactively 'fate-lsp/rust-analyzer.expandMacro)
+            (should (fake-wait (lambda () (get-buffer "*fate-lsp: m expanded*"))))
+            (with-current-buffer "*fate-lsp: m expanded*"
+              (should (equal (buffer-string) "fn expanded_at_1_2() {}"))
+              (should buffer-read-only))
+            ;; A page.
+            (fate-lsp-run-command "rust-analyzer.openDocs")
+            (should (fake-wait (lambda () (member "https://example.invalid/doc" opened))))
+            ;; A place.
+            (goto-char (point-min))
+            (fate-lsp-run-command "rust-analyzer.openCargoToml")
+            (should (fake-wait (lambda () (= (line-number-at-pos) 2))))
+            ;; What a server says about itself shows in the mode line.
+            (goto-char (point-min)) (forward-line 2)
+            (fate-lsp--request "hover" #'ignore :start (fate-lsp--pos (point)))
+            (should (fake-wait (lambda () (assoc "lint" fate-lsp--status))))
+            (should (string-match-p "lint!" (fate-lsp--mode-line)))
+            (should (fake-wait (lambda () (member "https://example.invalid/rule" opened)))))
+        (when (get-buffer "*fate-lsp: m expanded*") (kill-buffer "*fate-lsp: m expanded*"))
+        (kill-buffer)))))
 
 (ert-deftest fake-roots-pinned-in-dir-locals ()
   (let ((file (concat fake-dir "sub/deep/e.fake")) (locals (concat fake-dir ".dir-locals.el"))

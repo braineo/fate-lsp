@@ -1,3 +1,4 @@
+mod adapter;
 mod caps;
 mod completion;
 mod config;

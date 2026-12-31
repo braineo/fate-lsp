@@ -71,11 +71,25 @@ def handle(method, params):
         line = docs[uri].split("\n")[position["line"]]
         if "SLOW" in line:
             time.sleep(0.4)
+        if line.startswith("TALK"):
+            # What an ESLint server says outside the protocol, and two things nobody knows.
+            send({"method": "eslint/status", "params": {"uri": uri, "state": 2}})
+            request("eslint/openDoc", {"url": "https://example.invalid/rule"})
+            send({"method": "custom/note", "params": {}})
+            request("custom/ask", {})
+            return {"contents": "%s talked" % name}
         if line.startswith("CONFIG"):
             # "CONFIG a.b c" answers with what the client configures for those sections of this file.
             items = [{"scopeUri": uri, "section": section} for section in line.split()[1:]] or [{"scopeUri": uri}]
             return {"contents": json.dumps(ask_client("workspace/configuration", {"items": items}), sort_keys=True)}
         return {"contents": "%s sees: %s|%s" % (name, line[:offset(line, position["character"])], line[offset(line, position["character"]):])}
+    # rust-analyzer's own requests.
+    if method == "rust-analyzer/expandMacro":
+        return {"name": "m", "expansion": "fn expanded_at_%d_%d() {}" % (position["line"], position["character"])}
+    if method == "experimental/externalDocs":
+        return {"web": "https://example.invalid/doc"}
+    if method == "experimental/openCargoToml":
+        return {"uri": uri, "range": {"start": {"line": 1, "character": 0}, "end": {"line": 1, "character": 0}}}
     if method == "textDocument/prepareRename":
         word = word_at(uri, position)
         return word and {"range": rng(position["line"], *word), "placeholder": word[0][word[1]:word[2]]}

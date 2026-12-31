@@ -53,6 +53,11 @@ pub struct Server {
     /// Recent stderr and window/logMessage lines, kept out of Emacs.
     pub log: VecDeque<String>,
     pub restarts: u32,
+    pub adapter: &'static dyn crate::adapter::Adapter,
+    /// What the server last said about its own state: (level, text).
+    pub status: Option<(u8, String)>,
+    /// Requests and notifications nothing here handles, for the report.
+    pub unhandled: std::collections::BTreeSet<String>,
     /// Why `root` is this server's root, for the report.
     pub root_why: String,
     /// When this server last died unexpectedly, oldest first.
@@ -102,6 +107,8 @@ fn trace(id: usize, direction: &str, body: &str) {
 impl Server {
     pub fn spawn(id: usize, name: &str, root: PathBuf, config: ServerConfig, events: UnboundedSender<Event>) -> Result<Server> {
         let config = config.for_root(&root);
+        let adapter = crate::adapter::by_name(config.adapter.as_deref())
+            .with_context(|| format!("no adapter named `{}` (there are: {})", config.adapter.as_deref().unwrap_or_default(), crate::adapter::NAMES))?;
         let mut child = Command::new(&config.command)
             .args(&config.args)
             .current_dir(&root)
@@ -154,6 +161,9 @@ impl Server {
             pending: HashMap::new(),
             log: VecDeque::new(),
             restarts: 0,
+            adapter,
+            status: None,
+            unhandled: Default::default(),
             root_why: String::new(),
             crashes: vec![],
             interests: vec![],
@@ -170,7 +180,7 @@ impl Server {
         let name = self.root.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
         // Advertise only what the core really handles.
         let markup = json!(["markdown", "plaintext"]);
-        let params = json!({
+        let mut params = json!({
             "processId": std::process::id(),
             "clientInfo": {"name": "fate-lsp", "version": env!("CARGO_PKG_VERSION")},
             "rootUri": uri,
@@ -232,6 +242,10 @@ impl Server {
                 },
             },
         });
+        let experimental = self.adapter.capabilities();
+        if !experimental.is_null() {
+            params["capabilities"]["experimental"] = experimental;
+        }
         self.request("initialize", params, Pending::Initialize);
     }
 

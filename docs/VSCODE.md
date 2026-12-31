@@ -65,6 +65,7 @@ The VS Code extensions for those add client-side logic of their own.
 | Document highlight | occurrences of the symbol at point, when idle (`fate-lsp-highlight-mode`) |
 | Code actions | literal actions, lazy `codeAction/resolve`, edit first and command second, disabled actions hidden |
 | Server commands | the server's `executeCommandProvider` list, static and registered later, can be run by the user (`fate-lsp-run-command`); in VS Code each extension wraps its server's commands in Command Palette entries and builds their arguments in its own code, here a server definition names the argument shape |
+| Server extensions | in VS Code each server ships an extension that runs its own code in the editor; here that code is an adapter in the core, limited to status, show text, open a page and go to a place. Built: rust-analyzer (its own requests as commands, `experimental/serverStatus`) and ESLint (`workspace/configuration` per file, `eslint/openDoc`, `eslint/status`, `eslint/confirmESLintExecution` approved as for any server) |
 | Errors | `RequestCancelled` and `ContentModified` are dropped silently |
 | Restart | restarted after a crash; given up after 5 crashes in 3 minutes; not restarted when `initialize` fails |
 | Exit | `shutdown`, then `exit`, then killed after 2 seconds |

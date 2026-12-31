@@ -40,6 +40,10 @@ class Core(unittest.TestCase):
                 f.write('[server.%s.settings]\n"py.base" = "default of %s"\n"py.mode" = "default"\nroot = "${root}"\n' % (name, name))
             f.write('[server.three]\ncommand = "%s"\nargs = ["%s", "three", "utf-8", "%s"]\nroots = ["three.config"]\nrequires-root = true\n' % (sys.executable, fake, self.log))
             f.write('[[language]]\nname = "fake"\nextensions = ["fake"]\nservers = ["one", "two"]\n')
+            for name, adapter in (("lint", "eslint"), ("rusty", "rust-analyzer"), ("bad", "nope")):
+                f.write('[server.%s]\nadapter = "%s"\ncommand = "%s"\nargs = ["%s", "%s", "utf-8", "%s"]\n' % (name, adapter, sys.executable, fake, name, self.log))
+            f.write('[server.lint.settings]\nformat = false\nworkingDirectory = { mode = "location" }\n')
+            f.write('[[language]]\nname = "adapted"\nextensions = ["adp"]\nservers = ["lint", "rusty", "bad"]\n')
             f.write('[[language]]\nname = "needy"\nextensions = ["needy"]\nservers = ["three", "one"]\n')
         self.user_settings = os.path.join(self.dir, "xdg/fate-lsp/settings.json")
         os.makedirs(os.path.dirname(self.user_settings))
@@ -164,6 +168,48 @@ class Core(unittest.TestCase):
         self.assertEqual(self.result(self.ids)["value"], True)
         # One that is not offered says so at once.
         self.assertEqual(self.ask("run-command", args={"command": "nope"}).get("error"), "no server offers the command `nope` here")
+
+    def test_adapters(self):
+        file = os.path.join(self.dir, "pkg/x.adp")
+        os.makedirs(os.path.dirname(file))
+        write(file, "one\ntwo\n")
+        self.send(m="open", path=file, text="one\ntwo\n")
+        self.path, self.version = file, 0
+        buffer = self.wait(lambda m: m["m"] == "buffer" and m["path"] == file and [x["state"] for x in m["servers"]] == ["ready", "ready"])
+        # The rust-analyzer adapter offers its requests as commands; the ESLint
+        # one hides what only code actions can call.
+        self.assertEqual([(c["id"], c["server"], c["needs"]) for c in buffer["commands"]][:3], [
+            ("rust-analyzer.expandMacro", "rusty", "position"), ("rust-analyzer.openDocs", "rusty", "position"), ("rust-analyzer.parentModule", "rusty", "position")])
+        self.assertEqual([c["id"] for c in buffer["commands"] if c["server"] == "lint"], [])
+        # A user command is a request of the server's own, at point.
+        self.ask("run-command", start=[1, 2], args={"command": "rust-analyzer.expandMacro"})
+        shown = self.wait(lambda m: m["m"] == "show-text")
+        self.assertEqual((shown["title"], shown["text"], shown["language"]), ("m expanded", "fn expanded_at_1_2() {}", "rust"))
+        self.ask("run-command", start=[0, 0], args={"command": "rust-analyzer.openDocs"})
+        self.assertEqual(self.wait(lambda m: m["m"] == "open-url")["url"], "https://example.invalid/doc")
+        self.ask("run-command", args={"command": "rust-analyzer.openCargoToml"})
+        place = self.wait(lambda m: m["m"] == "goto")["places"][0]
+        self.assertEqual((place["path"], place["line"]), (file, 1))
+        self.assertEqual(self.ask("run-command", args={"command": "rust-analyzer.reloadWorkspace"})["value"], True)
+        # What the servers say outside the protocol.
+        self.change([0, 0], [0, 0], "TALK\n")
+        self.ask("hover", [0, 1])
+        status = self.wait(lambda m: m["m"] == "status")
+        self.assertEqual((status["server"], status["level"], status["text"]), ("lint", 2, "warning"))
+        self.assertEqual(self.wait(lambda m: m["m"] == "open-url")["url"], "https://example.invalid/rule")
+        self.ask("hover", [0, 1])  # the same status again is not news
+        self.assertIsNone(self.wait(lambda m: m["m"] == "status", timeout=0.3))
+        self.change([0, 0], [1, 0], "")
+        report = self.describe(file)
+        self.assertIn("    adapter: eslint\n    says: warning, warning\n    not handled (an adapter would have to): custom/ask (request), custom/note\n", report)
+        self.assertIn("rust-analyzer.expandMacro   \"Expand macro recursively\"   from the adapter, needs: position", report)
+        self.assertIn("server bad   NOT STARTED: no adapter named `nope` (there are: rust-analyzer, eslint)", report)
+        # ESLint's settings: flat, with the folder and this file's working directory.
+        os.makedirs(os.path.join(self.dir, ".vscode"))
+        write(os.path.join(self.dir, ".vscode/settings.json"), '{"eslint.format": true, "eslint.workingDirectories": ["pkg", "other"]}')
+        root = "file://" + self.dir
+        self.assertEqual(self.config(""), [{"format": True, "nodePath": None, "workingDirectory": {"directory": os.path.join(self.dir, "pkg"), "!cwd": False},
+                                            "workspaceFolder": {"uri": root, "name": os.path.basename(self.dir)}}])
 
     def test_rename_with_file_operation(self):
         edit = self.ask("rename", [1, 8], args={"name": "movefile"})["value"]

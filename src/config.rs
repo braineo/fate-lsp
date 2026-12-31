@@ -69,6 +69,9 @@ pub struct ServerConfig {
     /// without their own configuration).
     #[serde(default, rename = "requires-root")]
     pub requires_root: bool,
+    /// The adapter this server needs, by name (see src/adapter.rs). A fork
+    /// or a renamed server reuses one by naming it.
+    pub adapter: Option<String>,
     /// What is known about the server's commands, by id: a title for the
     /// list, and the arguments to send when the user runs one.
     #[serde(default)]

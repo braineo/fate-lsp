@@ -71,8 +71,10 @@ def wait(what, check, seconds=5):
     if not value:
         show("last messages to the core:\n" + (string("(live-sent)") or ""))
         # Everything needed to see why, now: nothing is kept open to look at later.
-        show("prompt: %s\nat: %s\nbuffers: %s\nmessages:\n%s" % (
-            string("(live-prompt)"), string("(live-where)"), ev("(mapcar #'buffer-name (buffer-list))"),
+        show("prompt: %s\nat: %s\nstate: %s\nbuffers: %s\nmessages:\n%s" % (
+            string("(live-prompt)"), string("(live-where)"),
+            ev('(list :echo (current-message) :minibuffers (minibuffer-depth) :recursion (recursion-depth) :unread (length unread-command-events) :keys (key-description (last (append (recent-keys) nil) 60)))'),
+            ev("(mapcar #'buffer-name (buffer-list))"),
             string('(with-current-buffer "*Messages*" (buffer-substring (max 1 (- (point-max) 600)) (point-max)))')))
         if os.environ.get("FATE_LSP_TRACE"):
             # Commands and errors, then the latest lines.
@@ -354,6 +356,37 @@ def rust(work):
     if string("(live-prompt)"):
         keys("C-g")
 
+    # ---- rust-analyzer's own requests, offered as commands by its adapter
+    wait("the report names the adapter and what the server says of itself", lambda: "adapter: rust-analyzer" in report() and "says: fine" in report(), 10)
+    show(report(), ["adapter:", "says:", "not handled", "from the adapter"])
+    goto("println!", 3)
+    command("fate-lsp/rust-analyzer.expandMacro")
+    wait("expand macro shows the expansion in a buffer of its own", lambda: "expanded*|" in (string('(live-shown "expanded")') or "") and "print" in string('(live-shown "expanded")'))
+    show((string('(live-shown "expanded")') or "")[:300])
+    keys("C-x 1")
+    command("fate-lsp/rust-analyzer.openCargoToml")
+    wait("open Cargo.toml goes there", lambda: where().startswith("Cargo.toml"))
+    keys("M-,")
+    wait("M-, comes back from it", lambda: where().startswith("main.rs"))
+    visit(shapes)
+    mark = command("fate-lsp/rust-analyzer.parentModule")
+    wait("where fate-lsp is off, the command says it is not offered", lambda: "no server offers the command" in messages(mark))
+    keys("M-x fate-lsp-mode RET")
+    wait("the second file's commands arrive", lambda: true('(live-in (and (fate-lsp--commands) t))')(), 10)
+    command("fate-lsp/rust-analyzer.parentModule")
+    wait("parent module goes to the mod line in main.rs", lambda: where().startswith("main.rs") and "mod shapes" in where())
+    goto("-> u32", 1)
+    command("fate-lsp/rust-analyzer.openDocs")
+    wait("open documentation asks for a page on doc.rust-lang.org", lambda: "doc.rust-lang.org" in (string("live-url") or ""))
+    show("page: %s" % string("live-url"))
+    command("fate-lsp/rust-analyzer.analyzerStatus")
+    wait("status is shown as text", lambda: len(string('(live-shown "status")') or "") > 60)
+    keys("C-x 1")
+    command("fate-lsp-run-command")
+    if prompt("Run command"):
+        show("commands offered: " + (string("(live-choices)") or "").replace("\n", " | "))
+        keys("C-g")
+
     # ---- code actions
     goto("fn grand_total", 2)
     titles = choose_action("documentation")
@@ -536,6 +569,14 @@ def web(work):
     wait("ESLint reports on the same line", lambda: "eslint" in errors().lower() and "liveUnused" in errors(), 10)
     show(errors(), ["liveUnused", "not assignable"])
     keys("C-a C-f C-f C-f C-f C-f C-f C-f C-f")
+    # ---- what the ESLint adapter does
+    choose_action("Show documentation")
+    wait("ESLint's rule documentation is opened as a page", lambda: "eslint" in (string("live-url") or ""))
+    show("page: %s" % string("live-url"))
+    wait("the report names the adapter and ESLint's own status", lambda: "adapter: eslint" in report() and "says:" in report(), 10)
+    show(report(), ["adapter:", "says:", "not handled", "eslint."])
+    mark = command("fate-lsp/eslint.applyAllFixes")
+    wait("fix all, the one ESLint command offered, runs", lambda: "fate-lsp: ran Fix all" in messages(mark))
     command("fate-lsp-code-actions")
     if prompt("Code action"):
         titles = string("(live-choices)") or ""

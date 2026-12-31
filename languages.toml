@@ -7,6 +7,7 @@
 # Feature names are the ones `M-x fate-lsp-describe` lists.
 
 [server.rust-analyzer]
+adapter = "rust-analyzer"
 roots = ["Cargo.toml"]
 root = "outermost"
 vscode-extension = "rust-lang.rust-analyzer"
@@ -36,6 +37,9 @@ args = ["server"]
 "pyright.restartserver" = { title = "Restart server" }
 "basedpyright.restartserver" = { title = "Restart server" }
 
+[server.eslint.commands]
+"eslint.applyAllFixes" = { title = "Fix all auto-fixable problems", arguments = "document" }
+
 [server.clangd]
 vscode-extension = "llvm-vs-code-extensions.vscode-clangd"
 command = "clangd"
@@ -53,6 +57,7 @@ command = "typescript-language-server"
 args = ["--stdio"]
 
 [server.eslint]
+adapter = "eslint"
 roots = ["package.json"]
 root = "outermost"
 vscode-extension = "dbaeumer.vscode-eslint"
@@ -72,10 +77,8 @@ problems = { shortenToSingleLine = false }
 experimental = { useFlatConfig = false }
 codeActionOnSave = { mode = "all" }
 workingDirectory = { mode = "location" }
-# Must be an explicit null: the server calls path functions on anything else.
-nodePath = "${null}"
-# The server resolves the project's own eslint from this folder.
-workspaceFolder = { uri = "${rootUri}", name = "${rootName}" }
+# The adapter adds workspaceFolder, nodePath and, from
+# `eslint.workingDirectories`, the working directory of each file.
 
 [server.eslint.settings.codeAction]
 disableRuleComment = { enable = true, location = "separateLine", commentStyle = "line" }

@@ -103,6 +103,13 @@ pub enum ToEmacs {
     Diagnostics { path: String, version: i32, items: Vec<Diag> },
     Progress { server: String, text: Option<String> },
     Message { level: u8, text: String },
+    /// What a server says about its own state; empty text at level 3 is "fine".
+    Status { server: String, level: u8, text: String },
+    /// Text to show in a buffer of its own, in the mode of `language` if any.
+    ShowText { title: String, text: String, language: &'static str },
+    OpenUrl { url: String },
+    /// Places to go to: one is visited, several are listed.
+    Goto { places: Value },
     Describe { path: String, text: String },
     Result {
         id: u64,

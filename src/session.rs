@@ -385,10 +385,16 @@ impl Session {
             if server.state != State::Ready {
                 continue;
             }
+            for c in server.adapter.commands() {
+                if commands.iter().any(|known| known.id == c.id) {
+                    continue;
+                }
+                commands.push(crate::wire::CommandInfo { id: c.id.to_string(), title: c.title.to_string(), server: server.name.clone(), needs: c.needs });
+            }
             let dynamic = server.caps.dynamic.iter().filter(|(_, method, _)| method == "workspace/executeCommand").map(|(_, _, options)| options);
             for options in std::iter::once(&server.caps.fixed["executeCommandProvider"]).chain(dynamic) {
                 for command in options["commands"].as_array().into_iter().flatten().filter_map(Value::as_str) {
-                    if commands.iter().any(|c| c.id == command) {
+                    if commands.iter().any(|c| c.id == command) || server.adapter.hides(command) {
                         continue; // the first server in the language's list keeps the id
                     }
                     let title = server.config.commands.get(command).and_then(|c| c.title.clone()).unwrap_or_else(|| command.to_string());
@@ -546,6 +552,10 @@ impl Session {
             // of date, and not every server says so.
             return self.schedule("refresh:inlay-hint".into(), PROGRESS_DELAY, ToEmacs::Refresh { kind: "inlay-hint" });
         }
+        if let Some((result, effects)) = self.servers[id].adapter.request(method, params) {
+            self.servers[id].respond(request, Ok(result));
+            return self.effects(id, effects);
+        }
         let server = &mut self.servers[id];
         let result = match method {
             "window/workDoneProgress/create" => Ok(Value::Null),
@@ -563,7 +573,10 @@ impl Session {
             // ponytail: the question is shown but no button can be chosen;
             // answer through Emacs when a server turns out to need the choice.
             "window/showMessageRequest" => Ok(Value::Null),
-            _ => Err((-32601, "method not supported by fate-lsp")),
+            _ => {
+                server.unhandled.insert(format!("{method} (request)"));
+                Err((-32601, "method not supported by fate-lsp"))
+            }
         };
         server.respond(request, result);
         if method.starts_with("client/") {
@@ -613,7 +626,12 @@ impl Session {
                 let level = params["type"].as_u64().unwrap_or(3) as u8;
                 self.schedule(format!("message:{id}"), PROGRESS_DELAY, ToEmacs::Message { level, text });
             }
-            _ => {}
+            _ => match self.servers[id].adapter.notification(method, params) {
+                Some(effects) => self.effects(id, effects),
+                // The protocol lets a client ignore `$/` notifications.
+                None if method.starts_with("$/") => {}
+                None => drop(self.servers[id].unhandled.insert(method.to_string())),
+            },
         }
     }
 
@@ -771,7 +789,33 @@ impl Session {
 
     /// What `server` is sent for `scope`.
     fn resolved_settings(&mut self, server: usize, scope: Option<&str>) -> Value {
-        crate::settings::for_server(self.settings_tree(server, scope))
+        let mut tree = crate::settings::for_server(self.settings_tree(server, scope));
+        let s = &self.servers[server];
+        s.adapter.settings(&mut tree, &s.root, scope.map(Path::new));
+        tree
+    }
+
+    /// Do what an adapter asked for on behalf of `server`.
+    pub(crate) fn effects(&mut self, server: usize, effects: Vec<crate::adapter::Effect>) {
+        use crate::adapter::Effect;
+        for effect in effects {
+            match effect {
+                Effect::Status { level, text } => {
+                    // Servers repeat themselves after every check: only a change is news.
+                    if self.servers[server].status.as_ref() != Some(&(level, text.clone())) {
+                        self.servers[server].status = Some((level, text.clone()));
+                        self.send(ToEmacs::Status { server: self.servers[server].name.clone(), level, text });
+                    }
+                }
+                Effect::ShowText { title, text, language } => self.send(ToEmacs::ShowText { title, text, language }),
+                Effect::OpenUrl(url) => self.send(ToEmacs::OpenUrl { url }),
+                Effect::Goto(value) => {
+                    let places = crate::digest::locations(&mut crate::digest::Texts::new(&self.docs), &[(value, self.servers[server].utf8)]);
+                    self.send(ToEmacs::Goto { places });
+                }
+                Effect::Message { level, text } => self.message(level, format!("{}: {text}", self.servers[server].name)),
+            }
+        }
     }
 
     fn settings_changed(&mut self) {
@@ -798,6 +842,15 @@ impl Session {
             let encoding = if s.utf8 { "utf-8" } else { "utf-16" };
             let _ = writeln!(out, "server {}   state: {}   root: {}   positions: {encoding}   restarts: {}", s.name, s.state.name(), s.root.display(), s.restarts);
             let _ = writeln!(out, "    root chosen by: {}", s.root_why);
+            if let Some(adapter) = &s.config.adapter {
+                let _ = writeln!(out, "    adapter: {adapter}");
+            }
+            if let Some((level, text)) = &s.status {
+                let _ = writeln!(out, "    says: {}{}", ["", "error", "warning", "fine"][(*level as usize).min(3)], if text.is_empty() { String::new() } else { format!(", {text}") });
+            }
+            if !s.unhandled.is_empty() {
+                let _ = writeln!(out, "    not handled (an adapter would have to): {}", s.unhandled.iter().cloned().collect::<Vec<_>>().join(", "));
+            }
         }
         for (name, reason) in &doc.unavailable {
             let _ = writeln!(out, "server {name}   NOT STARTED: {reason}");
@@ -852,8 +905,13 @@ impl Session {
             let commands: Vec<_> = all_commands.iter().filter(|c| c.server == self.servers[*id].name).collect();
             let _ = writeln!(out, "\n--- commands of {}{}", self.servers[*id].name, if commands.is_empty() { ": none" } else { "   (M-x fate-lsp-run-command)" });
             for c in commands {
-                let shape = self.servers[*id].config.commands.get(&c.id).map(|k| k.arguments).unwrap_or_default();
-                let _ = writeln!(out, "{}   {}arguments: {shape:?}", c.id, if c.title == c.id { String::new() } else { format!("\"{}\"   ", c.title) });
+                let title = if c.title == c.id { String::new() } else { format!("\"{}\"   ", c.title) };
+                if self.servers[*id].adapter.commands().iter().any(|a| a.id == c.id) {
+                    let _ = writeln!(out, "{}   {title}from the adapter, needs: {}", c.id, c.needs);
+                } else {
+                    let shape = self.servers[*id].config.commands.get(&c.id).map(|k| k.arguments).unwrap_or_default();
+                    let _ = writeln!(out, "{}   {title}arguments: {shape:?}", c.id);
+                }
             }
             let _ = writeln!(out, "\n--- settings sent to {} for this file{}", self.servers[*id].name, if values.is_empty() { ": none" } else { "" });
             for (key, value, layer) in values {

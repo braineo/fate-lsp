@@ -63,6 +63,14 @@
                             (if (equal (plist-get m :m) "change") (format "%S" (plist-get m :text)) ""))
                     live-sent)))
 (defun live-sent () (mapconcat #'identity (reverse (seq-take live-sent 12)) "\n"))
+;; Pages a server asks for are recorded, not opened in the user's browser.
+(defvar live-url nil)
+(setq browse-url-browser-function (lambda (url &rest _) (setq live-url url)))
+(defun live-shown (part)
+  "Name, mode and text of the first buffer fate-lsp made whose name has PART."
+  (cl-some (lambda (b) (and (string-prefix-p "*fate-lsp: " (buffer-name b)) (string-search part (buffer-name b))
+                            (with-current-buffer b (format "%s|%s|%s" (buffer-name) major-mode (buffer-string)))))
+           (buffer-list)))
 
 ;; Never outlive the test: close even if the driver was killed or forgot.
 (run-at-time (string-to-number (or (getenv "LIVE_LIFETIME") "420")) nil

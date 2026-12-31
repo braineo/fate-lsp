@@ -110,6 +110,9 @@ Like `fate-lsp-roots', and wins over it for the server it names."
 (defvar fate-lsp--pending "" "Output received from the core that does not yet end in a newline.")
 (defvar fate-lsp--buffers (make-hash-table :test #'equal) "Path -> managed buffer.")
 (defvar fate-lsp--progress nil "Alist of (SERVER . TEXT) for work in progress.")
+(defvar fate-lsp--status nil
+  "Alist of (SERVER LEVEL TEXT): what servers say about their own state.
+LEVEL is 1 for an error, 2 for a warning; a server that is fine is absent.")
 
 (defvar corfu--index)
 (defvar corfu--preselect)
@@ -159,7 +162,7 @@ Like `fate-lsp-roots', and wins over it for the server it names."
 (defun fate-lsp--ensure ()
   "Start the core if it is not running and reopen every managed buffer."
   (unless (process-live-p fate-lsp--process)
-    (setq fate-lsp--pending "" fate-lsp--progress nil)
+    (setq fate-lsp--pending "" fate-lsp--progress nil fate-lsp--status nil)
     (setq fate-lsp--process
           (make-process
            :name "fate-lsp" :noquery t :connection-type 'pipe :coding 'utf-8-unix
@@ -250,6 +253,28 @@ For commands the user invoked and is waiting on; never for typing."
        (force-mode-line-update t))
       ("message"
        (message "fate-lsp: %s" (plist-get msg :text)))
+      ;; The four things a server adapter can ask of an editor.
+      ("status"
+       (let ((server (plist-get msg :server)) (level (plist-get msg :level)) (text (plist-get msg :text)))
+         (setf (alist-get server fate-lsp--status nil 'remove #'equal)
+               (and (< level 3) (list level text)))
+         (when (and (< level 3) (not (string-empty-p text)))
+           (message "fate-lsp: %s: %s" server text))
+         (force-mode-line-update t)))
+      ("show-text"
+       (fate-lsp--show-text (plist-get msg :title) (plist-get msg :text) (plist-get msg :language)))
+      ("open-url"
+       (let ((url (plist-get msg :url)))
+         ;; A server names the page; only a page is opened.
+         (if (string-match-p "\\`\\(https?\\|file\\)://" url)
+             (browse-url url)
+           (message "fate-lsp: not opening %s" url))))
+      ("goto"
+       (let ((places (append (plist-get msg :places) nil)))
+         (cond ((null places) (message "fate-lsp: nowhere to go"))
+               ((cdr places) (xref-show-xrefs (lambda () (fate-lsp--xrefs places)) nil))
+               (t (xref-push-marker-stack)
+                  (xref-pop-to-location (car (fate-lsp--xrefs places)))))))
       ((guard (not (buffer-live-p buffer))))
       ("buffer"
        (with-current-buffer buffer
@@ -939,6 +964,9 @@ ONLY, a list of kinds such as (\"quickfix\"), restricts what servers offer."
                                   (let ((name (plist-get s :name)) (state (plist-get s :state)))
                                     (concat name
                                             (unless (equal state "ready") (concat ":" state))
+                                            (when-let* ((status (alist-get name fate-lsp--status nil nil #'equal)))
+                                              (propertize "!" 'face (if (= (car status) 1) 'error 'warning)
+                                                          'help-echo (cadr status)))
                                             (when-let* ((text (alist-get name fate-lsp--progress nil nil #'equal)))
                                               (concat " " text)))))
                                 servers " "))
@@ -1037,6 +1065,21 @@ Done automatically when a settings file is saved from Emacs."
              (setq-local flycheck-checker 'fate-lsp)
              (flycheck-mode 1))
             (t (flymake-mode 1)))))))
+
+(defun fate-lsp--show-text (title text language)
+  "Show TEXT in a buffer named after TITLE, in the mode for LANGUAGE if any."
+  (with-current-buffer (get-buffer-create (format "*fate-lsp: %s*" title))
+    (let ((inhibit-read-only t)
+          (mode (cl-find-if #'fboundp
+                            (list (intern (concat language "-ts-mode")) (intern (concat language "-mode"))))))
+      (erase-buffer)
+      (insert text)
+      (goto-char (point-min))
+      ;; For the colours only: no hooks, so nothing tries to manage this buffer.
+      (when (and mode (not (string-empty-p language)))
+        (delay-mode-hooks (ignore-errors (funcall mode))))
+      (view-mode 1))
+    (display-buffer (current-buffer))))
 
 ;;;; Commands the servers offer
 

@@ -394,7 +394,7 @@
 
 (ert-deftest fake-signature-popup-opens-follows-and-leaves ()
   (fake-with-buffer
-    (let ((fate-lsp--posframe t) shown hidden)
+    (let ((fate-lsp--posframe t) (fate-lsp-signature-popup t) shown hidden)
       (cl-letf (((symbol-function 'display-graphic-p) (lambda (&rest _) t))
                 ((symbol-function 'posframe-show)
                  (lambda (_buffer &rest keys) (setq shown (substring-no-properties (plist-get keys :string)))))

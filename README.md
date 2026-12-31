@@ -17,7 +17,7 @@ Status: early, usable. With several servers per language:
 | Completion with fuzzy matching, snippets, documentation, auto-import | `completion-at-point-functions` (Corfu, built-in) |
 | Diagnostics, pushed and pulled | Flycheck or Flymake; shown once typing pauses (`fate-lsp-diagnostics-delay`) |
 | Documentation of the thing at point | `fate-lsp-hover`: a popup at point, drawn with [posframe](https://github.com/tumashu/posframe); a window in a terminal |
-| Signature help | a popup above the call, opened by `(` or `,`, with the parameter's and the function's documentation; `M-n`/`M-p` go through overloads while it is shown. In a terminal, or with `fate-lsp-signature-popup` off: one line in ElDoc |
+| Signature help | one line in the echo area (ElDoc) with the parameter being typed highlighted. With `fate-lsp-signature-popup`: a popup above the call, opened by `(` or `,`, with the parameter's and the function's documentation; `M-n`/`M-p` go through overloads while it is shown |
 | Who calls a function, what it calls | `fate-lsp-incoming-calls`, `fate-lsp-outgoing-calls`, shown by Xref |
 | Definition, references, workspace symbols | Xref (`M-.`, `M-?`, `xref-find-apropos`) |
 | Implementation, type definition, declaration | `fate-lsp-find-implementation`, `-type-definition`, `-declaration` |

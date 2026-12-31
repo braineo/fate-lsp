@@ -1203,15 +1203,18 @@ Only when `fate-lsp-eldoc-hover' is on."
                        :start (fate-lsp--pos (point)))
     t))
 
-(defcustom fate-lsp-signature-popup t
+(defcustom fate-lsp-signature-popup nil
   "Whether the signature of the call around point is shown in a popup.
-The popup opens above the call when a character the server names is
-typed (an opening parenthesis, a comma), stays while point is in the
-call, and goes away when point leaves it or with \\[keyboard-quit].
-With several overloads, \\[fate-lsp-signature-next] and
-\\[fate-lsp-signature-previous] go through them.  The popup needs the
-posframe package and a graphical frame; without them, or with this off,
-the signature is one line in the echo area, through ElDoc."
+With nil, the default, it is one line in the echo area, through ElDoc,
+with the parameter being typed highlighted; `fate-lsp-hover' shows the
+full documentation in a popup when asked.
+With non-nil a popup opens above the call when a character the server
+names is typed (an opening parenthesis, a comma), stays while point is
+in the call, and goes away when point leaves it or with
+\\[keyboard-quit].  It has the documentation of the parameter and of the
+function, and with several overloads \\[fate-lsp-signature-next] and
+\\[fate-lsp-signature-previous] go through them.  The popup needs a
+graphical frame."
   :type 'boolean)
 
 (defvar fate-lsp--posframe 'unknown "Whether posframe can be loaded; asked once.")

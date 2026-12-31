@@ -39,7 +39,7 @@ only translates JSON outside Emacs.
 |                                             | VS Code | fate-lsp | lsp-bridge | lsp-mode | Eglot     | lsp-proxy |
 | ------------------------------------------- | ------- | -------- | ---------- | -------- | --------- | --------- |
 | Hover documentation in a popup              | yes     | yes      | yes        | part     | no        | part      |
-| Signature help                              | popup   | popup    | echo area  | popup    | echo area | echo area |
+| Signature help                              | popup   | echo area or popup | echo area  | popup    | echo area | echo area |
 | Definition, type definition, implementation | yes     | yes      | yes        | yes      | yes       | yes       |
 | Declaration                                 | yes     | yes      | no         | yes      | yes       | yes       |
 | References                                  | yes     | yes      | yes        | yes      | yes       | yes       |

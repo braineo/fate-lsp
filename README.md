@@ -28,6 +28,8 @@ Status: early, usable. With several servers per language:
 | Unused code faded, deprecated code struck out | drawn with the diagnostics (`fate-lsp-unnecessary`, `fate-lsp-deprecated` faces) |
 | Occurrences of the symbol at point | `fate-lsp-highlight-mode` |
 | Format on save | `fate-lsp-format-on-save` |
+| Code actions on save (organise imports, fix all) | `fate-lsp-code-actions-on-save`, a list of kinds such as `("source.organizeImports")` |
+| A mark in the fringe where the line of point has a quick fix | `fate-lsp-quick-fix-hint`, on |
 | Files changed outside Emacs | reported to servers automatically |
 
 No keys are bound, except `M-n` and `M-p` while a signature popup with

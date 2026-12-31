@@ -3,9 +3,10 @@
 
 It tracks document text, so hover answers with the line as the server sees
 it; that is how tests check synchronisation. Every message received is
-appended to LOG as JSON. ENCODING is utf-8 or utf-16.
+appended to LOG as JSON. ENCODING is utf-8 or utf-16. While a file LOG.hold
+exists completion is slow, and while LOG.incomplete does its list is partial.
 """
-import json, re, sys, time
+import json, os, re, sys, time
 
 name, encoding, log_path = sys.argv[1:4]
 log = open(log_path, "a", buffering=1)
@@ -124,6 +125,8 @@ def handle(method, params):
             changes.append({"kind": "rename", "oldUri": uri, "newUri": uri + ".moved"})
         return {"documentChanges": changes}
     if method == "textDocument/completion":
+        while os.path.exists(log_path + ".hold"):
+            time.sleep(0.005)
         # The word around the cursor: an insert/replace edit says where it ends.
         line = docs[uri].split("\n")[position["line"]]
         at = start = end = offset(line, position["character"])
@@ -132,7 +135,7 @@ def handle(method, params):
         while end < len(line) and (line[end].isalnum() or line[end] == "_"):
             end += 1
         n = position["line"]
-        return {"isIncomplete": False, "itemDefaults": {"commitCharacters": [";"]}, "items": [
+        return {"isIncomplete": os.path.exists(log_path + ".incomplete"), "itemDefaults": {"commitCharacters": [";"]}, "items": [
             {"label": "pop_item", "sortText": "a", "textEdit": {"newText": "pop_item", "range": rng(n, line, start, end)}},  # a plain edit of the whole word
             {"label": "println", "sortText": "b", "insertText": "println()"},
             {"label": "print", "sortText": "c", "commitCharacters": ["("], "kind": 3,

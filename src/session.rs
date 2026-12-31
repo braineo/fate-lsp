@@ -45,8 +45,12 @@ const CRASH_WINDOW: Duration = Duration::from_secs(180);
 /// How long servers get to answer `shutdown` before they are killed.
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
 
-/// The one completion request Emacs is currently waiting on.
+/// Completion of one word. What servers answered for its first characters is
+/// kept and filtered again as more are typed; they are not asked again, and
+/// a request still in flight is left to finish. A slow server would
+/// otherwise never get to answer someone who types.
 struct Round {
+    /// The request of Emacs to answer, the latest for this word.
     id: u64,
     path: String,
     version: i32,
@@ -54,12 +58,55 @@ struct Round {
     /// Where the cursor is.
     end: Pos,
     prefix: String,
-    /// Each server's commit characters for all its items.
-    commit: HashMap<usize, Value>,
-    /// (server, request id) still outstanding.
-    waiting: Vec<(usize, i64)>,
+    parts: Vec<Part>,
+    /// What matches `prefix`; resolve looks candidates up here.
     candidates: Vec<Candidate>,
+    /// Whether nothing but this word was edited since the servers were asked.
+    current: bool,
+}
+
+/// One server's part in a completion round.
+struct Part {
+    server: usize,
+    /// Its commit characters for all its items.
+    commit: Value,
+    /// The request in flight, and where the cursor was when it was sent.
+    waiting: Option<(i64, Pos)>,
+    answer: Option<Answer>,
+}
+
+struct Answer {
+    result: Value,
+    /// Where the cursor was when it was asked for.
+    asked: Pos,
+    /// More typing can bring candidates that are not in it.
     incomplete: bool,
+}
+
+impl Round {
+    /// Follow an edit: `end` moves with what is typed into the word after the
+    /// place servers were asked about, and any other edit outdates the round.
+    fn edited(&mut self, path: &str, start: Pos, end: Pos, text: &str) {
+        let asked = self
+            .parts
+            .iter()
+            .flat_map(|s| [s.waiting.map(|w| w.1), s.answer.as_ref().map(|a| a.asked)])
+            .flatten()
+            .max();
+        self.current &= path == self.path
+            && asked.is_some_and(|asked| asked <= start)
+            && start <= end
+            && end <= self.end
+            && text.chars().all(crate::document::is_word);
+        if self.current {
+            let typed: u32 = text.len().fit();
+            self.end.1 = self.end.1 - (end.1 - start.1) + typed;
+        }
+    }
+
+    fn is_waiting(&self) -> bool {
+        self.parts.iter().any(|s| s.waiting.is_some())
+    }
 }
 
 pub struct Session {
@@ -451,6 +498,9 @@ impl Session {
             .collect();
         doc.apply(start, end, text);
         doc.version = version;
+        if let Some(round) = &mut self.round {
+            round.edited(path, start, end, text);
+        }
         for (id, request) in doc.pulling.drain() {
             self.servers[id].cancel(request); // its answer would describe old text
         }
@@ -484,6 +534,9 @@ impl Session {
                 "textDocument/didClose",
                 json!({"textDocument": {"uri": doc.uri.as_str()}}),
             );
+        }
+        if self.round.as_ref().is_some_and(|r| r.path == path) {
+            self.end_round();
         }
         self.cancel_jobs("the buffer was closed", |j| j.path == path);
         self.outbox.remove(&format!("diagnostics:{path}"));
@@ -646,100 +699,188 @@ impl Session {
     // ---- completion
 
     fn complete(&mut self, path: String, version: i32, pos: Pos, id: u64) {
-        // A new request supersedes the old one: stop the servers working on it.
-        if let Some(old) = self.round.take() {
-            for (server, request) in old.waiting {
-                self.servers[server].cancel(request);
-            }
-        }
         let Some(doc) = self.docs.get(&path).filter(|d| d.version == version) else {
-            return;
+            return self.end_round();
         };
         let (start, prefix) = doc.prefix(pos);
-        let before = doc
-            .char_idx(pos)
-            .checked_sub(1)
-            .map(|i| doc.text.char(i).to_string());
-        let mut requests = vec![];
-        let mut commit = HashMap::new();
-        for (server, _, options) in self.providers(doc, COMPLETION) {
-            commit.insert(server, options["allCommitCharacters"].clone());
-            let trigger = before.as_ref().filter(|c| {
-                prefix.is_empty()
-                    && options["triggerCharacters"]
-                        .as_array()
-                        .is_some_and(|t| t.iter().any(|x| x.as_str() == Some(c.as_str())))
-            });
-            if prefix.is_empty() && trigger.is_none() {
-                continue;
+        let same_word = |r: &Round| r.current && r.path == path && r.start == start && r.end == pos;
+        let mut kept = None;
+        if self.round.as_ref().is_some_and(same_word)
+            && let Some(mut round) = self.round.take()
+        {
+            round.prefix.clone_from(&prefix);
+            self.fill(&mut round);
+            // With every answer in and nothing left that matches, ask again.
+            if round.is_waiting() || !round.candidates.is_empty() {
+                kept = Some(round);
             }
-            let (line, character) = doc.to_lsp(pos, self.servers[server].utf8);
-            let context = match trigger {
-                Some(c) => json!({"triggerKind": 2, "triggerCharacter": c}),
-                None => json!({"triggerKind": 1}),
-            };
-            requests.push((server, json!({"textDocument": {"uri": doc.uri.as_str()}, "position": {"line": line, "character": character}, "context": context})));
         }
-        let mut round = Round {
+        self.end_round();
+        let mut round = kept.unwrap_or_else(|| Round {
             id,
-            path,
+            path: path.clone(),
             version,
             start,
             end: pos,
             prefix,
-            commit,
-            waiting: vec![],
+            parts: vec![],
             candidates: vec![],
-            incomplete: false,
-        };
-        for (server, params) in requests {
-            let request = self.servers[server].request(
-                "textDocument/completion",
-                params,
-                Pending::Completion { round: id },
-            );
-            round.waiting.push((server, request));
+            current: true,
+        });
+        (round.id, round.version) = (id, version);
+
+        let doc = &self.docs[&path];
+        let before = doc
+            .char_idx(pos)
+            .checked_sub(1)
+            .map(|i| doc.text.char(i).to_string());
+        let providers = self.providers(doc, COMPLETION);
+        round
+            .parts
+            .retain(|s| providers.iter().any(|(server, ..)| *server == s.server));
+        for (server, _, options) in providers {
+            let known = round.parts.iter().position(|s| s.server == server);
+            let context = if let Some(at) = known {
+                let part = &round.parts[at];
+                if part.waiting.is_some() || part.answer.as_ref().is_some_and(|a| !a.incomplete) {
+                    continue;
+                }
+                json!({"triggerKind": 3})
+            } else if !round.prefix.is_empty() {
+                json!({"triggerKind": 1})
+            } else if let Some(c) = before.as_ref().filter(|c| {
+                options["triggerCharacters"]
+                    .as_array()
+                    .is_some_and(|t| t.iter().any(|x| x.as_str() == Some(c.as_str())))
+            }) {
+                json!({"triggerKind": 2, "triggerCharacter": c})
+            } else {
+                continue;
+            };
+            let at = known.unwrap_or_else(|| {
+                round.parts.push(Part {
+                    server,
+                    commit: options["allCommitCharacters"].clone(),
+                    waiting: None,
+                    answer: None,
+                });
+                round.parts.len() - 1
+            });
+            self.ask(&mut round, at, &context);
         }
-        if round.waiting.is_empty() {
+        // A list that is being asked for again is not sent twice: Emacs
+        // narrows the one it has until the answer comes.
+        if !round.is_waiting()
+            || round
+                .parts
+                .iter()
+                .any(|s| s.waiting.is_none() && s.answer.is_some())
+        {
             self.send_completion(&round);
-        } else {
-            self.round = Some(round);
+        }
+        self.round = Some(round);
+    }
+
+    /// Forget the current round and stop the servers still working on it.
+    fn end_round(&mut self) {
+        for part in self.round.take().into_iter().flat_map(|r| r.parts) {
+            if let Some((request, _)) = part.waiting {
+                self.servers[part.server].cancel(request);
+            }
         }
     }
 
-    fn completion_response(&mut self, server: usize, request: i64, round_id: u64, result: &Value) {
-        let Some(mut round) = self.round.take().filter(|r| r.id == round_id) else {
+    /// Ask the server of the part at index `at` for candidates at the cursor.
+    fn ask(&mut self, round: &mut Round, at: usize, context: &Value) {
+        let part = &mut round.parts[at];
+        let doc = &self.docs[&round.path];
+        let (line, character) = doc.to_lsp(round.end, self.servers[part.server].utf8);
+        let params = json!({"textDocument": {"uri": doc.uri.as_str()}, "position": {"line": line, "character": character}, "context": context});
+        let request = self.servers[part.server].request(
+            "textDocument/completion",
+            params,
+            Pending::Completion,
+        );
+        part.waiting = Some((request, round.end));
+    }
+
+    fn completion_response(&mut self, server: usize, request: i64, message: &mut Value) {
+        let Some(mut round) = self.round.take() else {
             return;
         };
-        round.waiting.retain(|w| *w != (server, request));
-        // Each server's answer is shown as it lands; a slow server never holds back a fast one.
-        if let Some(doc) = self
-            .docs
-            .get(&round.path)
-            .filter(|d| d.version == round.version)
-        {
-            let utf8 = self.servers[server].utf8;
-            let position = |p: &Value| {
-                doc.from_lsp(
-                    p["line"].as_u64().unwrap_or(0).fit(),
-                    p["character"].as_u64().unwrap_or(0).fit(),
-                    utf8,
-                )
+        let found = round.parts.iter_mut().enumerate().find_map(|(at, s)| {
+            let (_, asked) = s
+                .waiting
+                .take_if(|w| s.server == server && w.0 == request)?;
+            Some((at, asked))
+        });
+        if let Some((at, asked)) = found {
+            let failed = !message["error"].is_null();
+            let result = message["result"].take();
+            let incomplete = failed || result["isIncomplete"] == true;
+            let part = &mut round.parts[at];
+            match &mut part.answer {
+                // What it said before is better than nothing.
+                Some(answer) if failed => answer.incomplete = true,
+                answer => {
+                    *answer = Some(Answer {
+                        result,
+                        asked,
+                        incomplete,
+                    });
+                }
+            }
+            // Each server's answer is shown as it lands; a slow server never holds back a fast one.
+            // One for an older text waits for the next request of Emacs.
+            if self
+                .docs
+                .get(&round.path)
+                .is_some_and(|d| d.version == round.version)
+            {
+                if incomplete && asked != round.end {
+                    self.ask(&mut round, at, &json!({"triggerKind": 3}));
+                }
+                self.fill(&mut round);
+                self.send_completion(&round);
+            }
+        }
+        self.round = Some(round);
+    }
+
+    /// Set the candidates of `round` to what the answers have for its prefix.
+    fn fill(&self, round: &mut Round) {
+        let doc = &self.docs[&round.path];
+        let before = doc
+            .text
+            .slice(doc.char_idx((round.end.0, 0))..doc.char_idx(round.end))
+            .to_string();
+        let cursor = doc.char_idx(round.end);
+        round.candidates.clear();
+        for part in &round.parts {
+            let Some(answer) = &part.answer else {
+                continue;
             };
-            let before = doc
-                .text
-                .slice(doc.char_idx((round.end.0, 0))..doc.char_idx(round.end))
-                .to_string();
-            let (candidates, incomplete) = completion::convert(
-                result,
+            let utf8 = self.servers[part.server].utf8;
+            let at = |line: u32, character: u32| doc.from_lsp(line, character, utf8);
+            let line = |p: &Value| p["line"].as_u64().unwrap_or(0).fit();
+            let character = |p: &Value| p["character"].as_u64().unwrap_or(0).fit();
+            // The answer describes the text as it was: what was after the
+            // cursor then has moved by what was typed since.
+            let (asked, now) = (doc.to_lsp(answer.asked, utf8), doc.to_lsp(round.end, utf8));
+            let (candidates, _) = completion::convert(
+                &answer.result,
                 &round.prefix,
                 &before,
-                server,
+                part.server,
                 (round.start, round.end),
-                round.commit.get(&server).unwrap_or(&Value::Null),
-                position,
+                &part.commit,
+                |p| at(line(p), character(p)),
+                |p| {
+                    let (line, character) = (line(p), character(p));
+                    let moved = line == asked.0 && character >= asked.1;
+                    at(line, character + if moved { now.1 - asked.1 } else { 0 })
+                },
             );
-            let cursor = doc.char_idx(round.end);
             round.candidates.extend(candidates.into_iter().map(|mut c| {
                 let reach = c.item.to.map(|to| doc.char_idx(to).saturating_sub(cursor));
                 if c.item.whole {
@@ -749,11 +890,7 @@ impl Session {
                 }
                 c
             }));
-            round.incomplete |= incomplete;
-            self.send_completion(&round);
         }
-        // Kept after the last answer: resolve looks candidates up here.
-        self.round = Some(round);
     }
 
     fn send_completion(&self, round: &Round) {
@@ -764,13 +901,18 @@ impl Session {
             version: round.version,
             start: round.start,
             items,
-            incomplete: round.incomplete || truncated || !round.waiting.is_empty(),
+            incomplete: truncated
+                || round.is_waiting()
+                || round
+                    .parts
+                    .iter()
+                    .any(|s| s.answer.as_ref().is_some_and(|a| a.incomplete)),
         });
     }
 
     // ---- servers
 
-    fn server_message(&mut self, id: usize, message: Value) {
+    fn server_message(&mut self, id: usize, mut message: Value) {
         let method = message["method"].as_str();
         match (method, message.get("id")) {
             (Some(method), Some(request)) => {
@@ -783,8 +925,8 @@ impl Session {
                 };
                 match self.servers[id].pending.remove(&request) {
                     Some(Pending::Initialize) => self.initialized(id, &message),
-                    Some(Pending::Completion { round }) => {
-                        self.completion_response(id, request, round, &message["result"]);
+                    Some(Pending::Completion) => {
+                        self.completion_response(id, request, &mut message);
                     }
                     Some(Pending::Diagnostics { path, version }) => {
                         self.pull_response(id, request, &path, version, &message);
@@ -1137,7 +1279,7 @@ impl Session {
         self.servers[id].state = State::Exited;
         self.servers[id].pending.clear();
         if let Some(round) = &mut self.round {
-            round.waiting.retain(|(server, _)| *server != id);
+            round.parts.retain(|s| s.server != id);
         }
         let paths: Vec<String> = self
             .docs

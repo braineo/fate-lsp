@@ -81,9 +81,16 @@ adapter; see Server quirks.
 1. A self-inserting command changes the buffer. Emacs sends `change`, then
    `complete` if the character before point is a word character or one of the
    trigger characters the core reported.
-2. The core cancels the previous round (`$/cancelRequest`), asks every server
-   that provides completion for this document, and forwards each server's
-   answer as it lands, merged with what arrived before.
+2. At the start of a word the core asks every server that provides completion
+   for this document, and forwards each server's answer as it lands, merged
+   with what arrived before. While only that word is typed on, the servers are
+   not asked again and a request in flight is left to finish: its answer is
+   filtered by the word as it is by then. A server slower than the typing
+   would otherwise never get to answer. They are asked again for another word,
+   when anything else was edited, when the word is deleted back past where they
+   were asked, when nothing matches any more, and, each for itself, when a list
+   was marked incomplete. A request that is no longer wanted is cancelled
+   (`$/cancelRequest`).
 3. `fate-lsp-completion-at-point` only ever returns candidates already
    received for the current word, so it cannot block. When fresh candidates
    arrive, `fate-lsp-completion-ready-hook` refreshes the popup.
@@ -135,7 +142,7 @@ setup for those clients as likely as of the clients.
 | Goal                                  | Status                          | Evidence, and what is missing                                                                                                                                                                                                                                      |
 | ------------------------------------- | ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | 1. Typing never waits | Met | Nothing on the typing path waits: completion, diagnostics, ElDoc, inlay hints and edits are asynchronous. Floods are absorbed in the core. Xref, Imenu and the code action menu must return a value to Emacs, so those commands wait for their answer, up to `fate-lsp-sync-timeout`, interruptible with `C-g`. One bounded wait remains near typing: documentation for the selected candidate (0.3 s at most, abandoned on the next key). |
-| 2. Completion is on time | Met | No debounce, stale rounds cancelled, answers shown per server as they land. Fuzzy matching in three tiers, `completionItem/resolve` for documentation and auto-import, text edits that start before the prefix. Each character scored (consecutive runs and word starts first), insert/replace edits, commit characters, candidates offered after a trigger character before any letter. |
+| 2. Completion is on time | Met | No debounce, one request per word, stale rounds cancelled, answers shown per server as they land. Fuzzy matching in three tiers, `completionItem/resolve` for documentation and auto-import, text edits that start before the prefix. Each character scored (consecutive runs and word starts first), insert/replace edits, commit characters, candidates offered after a trigger character before any letter. |
 | 3. Capabilities are explicit          | Met                             | `fate-lsp-describe` shows state, static or dynamic source, config filters, unimplemented features and logs. Dynamic registration is honoured, with language, scheme and glob selectors. A command that is not on offer says so at once, and one that gets no answer says so after `fate-lsp-sync-timeout`. |
 | 4. Several servers is the normal case | Met | One code path. Verified with tsgo + ESLint, pyright + ruff, and servers with different position encodings in one buffer. Each request kind either merges all providers or takes the first in the language's list (`merged` in `session/requests.rs`). |
 | 5. Standard Emacs interfaces | Met | capf, Flycheck, Flymake, ElDoc, Xref, Imenu. The popup is refreshed on arrival with Corfu, through one of its internal functions; other frontends show the candidates on the next key. Documentation at point is the one thing shown outside these interfaces by default: a popup (`fate-lsp-hover`), because ElDoc's echo area changes height as point moves. |

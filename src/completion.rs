@@ -56,9 +56,11 @@ fn score(text: &str, pattern: &str) -> Option<u32> {
 }
 
 /// Convert one server's completion result, keeping what matches `prefix`.
-/// `position` turns an LSP position into an editor one; `start` is where the
-/// prefix begins and `end` where the cursor is, `before` the line up to it. `commit` are the server's
-/// commit characters for every item.
+/// `position` turns an LSP position into an editor one, and `reach` the end of
+/// a range; `start` is where the prefix begins and `end` where the cursor is,
+/// `before` the line up to it. `commit` are the server's commit characters for
+/// every item.
+#[allow(clippy::too_many_arguments)]
 pub fn convert(
     result: &Value,
     prefix: &str,
@@ -67,6 +69,7 @@ pub fn convert(
     (start, end): (Pos, Pos),
     commit: &Value,
     position: impl Fn(&Value) -> Pos,
+    reach: impl Fn(&Value) -> Pos,
 ) -> (Vec<Candidate>, bool) {
     let (items, incomplete) = match result {
         Value::Array(items) => (items.as_slice(), false),
@@ -128,7 +131,7 @@ pub fn convert(
             let to = first_object([&range["range"], &range["replace"], range])
                 .map(|r| &r["end"])
                 .filter(|p| p.is_object())
-                .map(&position)
+                .map(&reach)
                 .filter(|p| *p > end);
             let commit = [
                 &item["commitCharacters"],
@@ -200,7 +203,16 @@ mod tests {
             .iter()
             .map(|l| json!({"label": l, "sortText": "x"}))
             .collect();
-        let (found, _) = convert(&json!(items), typed, typed, 0, AT, &Value::Null, |_| (0, 0));
+        let (found, _) = convert(
+            &json!(items),
+            typed,
+            typed,
+            0,
+            AT,
+            &Value::Null,
+            |_| (0, 0),
+            |_| (0, 0),
+        );
         finish(found.iter().collect())
             .0
             .into_iter()
@@ -245,6 +257,7 @@ mod tests {
             ((0, 0), (0, 2)),
             &json!(["!"]),
             position,
+            position,
         );
         let items: Vec<&Item> = found.iter().map(|c| &c.item).collect();
         assert_eq!(
@@ -278,6 +291,7 @@ mod tests {
             ((0, 3), (0, 6)),
             &Value::Null,
             position,
+            position,
         );
         assert_eq!(
             keys.iter()
@@ -294,6 +308,7 @@ mod tests {
             AT,
             &json!(["!"]),
             position,
+            position,
         );
         assert_eq!(plain[0].item.commit.as_deref(), Some("!"));
     }
@@ -307,8 +322,16 @@ mod tests {
             {"label": "Push", "sortText": "c", "textEdit": {"newText": "Push"}},
             {"nolabel": 1},
         ]});
-        let (candidates, incomplete) =
-            convert(&result, "pu", "pu", 0, AT, &Value::Null, |_| (0, 0));
+        let (candidates, incomplete) = convert(
+            &result,
+            "pu",
+            "pu",
+            0,
+            AT,
+            &Value::Null,
+            |_| (0, 0),
+            |_| (0, 0),
+        );
         assert!(incomplete);
         let (other, _) = convert(
             &json!([{"label": "push"}]),
@@ -317,6 +340,7 @@ mod tests {
             1,
             AT,
             &Value::Null,
+            |_| (0, 0),
             |_| (0, 0),
         );
         let (items, truncated) = finish(candidates.iter().chain(&other).collect());
@@ -329,7 +353,16 @@ mod tests {
         assert_eq!(items[2].insert, None);
         assert!(!truncated);
         // Fuzzy: a subsequence starting on the same character, ranked after prefixes.
-        let (fuzzy, _) = convert(&result, "pt", "pt", 0, AT, &Value::Null, |_| (0, 0));
+        let (fuzzy, _) = convert(
+            &result,
+            "pt",
+            "pt",
+            0,
+            AT,
+            &Value::Null,
+            |_| (0, 0),
+            |_| (0, 0),
+        );
         assert_eq!(
             fuzzy
                 .iter()
@@ -339,7 +372,16 @@ mod tests {
         );
         // Equal sortText: the shorter name first.
         let tied = json!([{"label": "document_by_path", "sortText": "x"}, {"label": "documents", "sortText": "x"}]);
-        let (tied, _) = convert(&tied, "docu", "docu", 0, AT, &Value::Null, |_| (0, 0));
+        let (tied, _) = convert(
+            &tied,
+            "docu",
+            "docu",
+            0,
+            AT,
+            &Value::Null,
+            |_| (0, 0),
+            |_| (0, 0),
+        );
         assert_eq!(finish(tied.iter().collect()).0[0].label, "documents");
     }
 }

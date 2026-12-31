@@ -35,7 +35,7 @@ impl State {
 /// What a response to one of our requests is for.
 pub enum Pending {
     Initialize,
-    Completion { round: u64 },
+    Completion,
     Diagnostics { path: String, version: i32 },
     Job { id: u64 },
     Shutdown,

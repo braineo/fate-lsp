@@ -168,6 +168,42 @@ class Core(unittest.TestCase):
         # One that is not offered says so at once.
         self.assertEqual(self.ask("run-command", args={"command": "nope"}).get("error"), "no server offers the command `nope` here")
 
+    def test_completion_scores_edits_and_commit_characters(self):
+        # After "pr" of "print(" on line 1: the word goes on for three more characters.
+        self.send(m="complete", path=self.path, version=0, pos=[1, 2], id=7)
+        done = self.wait(lambda m: m["m"] == "completion" and m["id"] == 7 and not m["incomplete"])
+        items = {i["label"]: i for i in done["items"]}
+        # "pop_item" has no "r"; a prefix in the server's order.
+        self.assertEqual(list(items), ["println", "print"])
+        self.assertEqual((items["print"]["after"], items["print"]["commit"]), (3, "("))
+        # From the list's defaults, and no word to replace without an edit.
+        self.assertEqual((items["println"].get("after"), items["println"]["commit"], items["println"]["insert"]), (None, ";", "println()"))
+        # A subsequence that starts a word comes before one that does not.
+        self.send(m="complete", path=self.path, version=0, pos=[1, 1], id=8)
+        done = self.wait(lambda m: m["m"] == "completion" and m["id"] == 8 and not m["incomplete"])
+        self.assertEqual([i["label"] for i in done["items"]], ["pop_item", "println", "print"])
+        self.change([1, 1], [1, 2], "i")
+        self.send(m="complete", path=self.path, version=1, pos=[1, 2], id=9)
+        done = self.wait(lambda m: m["m"] == "completion" and m["id"] == 9 and not m["incomplete"])
+        self.assertEqual([i["label"] for i in done["items"]], ["pop_item", "println", "print"])
+
+    def test_call_hierarchy(self):
+        callers = self.ask("incoming-calls", [1, 8])["value"]
+        self.assertEqual([(c["name"], c["line"], c["text"]) for c in callers],
+                         [("caller", 1, "print(żółw) // żółw"), ("caller", 2, "last line")])
+        callees = self.ask("outgoing-calls", [1, 8])["value"]
+        self.assertEqual([(c["name"], c["line"]) for c in callees], [("callee", 2)])
+        self.assertEqual(len(self.logged("textDocument/prepareCallHierarchy")), 2)
+        self.assertEqual(self.logged("callHierarchy/incomingCalls", "two", timeout=0.2), [])
+
+    def test_registration_for_a_glob(self):
+        self.assertEqual(self.ask("implementation", [0, 4]).get("error"), "no server provides implementation here")
+        special = os.path.join(self.dir, "special/b.fake")
+        os.makedirs(os.path.dirname(special))
+        write(special, TEXT)
+        self.send(m="open", path=special, text=TEXT)
+        self.assertTrue(self.wait(lambda m: m["m"] == "buffer" and m["path"] == special and "implementation" in m["features"]))
+
     def test_pushed_and_pulled_diagnostics_of_one_server_are_both_shown(self):
         file = os.path.join(self.dir, "y.adp")
         write(file, "one\ntwo\n")

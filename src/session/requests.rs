@@ -176,7 +176,13 @@ impl Session {
         let doc = &self.docs[&path];
         // Checking that a rename can happen is asked of whoever will rename.
         let prepare = kind == "prepare-rename";
-        let wanted = if prepare { "rename" } else { kind.as_str() };
+        // Who calls this, or what it calls: the server is first asked what is here.
+        let calls = matches!(kind.as_str(), "incoming-calls" | "outgoing-calls");
+        let wanted = match kind.as_str() {
+            _ if prepare => "rename",
+            _ if calls => "call-hierarchy",
+            other => other,
+        };
         let Some(feat) = crate::caps::FEATURES
             .iter()
             .find(|f| f.name == wanted && f.implemented)
@@ -525,6 +531,44 @@ impl Session {
                     .map(|(index, (server, a))| json!({"index": index, "title": a["title"], "kind": a["kind"], "preferred": a["isPreferred"] == true, "server": self.servers[*server].name}))
                     .collect()
             }
+            "incoming-calls" | "outgoing-calls" => {
+                let Some((server, items, utf8)) = first else {
+                    return self.finish(id, json!([]));
+                };
+                let method = format!("callHierarchy/{}", if job.kind == "incoming-calls" { "incomingCalls" } else { "outgoingCalls" });
+                let requests = items
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|item| (*server, json!({"item": item})))
+                    .collect();
+                let args = json!({"incoming": job.kind == "incoming-calls", "utf8": utf8});
+                return self.start_job(id, "calls", job.path, args, &method, requests);
+            }
+            "calls" => {
+                let (incoming, utf8) = (job.args["incoming"] == true, job.args["utf8"] == true);
+                let mut seen = std::collections::HashSet::new();
+                let mut out = vec![];
+                for call in parts.iter().filter_map(|(_, v, _)| v.as_array()).flatten() {
+                    // A caller is shown where it calls; what is called, where it is defined.
+                    let item = &call[if incoming { "from" } else { "to" }];
+                    let Some(path) = digest::path_of(&item["uri"]) else {
+                        continue;
+                    };
+                    let sites: Vec<&Value> = call["fromRanges"]
+                        .as_array()
+                        .filter(|ranges| incoming && !ranges.is_empty())
+                        .map_or(vec![&item["selectionRange"]], |ranges| ranges.iter().collect());
+                    for range in sites {
+                        let mut place = texts.place(&path, &range["start"], utf8);
+                        if seen.insert((path.clone(), place["line"].as_u64(), place["col"].as_u64())) {
+                            place["name"] = item["name"].clone();
+                            out.push(place);
+                        }
+                    }
+                }
+                Value::Array(out)
+            }
             "action-resolve" => {
                 let server = job.args["server"].as_u64().unwrap_or(0).fit();
                 let action = first.map_or(job.args["action"].clone(), |(_, v, _)| v.clone());
@@ -605,7 +649,7 @@ impl Session {
         let args = json!({"item": item, "utf8": self.servers[server].utf8});
         let resolves = self.servers[server]
             .caps
-            .provides(feature(crate::caps::COMPLETION), "")
+            .provides(feature(crate::caps::COMPLETION), "", "")
             .is_some_and(|(_, o)| o["resolveProvider"] == true);
         let requests = if resolves && self.servers[server].state == crate::server::State::Ready {
             vec![(server, item)]
@@ -636,7 +680,7 @@ impl Session {
         let lazy = action["edit"].is_null() && !action["command"].is_string();
         let resolves = self.servers[server]
             .caps
-            .provides(feature("code-action"), "")
+            .provides(feature("code-action"), "", "")
             .is_some_and(|(_, o)| o["resolveProvider"] == true);
         if lazy && resolves {
             let args = json!({"server": server, "action": action});

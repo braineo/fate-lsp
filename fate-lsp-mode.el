@@ -70,6 +70,18 @@ build there; when there is neither, you are asked whether to download."
   "Commands after which completions are requested."
   :type '(repeat symbol))
 
+(defcustom fate-lsp-commit-characters t
+  "Whether a server's commit characters accept the chosen candidate.
+With the popup of Corfu or Company open and a candidate chosen in it,
+typing one of that candidate's commit characters (often `.', `(' or `;')
+inserts the candidate and then the character, as in VS Code."
+  :type 'boolean)
+
+(defcustom fate-lsp-completion-replace nil
+  "Whether a candidate replaces the rest of the word after point.
+Nil inserts it before that text, which is VS Code's default."
+  :type 'boolean)
+
 (defcustom fate-lsp-diagnostics-frontend 'auto
   "Where diagnostics are shown.
 `auto' means Flycheck when it is loaded, Flymake otherwise."
@@ -124,8 +136,10 @@ Like `fate-lsp-roots', and wins over it for the server it names."
 (defface fate-lsp-inlay-hint '((t :inherit shadow :height 0.9))
   "Face for inlay hints.")
 
-(defvar fate-lsp-completion-ready-hook '(fate-lsp--refresh-corfu)
-  "Run in the buffer when fresh completion candidates have arrived.")
+(defvar fate-lsp-completion-ready-hook '(fate-lsp--refresh-popup)
+  "Run in the buffer when fresh completion candidates have arrived.
+`completion-at-point-functions' has no way to say that candidates came
+late, so a popup that shows them as they arrive has to be told here.")
 
 (defvar fate-lsp--process nil)
 (defvar fate-lsp--pending "" "Output received from the core that does not yet end in a newline.")
@@ -137,7 +151,13 @@ LEVEL is 1 for an error, 2 for a warning; a server that is fine is absent.")
 
 (defvar compilation-environment)
 (defvar corfu--index)
-(defvar corfu--preselect)
+(defvar corfu--candidates)
+(defvar company-candidates)
+(defvar company-selection)
+(declare-function corfu-insert "ext:corfu")
+(declare-function company-cancel "ext:company")
+(declare-function company-idle-begin "ext:company")
+(declare-function company-complete-selection "ext:company")
 (defvar fate-lsp-mode)
 (defvar fate-lsp-inlay-hints-mode)
 (defvar fate-lsp-highlight-mode)
@@ -551,6 +571,8 @@ for them briefly, giving up as soon as the user types."
             (progn (unless (bound-and-true-p yas-minor-mode) (yas-minor-mode 1))
                    (yas-expand-snippet (or insert candidate)))
           (insert (or insert candidate))))
+      (when fate-lsp-completion-replace
+        (delete-char (min (or (plist-get item :after) 0) (- (pos-eol) (point)))))
       ;; Auto-imports and the like arrive after the fact, as in VS Code.
       ;; ponytail: only edits above the completion line are applied; they
       ;; cannot collide with what the user types meanwhile.
@@ -588,16 +610,44 @@ for them briefly, giving up as soon as the user types."
            :company-doc-buffer #'fate-lsp--doc-buffer
            :exit-function #'fate-lsp--completion-exit))))
 
-(defun fate-lsp--refresh-corfu ()
-  "Make Corfu's auto popup show the candidates that just arrived."
-  (when-let* (((bound-and-true-p corfu-mode))
-              ((bound-and-true-p corfu-auto))
-              ;; Renamed between Corfu 1.x and 2.x.
-              (show (cl-find-if #'fboundp '(corfu-auto--complete-deferred corfu--auto-complete-deferred))))
-    ;; Leave the popup alone once the user has started choosing from it.
-    (unless (and completion-in-region-mode (/= corfu--index corfu--preselect))
-      (when completion-in-region-mode (corfu-quit))
-      (funcall show))))
+(defun fate-lsp--refresh-popup ()
+  "Make the popup of Corfu or Company show the candidates that just arrived.
+Only after a command that asks for candidates: once the user moves in
+the popup, it is left alone."
+  (when (memq last-command fate-lsp-completion-commands)
+    (cond
+     ((and (bound-and-true-p corfu-mode) (bound-and-true-p corfu-auto))
+      ;; What Corfu's own timer calls; it has no public name for it, and
+      ;; the name changed between Corfu 1 and 2.
+      (when-let* ((show (cl-find-if #'fboundp '(corfu-auto--complete-deferred
+                                                corfu--auto-complete-deferred))))
+        (when completion-in-region-mode (corfu-quit))
+        (funcall show)))
+     ((and (bound-and-true-p company-mode) (bound-and-true-p company-idle-delay))
+      ;; What Company's own timer calls.
+      (when company-candidates (company-cancel))
+      (company-idle-begin (current-buffer) (selected-window)
+                          (buffer-chars-modified-tick) (point))))))
+
+(defun fate-lsp--chosen-candidate ()
+  "Return the candidate chosen in the popup of Corfu or Company, if any."
+  (cond ((and (bound-and-true-p corfu-mode) completion-in-region-mode
+              (>= corfu--index 0))
+         (nth corfu--index corfu--candidates))
+        ((bound-and-true-p company-candidates)
+         (nth company-selection company-candidates))))
+
+(defun fate-lsp--commit ()
+  "Accept the chosen candidate when one of its commit characters is typed."
+  (when (and fate-lsp-commit-characters
+             (eq this-command 'self-insert-command)
+             (characterp last-command-event))
+    (when-let* ((candidate (fate-lsp--chosen-candidate))
+                (commit (plist-get (get-text-property 0 'fate-lsp-item candidate) :commit))
+                ((seq-contains-p commit last-command-event)))
+      (if (bound-and-true-p company-candidates)
+          (company-complete-selection)
+        (corfu-insert)))))
 
 ;;;; Diagnostics
 
@@ -956,6 +1006,28 @@ ONLY, a list of kinds such as (\"quickfix\"), restricts what servers offer."
   (let ((fate-lsp--xref-kind kind))
     (xref-find-definitions (xref-backend-identifier-at-point 'fate-lsp))))
 
+(defun fate-lsp--calls (kind)
+  "Show the answer to KIND, the calls to or from what is at point, with Xref."
+  (unless (fate-lsp--feature-p "call-hierarchy")
+    (user-error "No server provides call-hierarchy here"))
+  (let ((xrefs (fate-lsp--xrefs
+                (fate-lsp--request-sync kind :start (fate-lsp--pos (point)))
+                (lambda (place)
+                  (format "%s: %s" (plist-get place :name) (plist-get place :text))))))
+    (unless xrefs (user-error "No calls found"))
+    (xref-push-marker-stack)
+    (xref-show-xrefs (lambda () xrefs) nil)))
+
+(defun fate-lsp-incoming-calls ()
+  "List where the function at point is called, each under its caller's name."
+  (interactive)
+  (fate-lsp--calls "incoming-calls"))
+
+(defun fate-lsp-outgoing-calls ()
+  "List the functions that the function at point calls."
+  (interactive)
+  (fate-lsp--calls "outgoing-calls"))
+
 (defun fate-lsp-find-implementation ()
   "Find implementations of the symbol at point."
   (interactive)
@@ -1174,6 +1246,7 @@ Done automatically when a settings file is saved from Emacs."
   (let ((hooks '((before-change-functions . fate-lsp--before-change)
                  (after-change-functions . fate-lsp--after-change)
                  (post-command-hook . fate-lsp--post-command)
+                 (pre-command-hook . fate-lsp--commit)
                  (before-save-hook . fate-lsp--format-before-save)
                  (after-save-hook . fate-lsp--saved)
                  (after-revert-hook . fate-lsp--open)

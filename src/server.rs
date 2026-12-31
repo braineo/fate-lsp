@@ -222,9 +222,11 @@ impl Server {
                     "completion": {
                         "dynamicRegistration": true,
                         "contextSupport": true,
+                        "completionList": {"itemDefaults": ["commitCharacters", "editRange", "insertTextFormat"]},
                         "completionItem": {
                             "snippetSupport": SNIPPETS.get().copied().unwrap_or(false),
-                            "insertReplaceSupport": false,
+                            "insertReplaceSupport": true,
+                            "commitCharactersSupport": true,
                             "documentationFormat": markup,
                             "labelDetailsSupport": true,
                             "resolveSupport": {"properties": ["documentation", "detail", "additionalTextEdits"]},

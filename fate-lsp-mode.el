@@ -1,7 +1,7 @@
 ;;; fate-lsp-mode.el --- LSP client that never blocks typing  -*- lexical-binding: t -*-
 
 ;; Package-Requires: ((emacs "31.1") (posframe "1.4.0"))
-;; Version: 0.1.0
+;; Version: 0.2.0
 ;; SPDX-License-Identifier: GPL-3.0-or-later
 
 ;; This program is free software: you can redistribute it and/or modify it
@@ -51,7 +51,7 @@ directory is used (see `fate-lsp-download-server'), else a Cargo release
 build there; when there is neither, you are asked whether to download."
   :type '(choice (const nil) file))
 
-(defconst fate-lsp-server-version "0.1.0"
+(defconst fate-lsp-server-version "0.2.0"
   "Release whose prebuilt core this Lisp talks to.")
 
 (defcustom fate-lsp-server-url "https://github.com/braineo/fate-lsp/releases/download"

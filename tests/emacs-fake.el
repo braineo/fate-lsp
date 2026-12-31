@@ -146,6 +146,12 @@
         (kill-buffer)
         (delete-file (concat fake-dir ".fate-lsp.json"))))))
 
+(ert-deftest fake-eldoc-shows-signature-and-hover ()
+  (fake-with-buffer
+    (should (eq eldoc-documentation-strategy #'eldoc-documentation-compose-eagerly))
+    (should (equal (seq-take eldoc-documentation-functions 2)
+                   '(fate-lsp-signature-eldoc fate-lsp-hover-eldoc)))))
+
 (ert-deftest fake-settings-from-emacs-and-files ()
   (write-region "{\"demo.from\": \"file\", \"demo.kept\": true}" nil (concat fake-dir ".fate-lsp.json") nil 'silent)
   (setq-default fate-lsp-settings (lambda () (list :demo.from "emacs" :demo.buffer (buffer-name))))

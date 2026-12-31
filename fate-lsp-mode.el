@@ -190,10 +190,12 @@ For commands the user invoked and is waiting on; never for typing."
   (let* (done value failure
          (id (apply #'fate-lsp--request kind
                     (lambda (v e) (setq done t value v failure e)) keys)))
-    (with-timeout (fate-lsp-sync-timeout
-                   (remhash id fate-lsp--callbacks)
-                   (user-error "fate-lsp: no answer to %s after %ss" kind fate-lsp-sync-timeout))
-      (while (not done) (accept-process-output fate-lsp--process 0.05)))
+    ;; Also on C-g: a late answer must not find the callback.
+    (unwind-protect
+        (with-timeout (fate-lsp-sync-timeout
+                       (user-error "fate-lsp: no answer to %s after %ss" kind fate-lsp-sync-timeout))
+          (while (not done) (accept-process-output fate-lsp--process 0.05)))
+      (remhash id fate-lsp--callbacks))
     (when failure (user-error "fate-lsp: %s" failure))
     value))
 
@@ -216,7 +218,10 @@ For commands the user invoked and is waiting on; never for typing."
                           nil))))
          (fate-lsp--send :m "applied" :id (plist-get msg :id) :ok (if ok t :false))))
       ("refresh"
-       (cl-incf fate-lsp--inlay-epoch))
+       (cl-incf fate-lsp--inlay-epoch)
+       ;; The idle timer has already run if nobody is typing: an idle Emacs
+       ;; would keep showing the old hints until the next key.
+       (run-at-time 0 nil #'fate-lsp--idle))
       ("progress"
        (setf (alist-get (plist-get msg :server) fate-lsp--progress nil 'remove #'equal)
              (plist-get msg :text))
@@ -931,8 +936,9 @@ Done automatically when a settings file is saved from Emacs."
                  (after-revert-hook . fate-lsp--open)
                  (kill-buffer-hook . fate-lsp--close)
                  (completion-at-point-functions . fate-lsp-completion-at-point)
-                 (eldoc-documentation-functions . fate-lsp-signature-eldoc)
+                 ;; Added last, so asked first: the signature goes above the hover.
                  (eldoc-documentation-functions . fate-lsp-hover-eldoc)
+                 (eldoc-documentation-functions . fate-lsp-signature-eldoc)
                  (xref-backend-functions . fate-lsp-xref-backend)
                  (flymake-diagnostic-functions . fate-lsp-flymake))))
     (cond
@@ -945,6 +951,7 @@ Done automatically when a settings file is saved from Emacs."
         (setq-local imenu-create-index-function fate-lsp--imenu-fallback))
       (when (eq (bound-and-true-p flycheck-checker) 'fate-lsp)
         (kill-local-variable 'flycheck-checker))
+      (kill-local-variable 'eldoc-documentation-strategy)
       (setq fate-lsp--diagnostics nil fate-lsp--info nil)
       (fate-lsp--report-diagnostics))
      ((not buffer-file-name)
@@ -954,6 +961,9 @@ Done automatically when a settings file is saved from Emacs."
       (setq fate-lsp--path (expand-file-name buffer-file-name))
       (puthash fate-lsp--path (current-buffer) fate-lsp--buffers)
       (pcase-dolist (`(,hook . ,fn) hooks) (add-hook hook fn nil t))
+      ;; ElDoc's default stops at the first function that answers, which
+      ;; would hide the signature behind the hover (or the reverse).
+      (setq-local eldoc-documentation-strategy #'eldoc-documentation-compose-eagerly)
       (unless (eq imenu-create-index-function #'fate-lsp-imenu)
         (setq fate-lsp--imenu-fallback imenu-create-index-function)
         (setq-local imenu-create-index-function #'fate-lsp-imenu))

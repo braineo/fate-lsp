@@ -11,7 +11,7 @@ ignore = "0.4"
 notify = "6"
 ropey = "1.6"
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["preserve_order"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-std", "io-util", "process", "sync", "time"] }
 toml = "0.8"
 url = "2"

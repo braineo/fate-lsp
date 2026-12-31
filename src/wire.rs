@@ -17,6 +17,9 @@ pub enum FromEmacs {
         #[serde(default)]
         settings: Value,
     },
+    /// Write one setting to the user file (`scope` "user") or to the
+    /// project file of the project `path` is in (`scope` "project").
+    SetSetting { path: String, scope: String, key: String, value: Value },
     /// Settings files changed: re-read them and tell the servers.
     SettingsChanged,
     Change { path: String, version: i32, start: Pos, end: Pos, text: String },

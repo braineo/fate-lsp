@@ -34,7 +34,7 @@ class Core(unittest.TestCase):
         fake = os.path.join(HERE, "fake_server.py")
         with open(config, "w") as f:
             for name, encoding in (("one", "utf-8"), ("two", "utf-16")):
-                f.write('[server.%s]\ncommand = "%s"\nargs = ["%s", "%s", "%s", "%s"]\n' % (name, sys.executable, fake, name, encoding, self.log))
+                f.write('[server.%s]\nvscode-extension = "vendor.%s"\ncommand = "%s"\nargs = ["%s", "%s", "%s", "%s"]\n' % (name, name, sys.executable, fake, name, encoding, self.log))
                 f.write('[server.%s.settings]\n"py.base" = "default of %s"\n"py.mode" = "default"\nroot = "${root}"\n' % (name, name))
             f.write('[[language]]\nname = "fake"\nextensions = ["fake"]\nservers = ["one", "two"]\n')
         self.user_settings = os.path.join(self.dir, "xdg/fate-lsp/settings.json")
@@ -161,10 +161,62 @@ class Core(unittest.TestCase):
         self.assertEqual([(m["start"], m["end"]) for m in marks], [([0, 4], [0, 11]), ([1, 6], [1, 13]), ([1, 18], [1, 25])])
         self.assertEqual(len(self.logged("textDocument/documentHighlight")), 2)
 
-    def test_formatting_uses_first_server_only(self):
-        edit = self.ask("formatting", args={"tabSize": 4, "insertSpaces": True})["value"]
-        self.assertEqual(edit["changes"][0]["edits"], [{"start": [0, 0], "end": [0, 0], "text": "// formatted by one\n"}])
-        self.assertEqual(self.logged("textDocument/formatting", "two", timeout=0.2), [])
+    def format(self):
+        return self.ask("formatting", args={"tabSize": 4, "insertSpaces": True})
+
+    def formatted_by(self):
+        return self.format()["value"]["changes"][0]["edits"][0]["text"].strip().removeprefix("// formatted by ")
+
+    def test_formatter_is_asked_for_then_remembered(self):
+        # Two servers can format and nothing is chosen: neither is asked, the user is.
+        choice = {"choose": {"key": "fate-lsp.formatter.fake", "options": ["one", "two"], "current": None, "language": "fake"}}
+        self.assertEqual(self.format()["value"], choice)
+        self.assertEqual(self.logged("textDocument/formatting", timeout=0.2), [])
+        # The answer is saved in the project file, next to what was there, and used from then on.
+        project = os.path.join(self.dir, ".fate-lsp.json")
+        write(project, '{"py.mode": "mine"}')
+        self.send(m="set-setting", path=self.path, scope="project", key="fate-lsp.formatter.fake", value="two")
+        self.assertEqual(self.formatted_by(), "two")
+        with open(project) as f:
+            self.assertEqual(json.load(f), {"py.mode": "mine", "fate-lsp.formatter.fake": "two"})
+        self.assertEqual(self.logged("textDocument/formatting", "one", timeout=0.2), [])
+        # Range formatting follows the same choice; the chooser can be reopened.
+        self.assertEqual(self.ask("formatters")["value"]["choose"]["current"], "two")
+        # The choice itself is not sent to servers.
+        self.assertEqual(self.config("fate-lsp py.mode"), [None, "mine"])
+
+    def test_formatter_saved_for_the_user(self):
+        self.send(m="set-setting", path=self.path, scope="user", key="fate-lsp.formatter.fake", value="one")
+        self.assertEqual(self.formatted_by(), "one")
+        with open(self.user_settings) as f:
+            self.assertEqual(json.load(f), {"fate-lsp.formatter.fake": "one"})
+        # A file with comments is not rewritten; the user is told what to add.
+        write(self.user_settings, '{\n  // my notes\n}')
+        self.send(m="set-setting", path=self.path, scope="user", key="fate-lsp.formatter.fake", value="two")
+        told = self.wait(lambda m: m["m"] == "message" and "could not save" in m["text"])
+        self.assertIn('add this line to it yourself: "fate-lsp.formatter.fake": "two"', told["text"])
+        with open(self.user_settings) as f:
+            self.assertEqual(f.read(), '{\n  // my notes\n}')
+
+    def test_vscode_default_formatter(self):
+        os.makedirs(os.path.join(self.dir, ".vscode"))
+        vscode = os.path.join(self.dir, ".vscode/settings.json")
+        # The project's VS Code setting names server two's extension.
+        write(vscode, '{"editor.defaultFormatter": "vendor.one", "[fake]": {"editor.defaultFormatter": "vendor.two"}}')
+        self.assertEqual(self.formatted_by(), "two")
+        # A formatter that is not a language server here is not silently replaced.
+        write(vscode, '{"editor.defaultFormatter": "esbenp.prettier-vscode"}')
+        problem = self.format()["error"]
+        self.assertIn("esbenp.prettier-vscode", problem)
+        self.assertIn('set "fate-lsp.formatter.fake" to use one of: one, two', problem)
+        # The user's own choice wins over the project's VS Code setting.
+        write(self.user_settings, '{"fate-lsp.formatter.fake": "one"}')
+        self.assertEqual(self.formatted_by(), "one")
+        self.send(m="describe", path=self.path)
+        self.assertIn("\nformatter: one\n", self.wait(lambda m: m["m"] == "describe")["text"])
+        # Naming a server that cannot format here is an error, not a fallback.
+        write(self.user_settings, '{"fate-lsp.formatter.fake": "gone"}')
+        self.assertIn('which does not offer formatting here', self.format()["error"])
 
     def test_crashed_server_is_restarted(self):
         self.ask("code-action", [0, 0], [0, 0])

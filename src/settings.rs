@@ -37,14 +37,53 @@ pub fn merge(base: &mut Value, over: &Value) {
 }
 
 /// Turn top-level dotted keys into nested objects. Language-specific blocks
-/// (`"[python]": {..}`) hold editor settings, not server settings, and are dropped.
+/// (`"[python]": {..}`, `"[a][b]": {..}`) hold editor settings; they are kept
+/// under their own `"[python]"` key and never sent to servers.
 pub fn expand(flat: &Value) -> Value {
     let mut tree = Value::Object(Map::new());
-    for (key, value) in flat.as_object().into_iter().flatten().filter(|(k, _)| !k.starts_with('[')) {
+    for (key, value) in flat.as_object().into_iter().flatten() {
+        if key.starts_with('[') {
+            for language in key.split(['[', ']']).filter(|l| !l.is_empty()) {
+                let block = Value::Object(Map::from_iter([(format!("[{language}]"), expand(value))]));
+                merge(&mut tree, &block);
+            }
+            continue;
+        }
         let nested = key.rsplit('.').fold(value.clone(), |inner, part| Value::Object(Map::from_iter([(part.to_string(), inner)])));
         merge(&mut tree, &nested);
     }
     tree
+}
+
+/// `tree` without what only the editor reads.
+pub fn for_server(mut tree: Value) -> Value {
+    if let Some(map) = tree.as_object_mut() {
+        map.retain(|key, _| !key.starts_with('[') && key != "fate-lsp");
+    }
+    tree
+}
+
+/// Set the top-level `key` of the settings file at `path`, creating it if
+/// needed. A file with comments is left alone: rewriting would drop them.
+pub fn write_key(path: &Path, key: &str, value: &Value) -> Result<(), String> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => "{}".to_string(),
+        Err(e) => return Err(e.to_string()),
+    };
+    let entry = format!("{}: {value}", Value::from(key));
+    let mut parsed: Value = serde_json::from_str(&text).map_err(|_| format!("{} has comments or is not plain JSON; add this line to it yourself: {entry}", path.display()))?;
+    parsed.as_object_mut().ok_or("the file is not a JSON object")?.insert(key.to_string(), value.clone());
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    let pretty = serde_json::to_string_pretty(&parsed).map_err(|e| e.to_string())?;
+    std::fs::write(path, pretty + "\n").map_err(|e| e.to_string())
+}
+
+pub fn user_file() -> Option<PathBuf> {
+    let config = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
+    Some(config.join("fate-lsp/settings.json"))
 }
 
 /// Like `expand`, for a server definition, where nested tables and dotted
@@ -139,8 +178,7 @@ impl Files {
             dirs.push(root);
         }
         dirs.reverse();
-        let user = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config"))).map(|d| d.join("fate-lsp/settings.json"));
-        let candidates = user.into_iter().chain([VSCODE_FILE, PROJECT_FILE].into_iter().flat_map(|name| dirs.iter().map(move |d| d.join(name))));
+        let candidates = user_file().into_iter().chain([VSCODE_FILE, PROJECT_FILE].into_iter().flat_map(|name| dirs.iter().map(move |d| d.join(name))));
         let mut layers = vec![];
         for path in candidates {
             match self.read(&path) {
@@ -171,6 +209,8 @@ mod tests {
             "eslint.run": "onType",
             "[python]": {"editor.tabSize": 4},
         }));
+        assert_eq!(tree["[python]"], json!({"editor": {"tabSize": 4}}));
+        let tree = for_server(tree);
         assert_eq!(tree, json!({"python": {"analysis": {"typeCheckingMode": "strict", "extraPaths": ["a"]}, "pythonPath": "/usr/bin/python"}, "eslint": {"run": "onType"}}));
         assert_eq!(section(&tree, "python.analysis.typeCheckingMode"), "strict");
         assert_eq!(section(&tree, ""), &tree);
@@ -184,6 +224,25 @@ mod tests {
         let mut flat = vec![];
         leaves(&tree["eslint"], "eslint", &mut flat);
         assert_eq!(flat, [("eslint.run".to_string(), json!("onType"))]);
+    }
+
+    #[test]
+    fn language_blocks_and_writing() {
+        let tree = expand(&json!({"editor.defaultFormatter": "a.b", "[x][y]": {"editor.defaultFormatter": "c.d"}}));
+        assert_eq!(tree["[y]"]["editor"]["defaultFormatter"], "c.d");
+        assert_eq!(for_server(tree), json!({"editor": {"defaultFormatter": "a.b"}}));
+
+        let dir = std::env::temp_dir().join(format!("fate-lsp-settings-{}", std::process::id()));
+        let file = dir.join("deep/settings.json");
+        write_key(&file, "fate-lsp.formatter.x", &json!("one")).unwrap();
+        std::fs::write(&file, "{\"zebra\": 1, \"apple\": 2}").unwrap();
+        write_key(&file, "fate-lsp.formatter.x", &json!("two")).unwrap();
+        // Existing keys keep their order; the new one is added.
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "{\n  \"zebra\": 1,\n  \"apple\": 2,\n  \"fate-lsp.formatter.x\": \"two\"\n}\n");
+        std::fs::write(&file, "{ // mine\n}").unwrap();
+        assert!(write_key(&file, "k", &json!(1)).unwrap_err().contains("add this line to it yourself: \"k\": 1"));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "{ // mine\n}");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

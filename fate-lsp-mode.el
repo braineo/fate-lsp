@@ -595,28 +595,66 @@ The server is first asked whether point is on something renamable."
 (defun fate-lsp--format-options ()
   (list :tabSize tab-width :insertSpaces (if indent-tabs-mode :false t)))
 
-(defun fate-lsp-format-buffer ()
-  "Format the buffer with the first server that offers formatting."
+(defun fate-lsp--choose-formatter (choice)
+  "Let the user pick a formatter from CHOICE and save the answer.
+CHOICE is what the core sends when several servers can format and none
+has been chosen: (:key KEY :options NAMES :current NAME :language LANGUAGE)."
+  (let* ((options (plist-get choice :options))
+         (server (completing-read (format "Format %s with: " (plist-get choice :language))
+                                  options nil t nil nil (plist-get choice :current)))
+         (scopes '(("this project" . "project") ("all my projects" . "user")))
+         (scope (completing-read (format "Use %s for: " server) scopes nil t)))
+    (fate-lsp--send :m "set-setting" :path fate-lsp--path
+                    :scope (cdr (assoc scope scopes))
+                    :key (plist-get choice :key) :value server)))
+
+(defun fate-lsp-choose-formatter ()
+  "Choose which server formats buffers of this language, and remember it."
   (interactive)
-  (fate-lsp--request "formatting" (fate-lsp--edit-callback "format")
-                     :args (fate-lsp--format-options)))
+  (fate-lsp--choose-formatter (plist-get (fate-lsp--request-sync "formatters") :choose)))
+
+(defun fate-lsp--format (kind &rest keys)
+  "Send the formatting request KIND with KEYS and apply its answer.
+If the core first needs a formatter chosen, ask, then send it again."
+  (let ((apply (fate-lsp--edit-callback "format")))
+    (apply #'fate-lsp--request kind
+           (lambda (edit failure)
+             (if-let* ((choice (plist-get edit :choose)))
+                 ;; Not from inside the process filter.
+                 (run-at-time 0 nil
+                              (lambda (buffer)
+                                (when (buffer-live-p buffer)
+                                  (with-current-buffer buffer
+                                    (fate-lsp--choose-formatter choice)
+                                    (apply #'fate-lsp--format kind keys))))
+                              (current-buffer))
+               (funcall apply edit failure)))
+           :args (fate-lsp--format-options) keys)))
+
+(defun fate-lsp-format-buffer ()
+  "Format the buffer.
+When several servers can and none is chosen, ask once and remember."
+  (interactive)
+  (fate-lsp--format "formatting"))
 
 (defun fate-lsp--format-before-save ()
   "Format now, waiting briefly: the formatted text is what must be saved.
 A slow or failing formatter never prevents the save."
   (when (and fate-lsp-format-on-save (fate-lsp--feature-p "formatting"))
     (condition-case err
-        (let* ((fate-lsp-sync-timeout fate-lsp-format-on-save-timeout)
-               (edit (fate-lsp--request-sync "formatting" :args (fate-lsp--format-options))))
-          (when edit (fate-lsp--apply-edit edit)))
+        (cl-flet ((ask () (let ((fate-lsp-sync-timeout fate-lsp-format-on-save-timeout))
+                            (fate-lsp--request-sync "formatting" :args (fate-lsp--format-options)))))
+          (let ((edit (ask)))
+            (when-let* ((choice (plist-get edit :choose)))
+              (fate-lsp--choose-formatter choice)
+              (setq edit (ask)))
+            (when (plist-get edit :changes) (fate-lsp--apply-edit edit))))
       (user-error (message "%s; saved unformatted" (error-message-string err))))))
 
 (defun fate-lsp-format-region (beg end)
   "Format the text between BEG and END."
   (interactive "r")
-  (fate-lsp--request "range-formatting" (fate-lsp--edit-callback "format")
-                     :start (fate-lsp--pos beg) :end (fate-lsp--pos end)
-                     :args (fate-lsp--format-options)))
+  (fate-lsp--format "range-formatting" :start (fate-lsp--pos beg) :end (fate-lsp--pos end)))
 
 (defun fate-lsp-code-actions (beg end &optional only)
   "Offer the code actions for the region, or for point, and run the chosen one.

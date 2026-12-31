@@ -95,6 +95,19 @@ and which layer each value came from. Saving a settings file from Emacs
 tells the servers; after editing one elsewhere, run
 `M-x fate-lsp-reload-settings`. Strings may use `${workspaceFolder}`.
 
+### Choosing a formatter
+
+One server formats a buffer. When several can and none is chosen,
+`fate-lsp-format-buffer` (and format on save) asks once, then saves the
+answer as `"fate-lsp.formatter.<language>": "<server>"` in `.fate-lsp.json`
+of the project or in your user file, as you choose. `M-x
+fate-lsp-choose-formatter` changes it. A project's
+`editor.defaultFormatter` in `.vscode/settings.json` is honoured when a
+server definition names that extension (`vscode-extension = "..."`); if it
+names something that is not a language server here, such as Prettier,
+formatting says so and does nothing. A settings file with comments is never
+rewritten: you are shown the line to add.
+
 ## Tests
 
     ./tests/run.sh

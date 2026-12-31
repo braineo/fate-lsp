@@ -140,6 +140,17 @@ impl Session {
                 self.open(path, text)
             }
             Event::Emacs(FromEmacs::SettingsChanged) => self.settings_changed(),
+            Event::Emacs(FromEmacs::SetSetting { path, scope, key, value }) => {
+                let root = self.docs.get(&path).and_then(|d| d.servers.first()).map(|id| self.servers[*id].root.clone());
+                let file = if scope == "user" { crate::settings::user_file() } else { root.map(|r| r.join(crate::settings::PROJECT_FILE)) };
+                match file.ok_or("there is no project here".to_string()).and_then(|f| crate::settings::write_key(&f, &key, &value).map(|()| f)) {
+                    Ok(file) => {
+                        self.message(3, format!("saved {key} in {}", file.display()));
+                        self.settings_changed();
+                    }
+                    Err(e) => self.message(1, format!("could not save {key}: {e}")),
+                }
+            }
             Event::Emacs(FromEmacs::Change { path, version, start, end, text }) => self.change(&path, version, start, end, &text),
             Event::Emacs(FromEmacs::Close { path }) => self.close(&path),
             Event::Emacs(FromEmacs::Save { path }) => self.save(&path),
@@ -722,12 +733,18 @@ impl Session {
         layers
     }
 
-    fn resolved_settings(&mut self, server: usize, scope: Option<&str>) -> Value {
+    /// Everything that is set for `scope`, editor-only keys included.
+    fn settings_tree(&mut self, server: usize, scope: Option<&str>) -> Value {
         let mut tree = json!({});
         for layer in self.settings_layers(server, scope) {
             crate::settings::merge(&mut tree, &layer.tree);
         }
         tree
+    }
+
+    /// What `server` is sent for `scope`.
+    fn resolved_settings(&mut self, server: usize, scope: Option<&str>) -> Value {
+        crate::settings::for_server(self.settings_tree(server, scope))
     }
 
     fn settings_changed(&mut self) {
@@ -807,6 +824,16 @@ impl Session {
             for (key, value, layer) in values {
                 let _ = writeln!(out, "{key} = {value}   [{layer}]");
             }
+        }
+        let Some(doc) = self.docs.get(path) else { return out };
+        let (language, candidates) = (doc.language.clone(), self.providers(doc, "formatting").iter().map(|p| p.0).collect::<Vec<_>>());
+        if !candidates.is_empty() {
+            let line = match self.formatter(path, &language, &candidates, false) {
+                Ok(server) => server.map_or(String::new(), |id| self.servers[id].name.clone()),
+                Err(Ok(choice)) => format!("not chosen yet; M-x fate-lsp-choose-formatter offers {}", choice["choose"]["options"]),
+                Err(Err(problem)) => problem,
+            };
+            let _ = writeln!(out, "\nformatter: {line}");
         }
         let Some(doc) = self.docs.get(path) else { return out };
         for id in &doc.servers {

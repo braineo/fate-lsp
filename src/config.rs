@@ -16,6 +16,10 @@ pub struct ServerConfig {
     /// "${null}" becomes JSON null.
     #[serde(default)]
     pub settings: serde_json::Value,
+    /// The VS Code extension that ships this server, so that a project's
+    /// `editor.defaultFormatter` can be recognised.
+    #[serde(default, rename = "vscode-extension")]
+    pub vscode_extension: Option<String>,
     /// Sent as initializationOptions; `settings` is sent when this is absent.
     #[serde(default, rename = "initialization-options")]
     pub initialization_options: serde_json::Value,

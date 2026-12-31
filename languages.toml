@@ -7,27 +7,34 @@
 # Feature names are the ones `M-x fate-lsp-describe` lists.
 
 [server.rust-analyzer]
+vscode-extension = "rust-lang.rust-analyzer"
 command = "rust-analyzer"
 
 [server.pyright]
+vscode-extension = "ms-pyright.pyright"
 command = "pyright-langserver"
 args = ["--stdio"]
 
 [server.ruff]
+vscode-extension = "charliermarsh.ruff"
 command = "ruff"
 args = ["server"]
 
 [server.clangd]
+vscode-extension = "llvm-vs-code-extensions.vscode-clangd"
 command = "clangd"
 
 [server.gopls]
+vscode-extension = "golang.go"
 command = "gopls"
 
 [server.typescript-language-server]
+vscode-extension = "vscode.typescript-language-features"
 command = "typescript-language-server"
 args = ["--stdio"]
 
 [server.eslint]
+vscode-extension = "dbaeumer.vscode-eslint"
 command = "vscode-eslint-language-server"
 args = ["--stdio"]
 
@@ -54,6 +61,7 @@ disableRuleComment = { enable = true, location = "separateLine", commentStyle = 
 showDocumentation = { enable = true }
 
 [server.css]
+vscode-extension = "vscode.css-language-features"
 command = "vscode-css-language-server"
 args = ["--stdio"]
 

@@ -45,8 +45,8 @@
 
 (let ((server (expand-file-name "tests/fake_server.py")))
   (write-region "" nil (concat fake-dir ".git") nil 'silent)
-  (write-region (format "[server.fake]\ncommand = \"python3\"\nargs = [%S, \"fake\", \"utf-16\", %S]\n[[language]]\nname = \"fake\"\nextensions = [\"fake\"]\nservers = [\"fake\"]\n"
-                        server (concat fake-dir "server.log"))
+  (write-region (format "[server.fake]\ncommand = \"python3\"\nargs = [%S, \"fake\", \"utf-16\", %S]\n[server.other]\ncommand = \"python3\"\nargs = [%S, \"other\", \"utf-8\", %S]\n[[language]]\nname = \"fake\"\nextensions = [\"fake\"]\nservers = [\"fake\"]\n[[language]]\nname = \"pair\"\nextensions = [\"pair\"]\nservers = [\"fake\", \"other\"]\n"
+                        server (concat fake-dir "server.log") server (concat fake-dir "server.log"))
                 nil (concat fake-dir "config.toml") nil 'silent)
   (setq fate-lsp-server-path (expand-file-name "target/release/fate-lsp")
         fate-lsp-config-file (concat fake-dir "config.toml")
@@ -112,6 +112,39 @@
     (insert "plain\n")
     (save-buffer)
     (should (equal (buffer-string) "plain\n"))))
+
+(ert-deftest fake-formatter-is-chosen-once ()
+  (let ((file (concat fake-dir "b.pair")) (asked 0))
+    (write-region "text\n" nil file nil 'silent)
+    (with-current-buffer (find-file-noselect file)
+      (unwind-protect
+          (cl-letf (((symbol-function 'completing-read)
+                     (lambda (prompt choices &rest _)
+                       (cl-incf asked)
+                       (if (string-prefix-p "Format" prompt)
+                           (progn (should (equal choices '("fake" "other"))) "other")
+                         "this project"))))
+            (switch-to-buffer (current-buffer))
+            (fate-lsp-mode 1)
+            (should (fake-wait (lambda () (and (fate-lsp--feature-p "formatting")
+                                               (= 2 (length (plist-get fate-lsp--info :servers)))
+                                               (cl-every (lambda (s) (equal (plist-get s :state) "ready"))
+                                                         (plist-get fate-lsp--info :servers))))))
+            (fate-lsp-format-buffer)
+            (should (fake-wait (lambda () (progn (sit-for 0.01) (string-prefix-p "// formatted by other" (buffer-string))))))
+            (should (= asked 2))        ; which server, and for which scope
+            (should (string-match-p "\"fate-lsp.formatter.pair\": \"other\""
+                                    (with-temp-buffer (insert-file-contents (concat fake-dir ".fate-lsp.json"))
+                                                      (buffer-string))))
+            ;; Remembered: formatting again, here on save, asks nothing.
+            (erase-buffer)
+            (insert "again\n")
+            (let ((fate-lsp-format-on-save t)) (save-buffer))
+            (should (string-prefix-p "// formatted by other" (buffer-string)))
+            (should (= asked 2)))
+        (set-buffer-modified-p nil)
+        (kill-buffer)
+        (delete-file (concat fake-dir ".fate-lsp.json"))))))
 
 (ert-deftest fake-settings-from-emacs-and-files ()
   (write-region "{\"demo.from\": \"file\", \"demo.kept\": true}" nil (concat fake-dir ".fate-lsp.json") nil 'silent)

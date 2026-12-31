@@ -38,7 +38,7 @@ Requests each client sent during that session:
 | `textDocument/references` | 6 | 1 | probe polling, plus code lens resolution |
 | `textDocument/documentSymbol` | 3 | 1 | outline and breadcrumbs; fate-lsp asks when Imenu is used |
 | `textDocument/diagnostic` | 8 | 4 | both pull after edits and on refresh |
-| `textDocument/prepareRename` | 1 | 0 | not implemented |
+| `textDocument/prepareRename` | 1 | 0 | implemented since this run |
 | `textDocument/semanticTokens/*` | 5 | 0 | not implemented |
 | `textDocument/codeLens` | 5 | 0 | not implemented |
 | `textDocument/foldingRange` | 4 | 0 | not implemented |
@@ -60,6 +60,9 @@ The VS Code extensions for those add client-side logic of their own.
 | Capabilities | static and dynamic registration both honoured; only what is implemented is advertised |
 | Workspace edits | versioned edits refused when the document has moved on; file create, rename and delete applied in order; `workspace/applyEdit` answered with the real outcome |
 | Watched files | servers that register watchers hear about files created, changed or deleted on disk, matched against their globs; version-control-ignored directories and `node_modules` are not watched |
+| Rename | `prepareRename` first; the server's placeholder is the default name |
+| Format on save | optional, with a timeout after which the file is saved unformatted (VS Code: 750 ms, the same default) |
+| Document highlight | occurrences of the symbol at point, when idle (`fate-lsp-highlight-mode`) |
 | Code actions | literal actions, lazy `codeAction/resolve`, edit first and command second, disabled actions hidden |
 | Errors | `RequestCancelled` and `ContentModified` are dropped silently |
 | Restart | restarted after a crash; given up after 5 crashes in 3 minutes; not restarted when `initialize` fails |
@@ -86,19 +89,18 @@ The VS Code extensions for those add client-side logic of their own.
 
 Ordered by how much a user would notice.
 
-1. `textDocument/prepareRename`. A rename at a place that cannot be renamed
-   fails with the server's error instead of being rejected up front.
-2. Format on save and `willSaveWaitUntil`.
-3. Document highlight, code lens, semantic tokens, folding ranges, call and
+1. `willSaveWaitUntil`, and code actions on save (organize imports, fix
+   all).
+2. Code lens, semantic tokens, folding ranges, call and
    type hierarchy, document links, on-type formatting, selection ranges.
    `M-x fate-lsp-describe` lists these as not implemented when a server
    offers them.
-4. `window/showMessageRequest` buttons (the text is shown, no choice is sent
+3. `window/showMessageRequest` buttons (the text is shown, no choice is sent
    back) and `window/showDocument`.
-5. Completion: commit characters, insert/replace edits, per-character fuzzy
+4. Completion: commit characters, insert/replace edits, per-character fuzzy
    scoring (three tiers are used: prefix, case-insensitive prefix,
    subsequence).
-6. Dynamic registration limited to a `documentSelector` with a `pattern`
+5. Dynamic registration limited to a `documentSelector` with a `pattern`
    or `scheme` (only `language` is evaluated).
 
 Known limits of what exists: for directories created after start, only the

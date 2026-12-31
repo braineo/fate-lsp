@@ -22,6 +22,9 @@ Status: early, usable. With several servers per language:
 | Document symbols | Imenu |
 | Rename, format, code actions | `fate-lsp-rename`, `fate-lsp-format-buffer`, `fate-lsp-format-region`, `fate-lsp-code-actions` |
 | Inlay hints | `fate-lsp-inlay-hints-mode` |
+| Occurrences of the symbol at point | `fate-lsp-highlight-mode` |
+| Format on save | `fate-lsp-format-on-save` |
+| Files changed outside Emacs | reported to servers automatically |
 
 No keys are bound. [docs/VSCODE.md](docs/VSCODE.md) compares the behaviour
 with VS Code and lists what is missing. Everything else is listed, per buffer, by `M-x fate-lsp-describe`
@@ -67,3 +70,14 @@ servers = ["pyright", { name = "ruff", only = ["diagnostics", "formatting"] }]
   why, and each server's recent log.
 - `FATE_LSP_TRACE=1`: every message to and from every server on stderr
   (buffer ` *fate-lsp stderr*`).
+
+## Tests
+
+    ./tests/run.sh
+
+runs the Rust unit tests, the core against a fake language server
+(`tests/core_test.py`) and the Emacs client against the same fake server
+(`tests/emacs-fake.el`, `tests/file-ops.el`). None of them needs a real
+language server. `tests/e2e-rust.el` runs every feature against
+rust-analyzer on a project you point it at, and
+`tools/vscode-compare/run.py` compares answers with VS Code.

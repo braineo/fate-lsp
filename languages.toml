@@ -25,17 +25,17 @@ vscode-extension = "charliermarsh.ruff"
 command = "ruff"
 args = ["server"]
 
+# Arguments as the Ruff VS Code extension (charliermarsh.ruff) sends them.
 [server.ruff.commands]
 "ruff.applyOrganizeImports" = { title = "Organize imports", arguments = "document" }
 "ruff.applyAutofix" = { title = "Fix all auto-fixable problems", arguments = "document" }
 "ruff.applyFormat" = { title = "Format document", arguments = "document" }
-"ruff.printDebugInformation" = { title = "Print debug information" }
+"ruff.printDebugInformation" = { title = "Print debug information", arguments = "text-document" }
 
+# basedpyright 1.31: both take no arguments.
 [server.pyright.commands]
-"pyright.organizeimports" = { title = "Organize imports", arguments = "uri" }
-"basedpyright.organizeimports" = { title = "Organize imports", arguments = "uri" }
-"pyright.restartserver" = { title = "Restart server" }
 "basedpyright.restartserver" = { title = "Restart server" }
+"basedpyright.writeBaseline" = { title = "Write baseline" }
 
 [server.eslint.commands]
 "eslint.applyAllFixes" = { title = "Fix all auto-fixable problems", arguments = "document" }
@@ -64,25 +64,8 @@ vscode-extension = "dbaeumer.vscode-eslint"
 command = "vscode-eslint-language-server"
 args = ["--stdio"]
 
-[server.eslint.settings]
-validate = "on"
-run = "onType"
-format = false
-quiet = false
-onIgnoredFiles = "off"
-useESLintClass = false
-rulesCustomizations = []
-options = {}
-problems = { shortenToSingleLine = false }
-experimental = { useFlatConfig = false }
-codeActionOnSave = { mode = "all" }
-workingDirectory = { mode = "location" }
-# The adapter adds workspaceFolder, nodePath and, from
-# `eslint.workingDirectories`, the working directory of each file.
-
-[server.eslint.settings.codeAction]
-disableRuleComment = { enable = true, location = "separateLine", commentStyle = "line" }
-showDocumentation = { enable = true }
+# Settings: the adapter builds what the server wants from the user's
+# `eslint.*` settings, as the VS Code extension does.
 
 [server.css]
 vscode-extension = "vscode.css-language-features"

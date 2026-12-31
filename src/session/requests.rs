@@ -41,7 +41,7 @@ fn merged(kind: &str) -> bool {
 
 /// Jobs whose answer does not describe the text they were asked about.
 fn survives_edits(kind: &str) -> bool {
-    matches!(kind, "command" | "workspace-symbol" | "resolve")
+    matches!(kind, "command" | "user-command" | "workspace-symbol" | "resolve")
 }
 
 fn position(p: (u32, u32)) -> Value {
@@ -342,6 +342,12 @@ impl Session {
                 return self.apply_action(id, job.path, server, &action);
             }
             "command" => json!(true),
+            "user-command" => {
+                if let Some(text) = first.and_then(|(_, v, _)| v.as_str()).filter(|t| !t.trim().is_empty()) {
+                    self.send(ToEmacs::ShowText { title: job.args["title"].as_str().unwrap_or("command").to_string(), text: text.to_string(), language: "" });
+                }
+                json!(true)
+            }
             "adapter-command" => {
                 let server = job.args["server"].as_u64().unwrap_or(0) as usize;
                 let value = first.map_or(Value::Null, |(_, v, _)| v.clone());
@@ -442,8 +448,10 @@ impl Session {
             Arguments::Uri => json!([doc.uri.as_str()]),
             Arguments::Path => json!([doc.path]),
             Arguments::Document => json!([{"uri": doc.uri.as_str(), "version": doc.version}]),
+            Arguments::TextDocument => json!([{"textDocument": {"uri": doc.uri.as_str()}}]),
         };
-        self.run_command(id, path, server, &json!({"command": name, "arguments": arguments}));
+        // Run by the user, so text it answers with is for the user to read.
+        self.start_job(id, "user-command", path, json!({"title": info.title}), "workspace/executeCommand", vec![(server, json!({"command": name, "arguments": arguments}))]);
     }
 
     fn run_command(&mut self, id: u64, path: String, server: usize, command: &Value) {

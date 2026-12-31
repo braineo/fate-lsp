@@ -227,6 +227,23 @@
             (with-current-buffer "*fate-lsp: m expanded*"
               (should (equal (buffer-string) "fn expanded_at_1_2() {}"))
               (should buffer-read-only))
+            ;; A choice, then a command line in a compilation buffer.
+            (let (compiled asked)
+              (cl-letf (((symbol-function 'completing-read)
+                         (lambda (prompt choices &rest _) (setq asked (cons prompt choices)) (cadr choices)))
+                        ((symbol-function 'compile)
+                         (lambda (command &rest _) (setq compiled (list command default-directory compilation-environment)))))
+                (fate-lsp-run-command "rust-analyzer.run")
+                (should (fake-wait (lambda () compiled))))
+              (should (equal asked '("Run: " "test at line 1" "cargo check")))
+              (should (equal compiled '("cargo check" "/tmp/" nil))))
+            (let (compiled)
+              (cl-letf (((symbol-function 'completing-read) (lambda (_prompt choices &rest _) (car choices)))
+                        ((symbol-function 'compile)
+                         (lambda (command &rest _) (setq compiled (list command (car compilation-environment))))))
+                (fate-lsp-run-command "rust-analyzer.run")
+                (should (fake-wait (lambda () compiled))))
+              (should (equal compiled '("cargo test --package p -- it\\ works --exact" "A=b"))))
             ;; A page.
             (fate-lsp-run-command "rust-analyzer.openDocs")
             (should (fake-wait (lambda () (member "https://example.invalid/doc" opened))))

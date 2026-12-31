@@ -1,4 +1,6 @@
 //! rust-analyzer: its own requests as user commands, and its status.
+//! Request names as in the VS Code extension rust-lang.rust-analyzer
+//! 0.3.3130; answers as rust-analyzer 1.102.0-nightly gives them.
 
 use super::{Adapter, Effect, Target, UserCommand};
 use serde_json::{Value, json};
@@ -6,6 +8,7 @@ use serde_json::{Value, json};
 pub struct RustAnalyzer;
 
 const RUST_COMMANDS: &[UserCommand] = &[
+    UserCommand { id: "rust-analyzer.run", title: "Run a test or binary here", needs: "position" },
     UserCommand { id: "rust-analyzer.expandMacro", title: "Expand macro recursively", needs: "position" },
     UserCommand { id: "rust-analyzer.openDocs", title: "Open documentation for the symbol", needs: "position" },
     UserCommand { id: "rust-analyzer.parentModule", title: "Go to parent module", needs: "position" },
@@ -45,6 +48,7 @@ impl Adapter for RustAnalyzer {
         let document = json!({"uri": target.uri});
         let at = json!({"textDocument": document, "position": target.start});
         Some(match id {
+            "rust-analyzer.run" => ("experimental/runnables", at),
             "rust-analyzer.expandMacro" => ("rust-analyzer/expandMacro", at),
             "rust-analyzer.openDocs" => ("experimental/externalDocs", at),
             "rust-analyzer.parentModule" => ("experimental/parentModule", at),
@@ -59,6 +63,10 @@ impl Adapter for RustAnalyzer {
     fn result(&self, id: &str, value: &Value) -> Vec<Effect> {
         let nothing = |what: &str| vec![Effect::Message { level: 3, text: what.to_string() }];
         match id {
+            "rust-analyzer.run" => {
+                let choices: Vec<_> = value.as_array().into_iter().flatten().filter_map(runnable).collect();
+                if choices.is_empty() { nothing("nothing to run here") } else { vec![Effect::Ask { question: "Run".to_string(), choices }] }
+            }
             "rust-analyzer.expandMacro" => match value["expansion"].as_str() {
                 Some(text) => vec![Effect::ShowText { title: format!("{} expanded", value["name"].as_str().unwrap_or("macro")), text: text.to_string(), language: "rust" }],
                 None => nothing("no macro at point"),
@@ -74,5 +82,47 @@ impl Adapter for RustAnalyzer {
             "rust-analyzer.analyzerStatus" => vec![Effect::ShowText { title: "rust-analyzer status".to_string(), text: value.as_str().unwrap_or_default().to_string(), language: "" }],
             _ => vec![],
         }
+    }
+}
+
+/// One entry of `experimental/runnables` as a choice that runs it.
+fn runnable(item: &Value) -> Option<(String, Vec<Effect>)> {
+    let args = &item["args"];
+    let strings = |v: &Value| v.as_array().into_iter().flatten().filter_map(|s| s.as_str().map(String::from)).collect::<Vec<_>>();
+    let (program, arguments) = match item["kind"].as_str()? {
+        "cargo" => {
+            let mut all = strings(&args["cargoArgs"]);
+            all.extend(strings(&args["cargoExtraArgs"])); // older servers
+            let executable = strings(&args["executableArgs"]);
+            if !executable.is_empty() {
+                all.push("--".to_string());
+                all.extend(executable);
+            }
+            (args["overrideCargo"].as_str().unwrap_or("cargo").to_string(), all)
+        }
+        "shell" => (args["program"].as_str()?.to_string(), strings(&args["args"])),
+        _ => return None,
+    };
+    let cwd = args["cwd"].as_str().or(args["workspaceRoot"].as_str())?.to_string();
+    let env = args["environment"].as_object().into_iter().flatten().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string()))).collect();
+    Some((item["label"].as_str()?.to_string(), vec![Effect::Run { program, args: arguments, cwd, env }]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn runnables_become_choices() {
+        let answer = json!([
+            {"label": "test tests::adds", "kind": "cargo", "args": {"cwd": "/p", "workspaceRoot": "/p",
+                "cargoArgs": ["test", "--package", "p", "--bin", "p"], "executableArgs": ["tests::adds", "--exact"], "environment": {"RUSTC_TOOLCHAIN": "x"}}},
+            {"label": "cargo check -p p", "kind": "cargo", "args": {"workspaceRoot": "/p", "cargoArgs": ["check", "-p", "p"], "cargoExtraArgs": ["--quiet"], "executableArgs": []}},
+            {"label": "unknown kind", "kind": "other", "args": {}}]);
+        let run = |args: &[&str], env: &[(&str, &str)]| vec![Effect::Run { program: "cargo".into(), args: args.iter().map(|s| s.to_string()).collect(), cwd: "/p".into(), env: env.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect() }];
+        assert_eq!(RustAnalyzer.result("rust-analyzer.run", &answer), vec![Effect::Ask { question: "Run".into(), choices: vec![
+            ("test tests::adds".into(), run(&["test", "--package", "p", "--bin", "p", "--", "tests::adds", "--exact"], &[("RUSTC_TOOLCHAIN", "x")])),
+            ("cargo check -p p".into(), run(&["check", "-p", "p", "--quiet"], &[]))]}]);
+        assert!(matches!(RustAnalyzer.result("rust-analyzer.run", &json!([]))[..], [Effect::Message { .. }]));
     }
 }

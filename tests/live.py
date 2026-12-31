@@ -379,6 +379,26 @@ def rust(work):
     command("fate-lsp/rust-analyzer.openDocs")
     wait("open documentation asks for a page on doc.rust-lang.org", lambda: "doc.rust-lang.org" in (string("live-url") or ""))
     show("page: %s" % string("live-url"))
+    # ---- run what is at point, in a compilation buffer
+    goto("fn main", 2)
+    command("fate-lsp/rust-analyzer.run")
+    if prompt("Run"):
+        offered = (string("(live-choices)") or "").split("\n")
+        show("runnables offered: " + " | ".join(offered))
+        wanted = [c for c in offered if c.startswith("run ")]
+        keys((spell(wanted[0]) + " RET") if wanted else "C-g")
+        # `compile' asks about unsaved buffers, as it always does; the file
+        # on disk is the one that is run.
+        if prompt("Save file", 3):
+            keys("q")  # save none of them
+        wait("the chosen runnable runs in a compilation buffer and prints the program's output", lambda: "\n25\n" in (string('(live-text "*compilation*")') or "") and "finished" in string('(live-text "*compilation*")'), 60)
+        show((string('(live-text "*compilation*")') or ""), ["cargo", "25", "finished"])
+    keys("C-x 1")
+    command("fate-lsp/rust-analyzer.run")
+    if prompt("Run"):
+        keys("C-g")
+        time.sleep(0.5)
+        wait("quitting the question runs nothing and leaves Emacs usable", lambda: not string("(live-prompt)") and where().startswith("main.rs"), 2)
     command("fate-lsp/rust-analyzer.analyzerStatus")
     wait("status is shown as text", lambda: len(string('(live-shown "status")') or "") > 60)
     keys("C-x 1")
@@ -671,6 +691,10 @@ def web_python(work):
     mark = command("fate-lsp/ruff.applyOrganizeImports")
     wait("the same command by its own name, M-x fate-lsp/ruff.applyOrganizeImports", lambda: sorted_("sys", "zlib"))
     show(messages(mark), ["fate-lsp"])
+    command("fate-lsp/ruff.printDebugInformation")
+    wait("text a command answers with is shown (Ruff's debug information)", lambda: len(string('(live-shown "debug")') or "") > 80, 10)
+    show((string('(live-shown "debug")') or "")[:200])
+    keys("C-x 1")
     mark = len(messages())
     ev('(live-in (condition-case err (fate-lsp-run-command "no.such") (error (message "%s" (error-message-string err)))))')
     wait("a command that is not offered says so at once", lambda: "no server offers the command" in messages(mark), 1)
@@ -688,7 +712,7 @@ if not env["LIVE_CONFIG"]:
     del env["LIVE_CONFIG"]
 if os.environ.get("LIVE_WEB_TWO"):
     # ESLint offers formatting only when its "format" setting is on.
-    write(os.path.join(work, "xdg/fate-lsp/settings.json"), '{"format": true}\n')
+    write(os.path.join(work, "xdg/fate-lsp/settings.json"), '{"eslint.format.enable": true}\n')
 emacs = subprocess.Popen(["emacs", "-Q", "-L", os.path.dirname(here), "-l", os.path.join(here, "live.el")], env=env, cwd=os.path.dirname(here))
 try:
     wait("Emacs frame is up", true("t"), 30)

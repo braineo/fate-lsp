@@ -34,6 +34,8 @@ pub enum Arguments {
     Path,
     /// `[{uri, version}]`
     Document,
+    /// `[{textDocument: {uri}}]`
+    TextDocument,
 }
 
 /// Roots the user pinned in Emacs, as absolute paths.

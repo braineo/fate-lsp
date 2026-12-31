@@ -133,8 +133,9 @@ the protocol. A server definition can say, and give a title for the list:
 "ruff.applyOrganizeImports" = { title = "Organize imports", arguments = "document" }
 ```
 
-`arguments` is `none` (the default), `uri`, `path` (the file name) or
-`document` (`{uri, version}`). A command that is not described is sent with
+`arguments` is `none` (the default), `uri`, `path` (the file name),
+`document` (`{uri, version}`) or `text-document` (`{textDocument: {uri}}`).
+Text a command answers with is shown in a buffer. A command that is not described is sent with
 no arguments; servers differ in what they do then (Ruff answers and does
 nothing).
 
@@ -153,12 +154,18 @@ command = "..."
 
 | Adapter | What it adds |
 |---|---|
-| `rust-analyzer` | commands: expand macro, open documentation, parent module, open Cargo.toml, status, reload workspace, rebuild proc macros; the server's health in the mode line |
-| `eslint` | settings as the server wants them (`eslint.*` keys, the workspace folder, the working directory of each file from `eslint.workingDirectories`); "Show documentation" opens the rule's page; the server's status; only "fix all" is offered as a command |
+| `rust-analyzer` | commands: run a test or binary at point (chosen from a prompt, run with `compile`), expand macro, open documentation, parent module, open Cargo.toml, status, reload workspace, rebuild proc macros; the server's health in the mode line |
+| `eslint` | the settings object the VS Code extension sends, built from the same `eslint.*` keys (`eslint.format.enable`, `eslint.run`, `eslint.workingDirectories` and the rest), per file; "Show documentation" opens the rule's page; the server's status; only "fix all" is offered as a command |
 
-An adapter can only ask Emacs for four things: show a server's status (a `!`
+An adapter can only ask Emacs for six things: show a server's status (a `!`
 after its name in the mode line, with the text as a tooltip), show text in a
-buffer, open a page, or go to a place. Adding a server adds no Elisp.
+buffer, open a page, go to a place, ask the user to choose, and run a
+command line in a compilation buffer. A command line is only ever run as a
+choice the user made from a prompt. Adding a server adds no Elisp.
+
+What the adapters and the built-in definitions say about each server was
+checked against that server's VS Code extension or its own source, not
+written from memory; the comments name the version.
 
 A server without an adapter still gets every standard feature. Requests and
 notifications that nothing handles are answered "method not found" or

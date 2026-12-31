@@ -86,6 +86,10 @@ def handle(method, params):
     # rust-analyzer's own requests.
     if method == "rust-analyzer/expandMacro":
         return {"name": "m", "expansion": "fn expanded_at_%d_%d() {}" % (position["line"], position["character"])}
+    if method == "experimental/runnables":
+        return [{"label": "test at line %d" % position["line"], "kind": "cargo", "args": {
+                    "cwd": "/tmp", "cargoArgs": ["test", "--package", "p"], "executableArgs": ["it works", "--exact"], "environment": {"A": "b"}}},
+                {"label": "cargo check", "kind": "cargo", "args": {"workspaceRoot": "/tmp", "cargoArgs": ["check"], "executableArgs": []}}]
     if method == "experimental/externalDocs":
         return {"web": "https://example.invalid/doc"}
     if method == "experimental/openCargoToml":

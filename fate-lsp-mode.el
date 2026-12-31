@@ -114,6 +114,7 @@ Like `fate-lsp-roots', and wins over it for the server it names."
   "Alist of (SERVER LEVEL TEXT): what servers say about their own state.
 LEVEL is 1 for an error, 2 for a warning; a server that is fine is absent.")
 
+(defvar compilation-environment)
 (defvar corfu--index)
 (defvar corfu--preselect)
 (defvar fate-lsp-mode)
@@ -253,7 +254,7 @@ For commands the user invoked and is waiting on; never for typing."
        (force-mode-line-update t))
       ("message"
        (message "fate-lsp: %s" (plist-get msg :text)))
-      ;; The four things a server adapter can ask of an editor.
+      ;; The things a server adapter can ask of an editor.
       ("status"
        (let ((server (plist-get msg :server)) (level (plist-get msg :level)) (text (plist-get msg :text)))
          (setf (alist-get server fate-lsp--status nil 'remove #'equal)
@@ -269,6 +270,17 @@ For commands the user invoked and is waiting on; never for typing."
          (if (string-match-p "\\`\\(https?\\|file\\)://" url)
              (browse-url url)
            (message "fate-lsp: not opening %s" url))))
+      ("run"
+       (require 'compile)
+       (let ((default-directory (file-name-as-directory (plist-get msg :cwd)))
+             (compilation-environment
+              (append (mapcar (lambda (pair) (format "%s=%s" (elt pair 0) (elt pair 1))) (plist-get msg :env))
+                      compilation-environment)))
+         (compile (mapconcat #'shell-quote-argument (plist-get msg :command) " "))))
+      ("ask"
+       ;; A prompt cannot be read from inside the process filter.
+       (run-at-time 0 nil #'fate-lsp--ask (plist-get msg :id) (plist-get msg :question)
+                    (append (plist-get msg :choices) nil)))
       ("goto"
        (let ((places (append (plist-get msg :places) nil)))
          (cond ((null places) (message "fate-lsp: nowhere to go"))
@@ -1065,6 +1077,14 @@ Done automatically when a settings file is saved from Emacs."
              (setq-local flycheck-checker 'fate-lsp)
              (flycheck-mode 1))
             (t (flymake-mode 1)))))))
+
+(defun fate-lsp--ask (id question choices)
+  "Ask QUESTION with CHOICES and send the core the answer to ask ID.
+The core is always answered, with no choice when the user quits."
+  (let (choice)
+    (unwind-protect
+        (setq choice (cl-position (completing-read (concat question ": ") choices nil t) choices :test #'equal))
+      (fate-lsp--send :m "answer" :id id :choice choice))))
 
 (defun fate-lsp--show-text (title text language)
   "Show TEXT in a buffer named after TITLE, in the mode for LANGUAGE if any."

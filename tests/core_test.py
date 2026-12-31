@@ -42,7 +42,6 @@ class Core(unittest.TestCase):
             f.write('[[language]]\nname = "fake"\nextensions = ["fake"]\nservers = ["one", "two"]\n')
             for name, adapter in (("lint", "eslint"), ("rusty", "rust-analyzer"), ("bad", "nope")):
                 f.write('[server.%s]\nadapter = "%s"\ncommand = "%s"\nargs = ["%s", "%s", "utf-8", "%s"]\n' % (name, adapter, sys.executable, fake, name, self.log))
-            f.write('[server.lint.settings]\nformat = false\nworkingDirectory = { mode = "location" }\n')
             f.write('[[language]]\nname = "adapted"\nextensions = ["adp"]\nservers = ["lint", "rusty", "bad"]\n')
             f.write('[[language]]\nname = "needy"\nextensions = ["needy"]\nservers = ["three", "one"]\n')
         self.user_settings = os.path.join(self.dir, "xdg/fate-lsp/settings.json")
@@ -178,7 +177,7 @@ class Core(unittest.TestCase):
         buffer = self.wait(lambda m: m["m"] == "buffer" and m["path"] == file and [x["state"] for x in m["servers"]] == ["ready", "ready"])
         # The rust-analyzer adapter offers its requests as commands; the ESLint
         # one hides what only code actions can call.
-        self.assertEqual([(c["id"], c["server"], c["needs"]) for c in buffer["commands"]][:3], [
+        self.assertEqual([(c["id"], c["server"], c["needs"]) for c in buffer["commands"]][1:4], [
             ("rust-analyzer.expandMacro", "rusty", "position"), ("rust-analyzer.openDocs", "rusty", "position"), ("rust-analyzer.parentModule", "rusty", "position")])
         self.assertEqual([c["id"] for c in buffer["commands"] if c["server"] == "lint"], [])
         # A user command is a request of the server's own, at point.
@@ -191,6 +190,17 @@ class Core(unittest.TestCase):
         place = self.wait(lambda m: m["m"] == "goto")["places"][0]
         self.assertEqual((place["path"], place["line"]), (file, 1))
         self.assertEqual(self.ask("run-command", args={"command": "rust-analyzer.reloadWorkspace"})["value"], True)
+        # Running: the user is asked which, and only the chosen one is run.
+        self.ask("run-command", start=[1, 0], args={"command": "rust-analyzer.run"})
+        question = self.wait(lambda m: m["m"] == "ask")
+        self.assertEqual((question["question"], question["choices"]), ("Run", ["test at line 1", "cargo check"]))
+        self.send(m="answer", id=question["id"], choice=0)
+        run = self.wait(lambda m: m["m"] == "run")
+        self.assertEqual((run["command"], run["cwd"], run["env"]), (["cargo", "test", "--package", "p", "--", "it works", "--exact"], "/tmp", [["A", "b"]]))
+        self.ask("run-command", start=[0, 0], args={"command": "rust-analyzer.run"})
+        self.send(m="answer", id=self.wait(lambda m: m["m"] == "ask")["id"], choice=None)
+        self.send(m="answer", id=question["id"], choice=1)  # answered twice: nothing more
+        self.assertIsNone(self.wait(lambda m: m["m"] == "run", timeout=0.3))
         # What the servers say outside the protocol.
         self.change([0, 0], [0, 0], "TALK\n")
         self.ask("hover", [0, 1])
@@ -204,12 +214,18 @@ class Core(unittest.TestCase):
         self.assertIn("    adapter: eslint\n    says: warning, warning\n    not handled (an adapter would have to): custom/ask (request), custom/note\n", report)
         self.assertIn("rust-analyzer.expandMacro   \"Expand macro recursively\"   from the adapter, needs: position", report)
         self.assertIn("server bad   NOT STARTED: no adapter named `nope` (there are: rust-analyzer, eslint)", report)
-        # ESLint's settings: flat, with the folder and this file's working directory.
+        # ESLint's settings: built from the user's `eslint.*` keys the way the
+        # VS Code extension builds them, for this file.
+        sent = self.config("")[0]
+        self.assertEqual((sent["format"], sent["validate"], sent["run"], sent["nodePath"], sent["experimental"]), (False, "on", "onType", None, {"useFlatConfig": False}))
+        self.assertEqual(sent["workspaceFolder"], {"uri": "file://" + self.dir, "name": os.path.basename(self.dir)})
+        self.assertNotIn("workingDirectory", sent)
         os.makedirs(os.path.join(self.dir, ".vscode"))
-        write(os.path.join(self.dir, ".vscode/settings.json"), '{"eslint.format": true, "eslint.workingDirectories": ["pkg", "other"]}')
-        root = "file://" + self.dir
-        self.assertEqual(self.config(""), [{"format": True, "nodePath": None, "workingDirectory": {"directory": os.path.join(self.dir, "pkg"), "!cwd": False},
-                                            "workspaceFolder": {"uri": root, "name": os.path.basename(self.dir)}}])
+        write(os.path.join(self.dir, ".vscode/settings.json"), '{"eslint.format.enable": true, "eslint.run": "onSave", "eslint.workingDirectories": ["pkg", "other"]}')
+        sent = self.config("")[0]
+        self.assertEqual((sent["format"], sent["run"]), (True, "onSave"))
+        self.assertEqual(sent["workingDirectory"], {"directory": os.path.join(self.dir, "pkg") + "/", "!cwd": False})
+        self.assertNotIn("eslint", sent)
 
     def test_rename_with_file_operation(self):
         edit = self.ask("rename", [1, 8], args={"name": "movefile"})["value"]

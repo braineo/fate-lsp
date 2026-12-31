@@ -42,6 +42,8 @@ pub enum FromEmacs {
         #[serde(default)]
         args: Value,
     },
+    /// Answer to `ask`: the index of the chosen choice, or none.
+    Answer { id: u64, choice: Option<usize> },
     /// Answer to `apply-edit`.
     Applied { id: u64, ok: bool },
     /// Debugging aid: does the core's copy of the buffer equal `text`?
@@ -108,6 +110,10 @@ pub enum ToEmacs {
     /// Text to show in a buffer of its own, in the mode of `language` if any.
     ShowText { title: String, text: String, language: &'static str },
     OpenUrl { url: String },
+    /// A command line to run in `cwd` where its output can be read.
+    Run { command: Vec<String>, cwd: String, env: Vec<(String, String)> },
+    /// A question; answered with `answer`.
+    Ask { id: u64, question: String, choices: Vec<String> },
     /// Places to go to: one is visited, several are listed.
     Goto { places: Value },
     Describe { path: String, text: String },

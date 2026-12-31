@@ -27,6 +27,13 @@ pub enum Effect {
     /// Location, Location[] or LocationLink[] as the server gave it.
     Goto(Value),
     Message { level: u8, text: String },
+    /// A command line to run where its output can be read and its errors
+    /// visited (in Emacs, a compilation buffer). Only ever offered as a
+    /// choice the user makes, never run unasked.
+    Run { program: String, args: Vec<String>, cwd: String, env: Vec<(String, String)> },
+    /// A question with choices; what the chosen one does. Nothing happens
+    /// if the user chooses none.
+    Ask { question: String, choices: Vec<(String, Vec<Effect>)> },
 }
 
 /// A command an adapter offers in a buffer.

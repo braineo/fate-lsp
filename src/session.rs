@@ -75,6 +75,8 @@ pub struct Session {
     actions: Vec<(usize, Value)>,
     applies: requests::Applies,
     next_apply: u64,
+    /// Questions Emacs has been asked: id -> (server, what each choice does).
+    asks: HashMap<u64, (usize, Vec<Vec<crate::adapter::Effect>>)>,
     /// Project roots with a watcher thread.
     watched: std::collections::HashSet<std::path::PathBuf>,
     /// File changes not yet reported to servers, and when they will be.
@@ -85,7 +87,7 @@ pub struct Session {
 
 impl Session {
     pub fn new(config: Config, events: UnboundedSender<Event>, out: UnboundedSender<String>) -> Session {
-        Session { config, events, out, servers: vec![], docs: HashMap::new(), round: None, reported: Default::default(), outbox: HashMap::new(), pulls: HashMap::new(), jobs: vec![], actions: vec![], applies: HashMap::new(), next_apply: 0, watched: Default::default(), file_changes: HashMap::new(), files_due: None, settings: Default::default() }
+        Session { config, events, out, servers: vec![], docs: HashMap::new(), round: None, reported: Default::default(), outbox: HashMap::new(), pulls: HashMap::new(), jobs: vec![], actions: vec![], applies: HashMap::new(), next_apply: 0, asks: HashMap::new(), watched: Default::default(), file_changes: HashMap::new(), files_due: None, settings: Default::default() }
     }
 
     pub async fn run(mut self, mut rx: UnboundedReceiver<Event>) {
@@ -142,6 +144,13 @@ impl Session {
             }
             Event::Emacs(FromEmacs::Request { id, path, version, kind, start, end, args }) => self.request(id, path, version, kind, start, end, args),
             Event::Emacs(FromEmacs::Applied { id, ok }) => self.applied(id, ok),
+            Event::Emacs(FromEmacs::Answer { id, choice }) => {
+                if let Some((server, mut choices)) = self.asks.remove(&id) {
+                    if let Some(chosen) = choice.filter(|c| *c < choices.len()) {
+                        self.effects(server, choices.swap_remove(chosen));
+                    }
+                }
+            }
             Event::Emacs(FromEmacs::Verify { path, text }) => match self.docs.get(&path) {
                 Some(doc) if doc.text == text.as_str() => self.message(3, format!("in sync: {path}")),
                 Some(_) => self.message(1, format!("OUT OF SYNC: {path}")),
@@ -814,6 +823,17 @@ impl Session {
                     self.send(ToEmacs::Goto { places });
                 }
                 Effect::Message { level, text } => self.message(level, format!("{}: {text}", self.servers[server].name)),
+                Effect::Run { program, mut args, cwd, env } => {
+                    args.insert(0, program);
+                    self.send(ToEmacs::Run { command: args, cwd, env });
+                }
+                Effect::Ask { question, choices } => {
+                    // Emacs always answers, with no choice when the user quits.
+                    self.next_apply += 1;
+                    let (labels, effects) = choices.into_iter().unzip();
+                    self.asks.insert(self.next_apply, (server, effects));
+                    self.send(ToEmacs::Ask { id: self.next_apply, question, choices: labels });
+                }
             }
         }
     }

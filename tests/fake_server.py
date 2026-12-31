@@ -69,11 +69,17 @@ def handle(method, params):
     if method == "initialize":
         return {"capabilities": {
             "positionEncoding": encoding, "textDocumentSync": {"openClose": True, "change": 2, "save": {"includeText": True}},
-            "hoverProvider": True, "signatureHelpProvider": {"triggerCharacters": ["("], "retriggerCharacters": [","]}, "documentHighlightProvider": True, "documentSymbolProvider": True,
+            "hoverProvider": True,
+            "semanticTokensProvider": {"legend": {"tokenTypes": ["variable", "function"], "tokenModifiers": ["deprecated", "readonly"]}, "full": True},
+            "signatureHelpProvider": {"triggerCharacters": ["("], "retriggerCharacters": [","]}, "documentHighlightProvider": True, "documentSymbolProvider": True,
             "completionProvider": {"triggerCharacters": ["."], "allCommitCharacters": ["!"]}, "callHierarchyProvider": True,
             **({"diagnosticProvider": {"interFileDependencies": False, "workspaceDiagnostics": False}} if name == "rusty" else {}), "documentFormattingProvider": True,
             "renameProvider": {"prepareProvider": True}, "codeActionProvider": True,
             "executeCommandProvider": {"commands": ["fake.applyEdit", "fake.crash", "fake.silent"]}}}
+    if method == "textDocument/semanticTokens/full":
+        units = lambda s: len(s.encode()) if encoding == "utf-8" else len(s.encode("utf-16-le")) // 2
+        # In fake-text: the variable (readonly), print (deprecated), its argument.
+        return {"data": [0, units("let "), units("żółw"), 0, 2, 1, 0, 5, 1, 1, 0, 6, units("żółw"), 0, 0]}
     if method == "textDocument/signatureHelp":
         before = docs[uri].split("\n")[position["line"]][:offset(docs[uri].split("\n")[position["line"]], position["character"])]
         if before.count("(") <= before.count(")"):
@@ -207,7 +213,7 @@ def dispatch(message):
         if name == "rusty" and params["textDocument"]["uri"] not in pushed:  # as rust-analyzer: cargo's are pushed once, its own are pulled
             pushed.add(params["textDocument"]["uri"])
             for _ in range(2):  # saying the same again takes nothing back
-                send({"method": "textDocument/publishDiagnostics", "params": {"uri": params["textDocument"]["uri"], "diagnostics": [diagnostic(0, "pushed")]}})
+                send({"method": "textDocument/publishDiagnostics", "params": {"uri": params["textDocument"]["uri"], "diagnostics": [dict(diagnostic(0, "pushed"), tags=[1])]}})
     elif method == "textDocument/didChange":
         uri = params["textDocument"]["uri"]
         for change in params["contentChanges"]:

@@ -77,6 +77,7 @@ The VS Code extensions for those add client-side logic of their own.
 | Hover | on mouse hover | `fate-lsp-hover`: a popup at point, gone with the next command; through ElDoc as well with `fate-lsp-eldoc-hover` |
 | Signature help | popup on trigger characters | the same, above the call, with posframe; the server is not told which overload is being looked at. Otherwise one line in the echo area, through ElDoc |
 | Diagnostics while typing | drawn as they arrive | held until typing pauses for `fate-lsp-diagnostics-delay`, so that text does not move where errors are drawn as lines of their own |
+| Semantic highlighting | on; the whole file, then deltas and ranges | `fate-lsp-semantic-tokens-mode`; the whole file each time, asked for when typing pauses. While the text is newer than the tokens, changed lines keep the major mode's colours. Token types the mode already colours well (keywords, strings, comments, numbers) are left to it |
 | Code actions | requested on every cursor move | requested by `fate-lsp-code-actions` |
 | Document symbols | kept current for the outline | requested when Imenu is used |
 | Noisy servers | every `$/progress` and message reaches the UI thread | coalesced in the core; logs stay out of Emacs |
@@ -95,7 +96,7 @@ Ordered by how much a user would notice.
 
 1. `willSaveWaitUntil`, and code actions on save (organize imports, fix
    all).
-2. Code lens, semantic tokens, folding ranges, type hierarchy, document links, on-type formatting, selection ranges.
+2. Code lens, folding ranges, type hierarchy, document links, on-type formatting, selection ranges.
    `M-x fate-lsp-describe` lists these as not implemented when a server
    offers them.
 3. `window/showMessageRequest` buttons (the text is shown, no choice is sent

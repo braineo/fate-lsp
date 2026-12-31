@@ -209,6 +209,12 @@ class Core(unittest.TestCase):
         buffer = self.wait(lambda m: m["m"] == "buffer" and m["path"] == self.path and m.get("signature-triggers"))
         self.assertEqual(buffer["signature-triggers"], ["(", ","])
 
+    def test_semantic_tokens_in_byte_columns_with_the_servers_names(self):
+        tokens = self.ask("semantic-tokens")["value"]
+        self.assertEqual((tokens["types"], tokens["modifiers"]), (["variable", "function"], ["deprecated", "readonly"]))
+        # line, start, end, type, modifiers: "żółw" is seven bytes.
+        self.assertEqual(tokens["data"], [0, 4, 11, 0, 2, 1, 0, 5, 1, 1, 1, 6, 13, 0, 0])
+
     def test_registration_for_a_glob(self):
         self.assertEqual(self.ask("implementation", [0, 4]).get("error"), "no server provides implementation here")
         special = os.path.join(self.dir, "special/b.fake")
@@ -230,6 +236,7 @@ class Core(unittest.TestCase):
         self.send(m="open", path=file, text="one\ntwo\n")
         first = self.wait(lambda m: m["m"] == "diagnostics" and m["path"] == file)
         self.assertEqual([d["msg"] for d in first["items"]], ["pushed"])
+        self.assertEqual(first["items"][0]["tags"], [1])  # unnecessary: for drawing it faded
         both = self.wait(lambda m: m["m"] == "diagnostics" and m["path"] == file and len(m["items"]) == 2)
         self.assertEqual([d["msg"] for d in both["items"]], ["pushed", "pulled"])
         # What was pushed is said once: it is still there when the file is opened again.

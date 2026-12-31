@@ -204,6 +204,10 @@ impl Session {
         }
         let method = if prepare {
             "textDocument/prepareRename"
+        } else if kind == "semantic-tokens" {
+            // shortcut: the whole file each time, no deltas and no ranges;
+            // worth changing if files of many thousand lines feel slow.
+            "textDocument/semanticTokens/full"
         } else {
             feat.method
         };
@@ -214,7 +218,7 @@ impl Session {
             let range = json!({"start": at(start), "end": at(end.or(start))});
             let mut params = json!({"textDocument": {"uri": doc.uri.as_str()}});
             match kind.as_str() {
-                "document-symbol" => {}
+                "document-symbol" | "semantic-tokens" => {}
                 "workspace-symbol" => {
                     params = json!({"query": args["query"].as_str().unwrap_or_default()});
                 }
@@ -500,6 +504,18 @@ impl Session {
                 .docs
                 .get(&job.path)
                 .map_or(json!([]), |doc| digest::inlay_hints(doc, &pairs)),
+            "semantic-tokens" => match (first, self.docs.get(&job.path)) {
+                (Some((server, result, utf8)), Some(doc)) => {
+                    // The numbers in the answer index the names the server gave at start.
+                    let legend = self
+                        .providers(doc, "semantic-tokens")
+                        .into_iter()
+                        .find(|(id, _, _)| id == server)
+                        .map_or(Value::Null, |(_, _, options)| options["legend"].clone());
+                    digest::semantic_tokens(doc, result, &legend, *utf8)
+                }
+                _ => Value::Null,
+            },
             "rename" => match first {
                 Some((_, edit, _)) if !self.edit_is_current(edit) => {
                     return self.fail(id, "the buffer changed while the server was working");

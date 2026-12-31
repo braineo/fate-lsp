@@ -886,7 +886,8 @@ impl Session {
         let result = match method {
             "window/workDoneProgress/create"
             | "workspace/diagnostic/refresh"
-            | "workspace/inlayHint/refresh" => Ok(Value::Null),
+            | "workspace/inlayHint/refresh"
+            | "workspace/semanticTokens/refresh" => Ok(Value::Null),
             "client/registerCapability" => {
                 server.caps.register(params);
                 Ok(Value::Null)
@@ -926,7 +927,8 @@ impl Session {
             self.push_buffers_of(id);
         }
         match method {
-            "workspace/inlayHint/refresh" => self.schedule(
+            // Emacs asks again for whatever it draws from servers' answers.
+            "workspace/inlayHint/refresh" | "workspace/semanticTokens/refresh" => self.schedule(
                 "refresh:inlay-hint".into(),
                 PROGRESS_DELAY,
                 ToEmacs::Refresh { kind: "inlay-hint" },
@@ -1556,6 +1558,12 @@ fn convert_diagnostics(doc: &Document, utf8: bool, items: &Value) -> Vec<Diag> {
             sev: d["severity"].as_u64().unwrap_or(1).fit(),
             msg: d["message"].as_str().unwrap_or_default().to_string(),
             src: d["source"].as_str().map(String::from),
+            tags: d["tags"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|t| t.as_u64().map(Fit::fit))
+                .collect(),
         })
         .collect()
 }

@@ -296,6 +296,46 @@
         (timer-event-handler fate-lsp--diagnostics-timer)
         (should (= shown 1))))))
 
+(ert-deftest fake-semantic-tokens-colour-names-and-strike-deprecated ()
+  (fake-with-buffer
+    (fate-lsp-semantic-tokens-mode 1)
+    ;; Asked once, however often the question comes up before the answer.
+    (let ((asked 0))
+      (cl-letf* ((send (symbol-function 'fate-lsp--send))
+                 ((symbol-function 'fate-lsp--send)
+                  (lambda (&rest m)
+                    (when (equal (plist-get m :kind) "semantic-tokens") (cl-incf asked))
+                    (apply send m))))
+        (setq fate-lsp--tokens-state nil fate-lsp--tokens-asked nil)
+        (fate-lsp--tokens-refresh)
+        (fate-lsp--tokens-refresh)
+        (should (= asked 1))))
+    (should (fake-wait (lambda () fate-lsp--tokens)))
+    (fate-lsp--tokens-fontify (point-min) (point-max))
+    (let ((faces (lambda (text)
+                   (goto-char (point-min))
+                   (search-forward text)
+                   (ensure-list (get-text-property (match-beginning 0) 'face)))))
+      ;; Multibyte names are found by their byte columns.
+      (should (memq 'font-lock-variable-use-face (funcall faces "żółw")))
+      (should (memq 'font-lock-function-call-face (funcall faces "print")))
+      (should (memq 'fate-lsp-deprecated (funcall faces "print")))
+      (should-not (funcall faces "last"))
+      ;; Text newer than the tokens is left to the major mode.
+      (goto-char (point-max))
+      (insert "more")
+      (set-text-properties (point-min) (point-max) nil)
+      (fate-lsp--tokens-fontify (point-min) (point-max))
+      (should-not (funcall faces "print")))))
+
+(ert-deftest fake-unnecessary-code-is-faded ()
+  (fake-with-buffer
+    (setq fate-lsp--diagnostics '((:start (0 4) :end (0 11) :sev 2 :msg "unused" :tags (1))))
+    (fate-lsp--draw-tags)
+    (should (equal (mapcar (lambda (o) (list (overlay-start o) (overlay-end o) (overlay-get o 'face)))
+                           (overlays-in (point-min) (point-max)))
+                   '((5 9 fate-lsp-unnecessary))))))
+
 (ert-deftest fake-signature-popup-opens-follows-and-leaves ()
   (fake-with-buffer
     (let ((fate-lsp--posframe t) shown hidden)

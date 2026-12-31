@@ -322,6 +322,33 @@ pub fn inlay_hints(doc: &Document, parts: &[(Value, bool)]) -> Value {
     Value::Array(out)
 }
 
+/// SemanticTokens as {types, modifiers, data}: the names of the server's
+/// legend, and five numbers a token: line, the byte columns where it starts
+/// and ends, the index of its type and the bits of its modifiers.
+pub fn semantic_tokens(doc: &Document, result: &Value, legend: &Value, utf8: bool) -> Value {
+    let numbers: Vec<u32> = result["data"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|n| n.as_u64().unwrap_or(0).fit())
+        .collect();
+    let (mut line, mut start) = (0u32, 0u32);
+    let mut data = Vec::with_capacity(numbers.len());
+    for token in numbers.as_chunks::<5>().0 {
+        // Each token is placed relative to the one before it.
+        if token[0] > 0 {
+            line += token[0];
+            start = token[1];
+        } else {
+            start += token[1];
+        }
+        let from = doc.from_lsp(line, start, utf8);
+        let to = doc.from_lsp(line, start + token[2], utf8);
+        data.extend([from.0, from.1, to.1, token[3], token[4]]);
+    }
+    json!({"types": legend["tokenTypes"], "modifiers": legend["tokenModifiers"], "data": data})
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

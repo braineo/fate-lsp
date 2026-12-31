@@ -24,6 +24,8 @@ Status: early, usable. With several servers per language:
 | Document symbols | Imenu; `fate-lsp-symbol-trail` for a breadcrumb |
 | Rename, format, code actions | `fate-lsp-rename`, `fate-lsp-format-buffer`, `fate-lsp-format-region`, `fate-lsp-code-actions` |
 | Inlay hints | `fate-lsp-inlay-hints-mode` |
+| Semantic highlighting | `fate-lsp-semantic-tokens-mode`; faces in `fate-lsp-semantic-token-faces` |
+| Unused code faded, deprecated code struck out | drawn with the diagnostics (`fate-lsp-unnecessary`, `fate-lsp-deprecated` faces) |
 | Occurrences of the symbol at point | `fate-lsp-highlight-mode` |
 | Format on save | `fate-lsp-format-on-save` |
 | Files changed outside Emacs | reported to servers automatically |

@@ -183,7 +183,7 @@ class Core(unittest.TestCase):
         # Range formatting follows the same choice; the chooser can be reopened.
         self.assertEqual(self.ask("formatters")["value"]["choose"]["current"], "two")
         # The choice itself is not sent to servers.
-        self.assertEqual(self.config("fate-lsp py.mode"), [None, "mine"])
+        self.assertEqual(self.config("fate-lsp py.mode"), [{}, "mine"])
 
     def test_formatter_saved_for_the_user(self):
         self.send(m="set-setting", path=self.path, scope="user", key="fate-lsp.formatter.fake", value="one")
@@ -260,6 +260,8 @@ class Core(unittest.TestCase):
 
     def test_settings_are_reread_and_servers_told(self):
         self.assertEqual(self.config("py.mode"), ["default"])
+        # Nothing set: a namespace is an empty object, one setting is null.
+        self.assertEqual(self.config("unset unset.key"), [{}, None])
         before = len(self.logged("workspace/didChangeConfiguration", "one"))
         write(self.user_settings, '{"py.mode": "edited"}')
         self.assertEqual(self.config("py.mode"), ["edited"])
@@ -269,6 +271,8 @@ class Core(unittest.TestCase):
             time.sleep(0.05)
         sent = self.logged("workspace/didChangeConfiguration", "one")
         self.assertEqual(sent[-1]["params"]["settings"]["py"], {"base": "default of one", "mode": "edited"})
+        # A server that reads its settings may show something else now.
+        self.assertTrue(self.wait(lambda m: m["m"] == "refresh"))
         # A broken file is reported and ignored, not fatal.
         write(self.user_settings, '{"py.mode": ')
         self.assertEqual(self.config("py.mode"), ["default"])

@@ -145,6 +145,7 @@ impl Session {
                 let file = if scope == "user" { crate::settings::user_file() } else { root.map(|r| r.join(crate::settings::PROJECT_FILE)) };
                 match file.ok_or("there is no project here".to_string()).and_then(|f| crate::settings::write_key(&f, &key, &value).map(|()| f)) {
                     Ok(file) => {
+                        self.settings.forget();
                         self.message(3, format!("saved {key} in {}", file.display()));
                         self.settings_changed();
                     }
@@ -510,10 +511,20 @@ impl Session {
                 .map(|item| {
                     let scope = crate::digest::path_of(&item["scopeUri"]);
                     let tree = self.resolved_settings(id, scope.as_deref());
-                    crate::settings::section(&tree, item["section"].as_str().unwrap_or("")).clone()
+                    let section = item["section"].as_str().unwrap_or("");
+                    match crate::settings::section(&tree, section) {
+                        // A whole namespace ("rust-analyzer") with nothing set is
+                        // an empty object: servers take null to mean "no change"
+                        // and would keep a setting that was just removed.
+                        Value::Null if !section.contains('.') => json!({}),
+                        found => found.clone(),
+                    }
                 })
                 .collect();
-            return self.servers[id].respond(request, Ok(Value::Array(answers)));
+            self.servers[id].respond(request, Ok(Value::Array(answers)));
+            // The server has just read its settings: what it showed may be out
+            // of date, and not every server says so.
+            return self.schedule("refresh:inlay-hint".into(), PROGRESS_DELAY, ToEmacs::Refresh { kind: "inlay-hint" });
         }
         let server = &mut self.servers[id];
         let result = match method {
@@ -736,7 +747,8 @@ impl Session {
     /// Everything that is set for `scope`, editor-only keys included.
     fn settings_tree(&mut self, server: usize, scope: Option<&str>) -> Value {
         let mut tree = json!({});
-        for layer in self.settings_layers(server, scope) {
+        // A layer without settings is null, which must not erase the others.
+        for layer in self.settings_layers(server, scope).iter().filter(|l| !l.tree.is_null()) {
             crate::settings::merge(&mut tree, &layer.tree);
         }
         tree

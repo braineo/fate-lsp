@@ -153,12 +153,14 @@ pub fn leaves(tree: &Value, prefix: &str, out: &mut Vec<(String, Value)>) {
 /// Settings files, re-read when their modification time changes.
 #[derive(Default)]
 pub struct Files {
-    cache: HashMap<PathBuf, (SystemTime, Result<Value, String>)>,
+    /// Keyed by modification time and size: two writes within one clock
+    /// tick have the same time.
+    cache: HashMap<PathBuf, ((SystemTime, u64), Result<Value, String>)>,
 }
 
 impl Files {
     fn read(&mut self, path: &Path) -> Option<&Result<Value, String>> {
-        let modified = std::fs::metadata(path).and_then(|m| m.modified()).ok()?;
+        let modified = std::fs::metadata(path).and_then(|m| Ok((m.modified()?, m.len()))).ok()?;
         if self.cache.get(path).is_none_or(|(at, _)| *at != modified) {
             let parsed = std::fs::read_to_string(path)
                 .map_err(|e| e.to_string())
@@ -167,6 +169,11 @@ impl Files {
             self.cache.insert(path.to_path_buf(), (modified, parsed));
         }
         self.cache.get(path).map(|(_, parsed)| parsed)
+    }
+
+    /// Forget what was read: a file was just written by the core itself.
+    pub fn forget(&mut self) {
+        self.cache.clear();
     }
 
     /// The file layers that apply to `file` (or to the root itself) in a

@@ -138,7 +138,7 @@ setup for those clients as likely as of the clients.
 | 2. Completion is on time | Met | No debounce, stale rounds cancelled, answers shown per server as they land. Fuzzy matching in three tiers, `completionItem/resolve` for documentation and auto-import, text edits that start before the prefix. Each character scored (consecutive runs and word starts first), insert/replace edits, commit characters, candidates offered after a trigger character before any letter. |
 | 3. Capabilities are explicit          | Met                             | `fate-lsp-describe` shows state, static or dynamic source, config filters, unimplemented features and logs. Dynamic registration is honoured, with language, scheme and glob selectors. A command that is not on offer says so at once, and one that gets no answer says so after `fate-lsp-sync-timeout`. |
 | 4. Several servers is the normal case | Met | One code path. Verified with tsgo + ESLint, pyright + ruff, and servers with different position encodings in one buffer. Each request kind either merges all providers or takes the first in the language's list (`merged` in `session/requests.rs`). |
-| 5. Standard Emacs interfaces | Met | capf, Flycheck, Flymake, ElDoc, Xref, Imenu. The popup is refreshed on arrival with Corfu and with Company, through one internal function of each; other frontends show the candidates on the next key. Documentation at point is the one thing shown outside these interfaces by default: a popup (`fate-lsp-hover`), because ElDoc's echo area changes height as point moves. |
+| 5. Standard Emacs interfaces | Met | capf, Flycheck, Flymake, ElDoc, Xref, Imenu. The popup is refreshed on arrival with Corfu, through one of its internal functions; other frontends show the candidates on the next key. Documentation at point is the one thing shown outside these interfaces by default: a popup (`fate-lsp-hover`), because ElDoc's echo area changes height as point moves. |
 
 ## Client design
 
@@ -153,7 +153,7 @@ What is weak today:
   and once in the client. The core should send it or own the decision.
 - One process and one global buffer table; no notion of several Emacs frames
   or remote hosts.
-- Refreshing the popup depends on Corfu internals. Company and plain
+- Refreshing the popup depends on Corfu internals. Other frontends and plain
   `completion-at-point` only see new candidates on the next key.
 
 ## Server quirks

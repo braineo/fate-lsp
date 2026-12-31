@@ -155,19 +155,17 @@
         (let ((last-command-event ?\()) (fate-lsp--commit))
         (should accepted)))))
 
-(defvar company-mode)
-(defvar company-idle-delay)
-(defvar company-candidates)
+(defvar corfu-mode)
+(defvar corfu-auto)
 (ert-deftest fake-candidates-reach-the-popup-when-they-arrive ()
-  "Only after typing, and through what Company's own timer calls."
+  "Only after typing, and through what Corfu's own timer calls."
   (fake-with-buffer
-    (let (calls (company-mode t) (company-idle-delay 0.2) (company-candidates '("old")))
-      (cl-letf (((symbol-function 'company-cancel) (lambda () (push 'cancel calls)))
-                ((symbol-function 'company-idle-begin) (lambda (&rest _) (push 'begin calls))))
+    (let ((calls 0) (corfu-mode t) (corfu-auto t))
+      (cl-letf (((symbol-function 'corfu-auto--complete-deferred) (lambda (&rest _) (cl-incf calls))))
         (let ((last-command 'next-line)) (fate-lsp--refresh-popup))
-        (should-not calls)
+        (should (= calls 0))
         (let ((last-command 'self-insert-command)) (fate-lsp--refresh-popup))
-        (should (equal calls '(begin cancel)))))))
+        (should (= calls 1))))))
 
 (ert-deftest fake-call-hierarchy-is-shown-with-xref ()
   (fake-with-buffer

@@ -3,6 +3,10 @@
 An LSP client for Emacs in which nothing on the keystroke path waits for a
 language server.
 
+[![The same typing recorded in five LSP clients, a bar per key, red where a key took over 50 ms](https://braineo.github.io/fate-lsp/assets/card.png)](https://braineo.github.io/fate-lsp/)
+
+Site: <https://braineo.github.io/fate-lsp/> · [Benchmark](docs/BENCHMARK.md)
+
 - **Core** (`src/`, Rust): owns the servers, the document text, capability
   tracking, routing between several servers per language, and all filtering
   and coalescing of server output.

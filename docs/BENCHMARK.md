@@ -164,6 +164,15 @@ server, though Emacs stays at 100%.
 - Diagnostics were checked to appear, not how soon or whether they were stale.
 - lsp-mode runs its own defaults (breadcrumb, code lens, modeline actions)
   that the others have no counterpart for.
+- In the `checker.ts` runs lsp-mode asked whether to watch the project's 2,788
+  directories. The question stayed on screen while the script typed, and some
+  keys went to it instead of the buffer, so that row is not a fair measure of
+  lsp-mode. Run again with `lsp-enable-file-watchers` off, it had 206 of 311
+  keys over 50 ms (median 107 ms); between runs it varied more than any other
+  client.
+- The recording on the site (https://braineo.github.io/fate-lsp/) is a later
+  run of section 2: slow keys Eglot 68, lsp-proxy 30, lsp-bridge 23,
+  fate-lsp 21, no server 21.
 
 ## Running it
 

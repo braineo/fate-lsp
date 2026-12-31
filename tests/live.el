@@ -63,3 +63,7 @@
                             (if (equal (plist-get m :m) "change") (format "%S" (plist-get m :text)) ""))
                     live-sent)))
 (defun live-sent () (mapconcat #'identity (reverse (seq-take live-sent 12)) "\n"))
+
+;; Never outlive the test: close even if the driver was killed or forgot.
+(run-at-time (string-to-number (or (getenv "LIVE_LIFETIME") "420")) nil
+             (lambda () (kill-emacs 1)))

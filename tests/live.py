@@ -10,7 +10,11 @@ usage: tests/live.py [SECTION...]       sections: rust (default), web
 Environment:
   LIVE_LOAD_PATH   directories of Corfu and Flycheck, colon separated; without
                    them the popup checks fail and diagnostics use Flymake
-  LIVE_KEEP=1      leave Emacs open at the end
+  LIVE_STOP_AFTER=TEXT  end the run after the first check whose name has TEXT
+
+Emacs is never left open: it is closed when the run ends for any reason,
+and it closes itself after LIVE_LIFETIME seconds (default 420) even if
+this script is killed. A failed check prints what Emacs was showing.
 
 `web` needs LIVE_WEB (see its docstring) and LIVE_CONFIG, a languages.toml.
 For `rust`, a small cargo project is created in a temporary directory, with its own
@@ -66,9 +70,12 @@ def wait(what, check, seconds=5):
     failures += not value
     if not value:
         show("last messages to the core:\n" + (string("(live-sent)") or ""))
+        # Everything needed to see why, now: nothing is kept open to look at later.
+        show("prompt: %s\nat: %s\nbuffers: %s\nmessages:\n%s" % (
+            string("(live-prompt)"), string("(live-where)"), ev("(mapcar #'buffer-name (buffer-list))"),
+            string('(with-current-buffer "*Messages*" (buffer-substring (max 1 (- (point-max) 600)) (point-max)))')))
     if os.environ.get("LIVE_STOP_AFTER", "\0") in what:
-        print("stopped; emacsclient -s %s" % name, flush=True)
-        os._exit(0)
+        raise SystemExit("stopped after: " + what)
     return value
 
 
@@ -615,10 +622,12 @@ try:
         print("---- " + section, flush=True)
         globals()[section](work)
 finally:
-    if not os.environ.get("LIVE_KEEP"):
-        if emacs.poll() is None:
-            ev("(kill-emacs)")
-        emacs.wait(timeout=10)
-        shutil.rmtree(work, ignore_errors=True)
+    emacs.kill()  # whatever state it is in: a prompt, a hang, a dead server
+    emacs.wait(timeout=10)
+    shutil.rmtree(work, ignore_errors=True)
+    try:  # a killed Emacs leaves its server socket behind
+        os.remove("/run/user/%d/emacs/%s" % (os.getuid(), name))
+    except OSError:
+        pass
 print("%d failed" % failures)
 sys.exit(min(failures, 1))

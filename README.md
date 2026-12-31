@@ -22,6 +22,7 @@ Status: early, usable. With several servers per language:
 | Definition, references, workspace symbols | Xref (`M-.`, `M-?`, `xref-find-apropos`) |
 | Peek: references, and definitions when there are several, in a panel under the line of point, with the source around the chosen place | `fate-lsp-peek`, on. `M-n`/`M-p` choose, `RET` goes there, `M-RET` in another window, `C-o` hands the places to `xref-show-xrefs-function`, any other key closes |
 | Implementation, type definition, declaration | `fate-lsp-find-implementation`, `-type-definition`, `-declaration` |
+| All of it by key | `fate-lsp-menu`, a transient: go to, change, look. What no server of the buffer provides is greyed out. Bind it to a key of your choice |
 | Document symbols | Imenu; `fate-lsp-symbol-trail` for a breadcrumb |
 | Rename, format, code actions | `fate-lsp-rename`, `fate-lsp-format-buffer`, `fate-lsp-format-region`, `fate-lsp-code-actions` |
 | Inlay hints | `fate-lsp-inlay-hints-mode` |

@@ -115,7 +115,8 @@ operation notifications are not sent.
 from VS Code:
 
 - Completing a function inserts its name only (`first.area`), because
-  snippets are not supported; VS Code inserts `first.area()`.
+  the suite runs without Tempel, so servers are told snippets are not
+  supported; VS Code inserts `first.area()`, as fate-lsp does with Tempel.
 - A hover asked while a server is still loading is answered "content
   modified" and dropped, as in VS Code. ElDoc does not ask again for the
   same position, so the first hover after a server starts or restarts can be

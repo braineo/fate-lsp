@@ -106,8 +106,8 @@ last two from a 22k-line Rust project.
 The baseline is the `words` client of the bench: Corfu drawing its popup on
 every key from a list of the buffer's words, with no server. Most of a key's
 cost is that popup, whoever fills it. One key used to exceed 50 ms, the
-first snippet accepted in a session, which loaded yasnippet; the library is
-now loaded while Emacs is idle.
+first snippet accepted in a session, which loaded the snippet library; it
+is now loaded while Emacs is idle (and is Tempel, a fraction of the size).
 
 The same session with other clients, one run each, all byte-compiled, each
 with Corfu as the popup except lsp-bridge, which draws its own:

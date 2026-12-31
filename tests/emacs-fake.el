@@ -336,6 +336,33 @@
                            (overlays-in (point-min) (point-max)))
                    '((5 9 fate-lsp-unnecessary))))))
 
+(ert-deftest fake-details-of-a-candidate-are-asked-for-once ()
+  (fake-with-buffer
+    (let ((asked 0) answers)
+      (cl-letf* ((send (symbol-function 'fate-lsp--send))
+                 ((symbol-function 'fate-lsp--send)
+                  (lambda (&rest m)
+                    (when (equal (plist-get m :kind) "resolve") (cl-incf asked))
+                    (apply send m))))
+        ;; Before the candidate is inserted, and again once it is.
+        (fate-lsp--resolve "print" #'ignore)
+        (fate-lsp--resolve "print" (lambda (details) (push details answers))))
+      (should (= asked 1))
+      (should (fake-wait (lambda () answers)))
+      (should-not fate-lsp--resolving))))
+
+(ert-deftest fake-snippets-become-tempel-templates ()
+  (let ((one 'fate-lsp-field-1) (two 'fate-lsp-field-2))
+    (should (equal (fate-lsp--snippet-template "total(${1:a}, ${2:b})$0" "")
+                   `("total(" (p "a" ,one) ", " (p "b" ,two) ")" q)))
+    ;; Lines take the indentation of the line the snippet goes in; a stop
+    ;; met twice repeats the first; a choice is its first option.
+    (should (equal (fate-lsp--snippet-template "for $1 in ${2|xs,ys|} {\n\t$0\n}// $1" "  ")
+                   `("for " (p "" ,one) " in " (p "xs" ,two) " {\n  \t" q "\n  }// " ,one)))
+    ;; Escapes, a default with a stop inside, variables, and a lone dollar.
+    (should (equal (fate-lsp--snippet-template "a\\$b\\}${1:x${2:y}z}${TM_FILENAME}${FOO:bar} $ }" "")
+                   `("a$b}" (p "xyz" ,one) "bar $ }")))))
+
 (ert-deftest fake-signature-popup-opens-follows-and-leaves ()
   (fake-with-buffer
     (let ((fate-lsp--posframe t) shown hidden)

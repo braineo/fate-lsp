@@ -23,7 +23,7 @@
     "let total = nmaes.len();" (keys "C-a" "C-k")
     "let total = na" (tab "names") ".len();" "\r"
     ;; a word typed wrong, deleted and retyped
-    "let level = lsp_types::MesageTy" (keys "M-DEL") "MessageTy" (tab "MessageType")
+    "let level = lsp_types::MesageTy" (keys "M-DEL") "MessageTy" (tab "MessageType") ; typos:ignore
     "::INF" (tab "INFO") ";" "\r"
     ;; backspacing over a typo
     "self.edi" (keys "DEL" "DEL" "DEL") "edit" (tab "editor") ".docum" (tab "documents") ".len();" "\r"

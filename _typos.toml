@@ -1,5 +1,3 @@
-[default.extend-words]
-# Typed wrong on purpose and then corrected, to measure typing.
-Mesage = "Mesage"
-# Matches "Unknown" and "unknown" in a server's message.
-nknown = "nknown"
+[default]
+# A line that ends with "typos:ignore" holds a deliberate misspelling.
+extend-ignore-re = ["(?Rm)^.*typos:ignore$"]

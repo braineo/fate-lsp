@@ -641,7 +641,7 @@ def web_css(work):
     goto("position: absolute;", 0)
     keys("RET")
     type_("colr: red;")
-    wait("an unknown property is reported while typing", lambda: "colr" in errors() or "nknown" in errors(), 10)
+    wait("an unknown property is reported while typing", lambda: "colr" in errors() or "nknown" in errors(), 10)  # typos:ignore
     show(errors())
     keys("RET")
     type_("displ")

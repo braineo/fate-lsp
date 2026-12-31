@@ -43,9 +43,23 @@
 
 (defgroup fate-lsp nil "LSP client that never blocks typing." :group 'tools)
 
-(defcustom fate-lsp-server-path "fate-lsp"
-  "The fate-lsp core executable."
-  :type 'file)
+(defcustom fate-lsp-server-path nil
+  "The fate-lsp core executable, or nil to find it.
+With nil, the prebuilt core of `fate-lsp-server-version' in the package
+directory is used (see `fate-lsp-download-server'), else a Cargo release
+build there; when there is neither, you are asked whether to download."
+  :type '(choice (const nil) file))
+
+(defconst fate-lsp-server-version "0.1.0"
+  "Release whose prebuilt core this Lisp talks to.")
+
+(defcustom fate-lsp-server-url "https://github.com/braineo/fate-lsp/releases/download"
+  "Where the releases of the prebuilt core are."
+  :type 'string)
+
+(defconst fate-lsp--directory
+  (file-name-directory (or load-file-name buffer-file-name))
+  "The directory of the package.")
 
 (defcustom fate-lsp-config-file nil
   "User languages.toml overriding the built-in servers and languages, or nil."
@@ -167,6 +181,69 @@ LEVEL is 1 for an error, 2 for a warning; a server that is fine is absent.")
   (fate-lsp--ensure)
   (process-send-string fate-lsp--process (concat (json-serialize message) "\n")))
 
+;;; The core program
+
+(defun fate-lsp--server-asset ()
+  "Return the name of the prebuilt core for this system, as released."
+  (let ((arch (pcase (car (split-string system-configuration "-"))
+                ("amd64" "x86_64") ("arm64" "aarch64") (arch arch)))
+        (os (pcase system-type ('darwin "macos") ('gnu/linux "linux"))))
+    (unless (and os (member arch '("x86_64" "aarch64")))
+      (user-error "No prebuilt fate-lsp core for %s; run cargo build --release in %s"
+                  system-configuration fate-lsp--directory))
+    (format "fate-lsp-%s-%s" arch os)))
+
+(defun fate-lsp--server-file ()
+  "Return where the prebuilt core of this version is kept.
+The version is in the name, so that after an update of the package the
+core of the release before is not taken for the right one."
+  (expand-file-name (concat "fate-lsp-core-" fate-lsp-server-version) fate-lsp--directory))
+
+;;;###autoload
+(defun fate-lsp-download-server ()
+  "Download the prebuilt core of `fate-lsp-server-version' into the package.
+It is checked against the checksum published with it.  Return its file."
+  (interactive)
+  (require 'url)
+  (let* ((url (format "%s/v%s/%s" fate-lsp-server-url fate-lsp-server-version (fate-lsp--server-asset)))
+         (file (fate-lsp--server-file))
+         (temp (make-temp-file "fate-lsp-core")))
+    (unwind-protect
+        (progn
+          (message "Downloading %s..." url)
+          (url-copy-file (concat url ".sha256") temp t)
+          (let ((sum (car (split-string (with-temp-buffer
+                                          (insert-file-contents temp)
+                                          (buffer-string))))))
+            (url-copy-file url temp t)
+            (unless (equal sum (with-temp-buffer
+                                 (set-buffer-multibyte nil)
+                                 (insert-file-contents-literally temp)
+                                 (secure-hash 'sha256 (current-buffer))))
+              (error "The fate-lsp core downloaded does not match its checksum"))
+            (set-file-modes temp #o755)
+            (rename-file temp file t)
+            (message "Installed %s" file)))
+      (when (file-exists-p temp) (delete-file temp)))
+    file))
+
+(defvar fate-lsp--download-declined nil
+  "Non-nil once the offer to download the core was turned down, to ask once.")
+
+(defun fate-lsp--server-program ()
+  "Return the core executable to start, offering to download it if missing."
+  (or fate-lsp-server-path
+      (seq-find #'file-executable-p
+                (list (fate-lsp--server-file)
+                      (expand-file-name "target/release/fate-lsp" fate-lsp--directory)))
+      (if (and (not noninteractive)
+               (not fate-lsp--download-declined)
+               (or (yes-or-no-p "Download the prebuilt fate-lsp core? ")
+                   (not (setq fate-lsp--download-declined t))))
+          (fate-lsp-download-server)
+        (user-error "No fate-lsp core: run M-x fate-lsp-download-server, or cargo build --release in %s"
+                    fate-lsp--directory))))
+
 (defun fate-lsp--ensure ()
   "Start the core if it is not running and reopen every managed buffer."
   (unless (process-live-p fate-lsp--process)
@@ -174,7 +251,7 @@ LEVEL is 1 for an error, 2 for a warning; a server that is fine is absent.")
     (setq fate-lsp--process
           (make-process
            :name "fate-lsp" :noquery t :connection-type 'pipe :coding 'utf-8-unix
-           :command `(,fate-lsp-server-path
+           :command `(,(fate-lsp--server-program)
                       ,@(when fate-lsp-config-file
                           (list "--config" (expand-file-name fate-lsp-config-file)))
                       ;; Servers are only told we take snippets if we can expand them.

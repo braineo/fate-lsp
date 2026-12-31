@@ -2,3 +2,4 @@
 *.elc
 /bench/out
 /tools/vscode-compare/out
+fate-lsp-core-*

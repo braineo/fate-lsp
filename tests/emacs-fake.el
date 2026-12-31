@@ -183,6 +183,31 @@
     (should (equal (seq-take eldoc-documentation-functions 2)
                    '(fate-lsp-signature-eldoc fate-lsp-hover-eldoc)))))
 
+(ert-deftest fake-core-is-downloaded-and-checked ()
+  "The core comes from a release directory, and a wrong checksum is refused."
+  (let* ((release (file-name-as-directory (make-temp-file "fate-lsp-release" t)))
+         (fate-lsp--directory (file-name-as-directory (make-temp-file "fate-lsp-package" t)))
+         (fate-lsp-server-url (concat "file://" (directory-file-name release)))
+         (fate-lsp-server-path nil)
+         (asset (expand-file-name (fate-lsp--server-asset)
+                                  (concat release "v" fate-lsp-server-version "/"))))
+    (make-directory (file-name-directory asset) t)
+    (write-region "#!/bin/sh\n" nil asset nil 'silent)
+    (write-region (concat (secure-hash 'sha256 "#!/bin/sh\n") "  x\n") nil (concat asset ".sha256") nil 'silent)
+    ;; Nothing there yet, and nobody to ask in batch.
+    (should-error (fate-lsp--server-program) :type 'user-error)
+    (should (equal (fate-lsp-download-server) (fate-lsp--server-file)))
+    (should (file-executable-p (fate-lsp--server-file)))
+    (should (equal (fate-lsp--server-program) (fate-lsp--server-file)))
+    ;; A file that is not what the checksum names is not installed.
+    (delete-file (fate-lsp--server-file))
+    (write-region "tampered" nil asset nil 'silent)
+    (should-error (fate-lsp-download-server))
+    (should-not (file-exists-p (fate-lsp--server-file)))
+    ;; A path the user set wins, whatever is in the package.
+    (let ((fate-lsp-server-path "/somewhere/else"))
+      (should (equal (fate-lsp--server-program) "/somewhere/else")))))
+
 (ert-deftest fake-mode-has-a-keymap ()
   "The map the manual tells users to bind keys in exists and is the mode's."
   (should (keymapp fate-lsp-mode-map))

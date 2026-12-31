@@ -27,7 +27,7 @@
 <main>
 <div class="page-head">
   <span class="chip">HOW IT IS BUILT</span>
-  <h1>10,000 messages a second. 2% CPU.</h1>
+  <h1>10,000 messages a second. Emacs at 2%.</h1>
   <p class="lead">The core takes the flood. Emacs gets what matters.</p>
 </div>
 
@@ -57,14 +57,14 @@
   <div class="head"><h2>The work leaves Emacs.</h2>
   <p>One completion, on the only thread Emacs has.</p></div>
   <div class="panel">
-    <header><span>Emacs's thread →</span><span>CPU when the server floods</span></header>
-    <div id="race" role="img" aria-label="What Emacs's one thread does for one completion. With Eglot and lsp-mode it asks, waits, parses, filters and draws, holding six keys, and reads every message a server sends; a flooding server takes 100% of Emacs's CPU. With lsp-bridge it only sends and draws but still reads every message: 72%. With fate-lsp it sends and draws, the core does the rest, and one message gets through: 2%."></div>
+    <header><span>Emacs's thread →</span><span>Emacs CPU, three test floods</span></header>
+    <div id="race" role="img" aria-label="What Emacs's one thread does for one completion. With Eglot it asks, waits, parses, filters and draws, holding six keys, and reads every message a server sends; a flooding test server takes 78 to 100% of Emacs's CPU. With lsp-bridge it only sends and draws but still reads every message: 12 to 72%. With fate-lsp it sends and draws, the core does the rest, and one message gets through: 2 to 4%."></div>
     <footer><span class="key"><i style="background:var(--accent)"></i>your keys</span><span class="key"><i style="background:var(--slow)"></i>a key held up</span><span class="key"><i style="background:#8089a0"></i>server chatter Emacs reads</span><span>order of work, not to scale; the percentages are measured</span></footer>
   </div>
 </section>
 
 <section id="quirks">
-  <div class="head"><h2>Every server is odd. The oddness has one home.</h2>
+  <div class="head"><h2>Server quirks have one home.</h2>
   <p>A new server is a few lines. Its quirks are one file.</p></div>
   <div class="layers">
     <div class="ly"><b>fate-lsp-mode.el</b><i>draws. Names no server.</i></div>
@@ -259,9 +259,9 @@ servers = ["tsc", { name = "eslint",
 // Schematic: the order of work on Emacs's thread, not measured widths. The CPU figures are measured (progress flood).
 (() => {
   const LANES = [
-    ["Eglot · lsp-mode", "100%", 40, [[11,5,"ask"],[16,18,"wait","soft"],[34,22,"parse"],[56,12,"filter"],[68,6,"draw"]]],
-    ["lsp-bridge", "72%", 40, [[11,5,"send"],[46,5,"draw"]]],
-    ["fate-lsp", "2%", 1, [[11,5,"send"],[46,5,"draw"]], "me"],
+    ["Eglot", "78–100%", 40, [[11,5,"ask"],[16,18,"wait","soft"],[34,22,"parse"],[56,12,"filter"],[68,6,"draw"]]],
+    ["lsp-bridge", "12–72%", 40, [[11,5,"send"],[46,5,"draw"]]],
+    ["fate-lsp", "2–4%", 1, [[11,5,"send"],[46,5,"draw"]], "me"],
     ["the core", "", 0, [[16,4,"ask","out"],[20,9,"wait","out"],[29,7,"parse","out"],[36,5,"rank","out"],[41,8,"top 100","out"]], "core"],
   ];
   document.getElementById("race").innerHTML = LANES.map(([name, cpu, chatter, blocks, cls]) => {

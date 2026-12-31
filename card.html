@@ -3,21 +3,26 @@
 <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500&family=Newsreader:opsz,wght@6..72,400&display=swap" rel="stylesheet">
 <style>
 /* The picture a pasted link shows (1200 x 630). Screenshot this page to assets/card.png after a new recording. */
-html, body { margin: 0; } body { width: 1200px; height: 630px; background: #0c0e13; color: #e6e9ef; font-family: "IBM Plex Sans", sans-serif; box-sizing: border-box; padding: 54px 64px; }
-h1 { font: 400 84px/1 Newsreader, serif; letter-spacing: -.02em; margin: 0 0 14px; } h1 em { color: #74c4ff; }
-p { margin: 0 0 30px; font-size: 26px; color: #a4abb8; } p b { color: #fea69d; font-weight: 500; }
-.r { display: grid; grid-template-columns: 170px 1fr 120px; align-items: center; gap: 18px; height: 62px; font: 22px "IBM Plex Mono", monospace; color: #a4abb8; }
-.r.me { color: #74c4ff; } .r canvas { width: 100%; height: 52px; } .r i { font-style: normal; color: #fea69d; text-align: right; }
+html, body { margin: 0; } body { width: 1200px; height: 630px; background: #0c0e13; color: #e6e9ef; font-family: "IBM Plex Sans", sans-serif; box-sizing: border-box; padding: 34px 64px; }
+.brand { font: 500 24px "IBM Plex Mono", monospace; color: #e6e9ef; margin-bottom: 14px; }
+h1 { font: 400 72px/1 Newsreader, serif; letter-spacing: -.02em; margin: 0 0 14px; } h1 em { color: #74c4ff; }
+p { margin: 0 0 14px; font-size: 24px; color: #a4abb8; } p b { color: #fea69d; font-weight: 500; }
+.r { display: grid; grid-template-columns: 230px 1fr 120px; align-items: center; gap: 18px; height: 54px; font: 21px "IBM Plex Mono", monospace; color: #a4abb8; }
+.r.base { color: #59606c; } .r.base i, .r i.zero { color: #59606c; } .r.me i.zero { color: #74c4ff; }
+.r.me { color: #74c4ff; } .r canvas { width: 100%; height: 44px; } .r i { font-style: normal; color: #fea69d; text-align: right; }
 small { position: absolute; left: 64px; top: 588px; font: 18px "IBM Plex Mono", monospace; color: #59606c; }
 </style></head><body>
+<div class="brand">fate-lsp · LSP for Emacs</div>
 <h1>Emacs <em>never waits.</em></h1>
-<p>The same typing in a 53,776-line file. <b>Red is a key you waited for.</b></p>
-<div id="rows"></div><small>fate-lsp · an LSP client for Emacs with a Rust core</small>
+<p>Same keys, recorded. <b>Red is a key you waited for.</b></p>
+<div id="rows"></div><small>one run each · 305 keys in a 53,776-line file · terminal Emacs 31</small>
 <script src="assets/clip.js"></script>
 <script>
-document.getElementById("rows").innerHTML = CLIP.clients.filter(c => c.id !== "words").map(c => `<div class="r ${c.id === "fate" ? "me" : ""}"><span>${c.name}</span><canvas></canvas><i>${c.slow} slow</i></div>`).join("");
+const alone = CLIP.clients[CLIP.clients.length - 1].slow;
+document.getElementById("rows").innerHTML = CLIP.clients.map(c => { const base = c.id === "words", add = c.slow - alone;
+  return `<div class="r ${c.id === "fate" ? "me" : ""} ${base ? "base" : ""}"><span>${c.name}</span><canvas></canvas><i class="${add > 0 ? "" : "zero"}">${base ? c.slow + " slow" : "+" + Math.max(0, add)}</i></div>`; }).join("");
 [...document.querySelectorAll("canvas")].forEach((cv, n) => {
-  const c = CLIP.clients.filter(c => c.id !== "words")[n], g = cv.getContext("2d"), W = cv.width = cv.clientWidth * 2, H = cv.height = cv.clientHeight * 2;
+  const c = CLIP.clients[n], g = cv.getContext("2d"), W = cv.width = cv.clientWidth * 2, H = cv.height = cv.clientHeight * 2;
   for (const [at, ms] of c.keys) { const h = Math.max(3, Math.sqrt(Math.min(ms, 300) / 300) * H); g.fillStyle = ms > 50 ? "#fea69d" : c.id === "fate" ? "#74c4ff" : "#3d434d"; g.fillRect(at / CLIP.dur * W, H - h, 3.6, h); }
 });
 </script></body></html>

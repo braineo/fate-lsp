@@ -213,9 +213,9 @@ pre.seq { margin: 0; font: 13px/1.75 var(--mono); color: var(--quiet); overflow-
 
 /* Home: one completion on Emacs's thread, per client. */
 #race { padding: 26px 22px; display: grid; gap: 14px; }
-.lane { display: grid; grid-template-columns: 140px 1fr 56px; gap: 16px; align-items: center; }
+.lane { display: grid; grid-template-columns: 140px 1fr 96px; gap: 16px; align-items: center; }
 .lane > span { font: 13px var(--mono); color: var(--quiet); } .lane.me > span { color: var(--accent); } .lane.core > span { color: var(--faint); text-align: right; }
-.lane em { font: 400 22px var(--display); font-style: normal; text-align: right; color: var(--slow); } .lane.me em { color: var(--accent); }
+.lane em { white-space: nowrap; font: 400 20px var(--display); font-style: normal; text-align: right; color: var(--slow); } .lane.me em { color: var(--accent); }
 .strip { position: relative; height: 46px; border-radius: 8px; background: #12151b; overflow: hidden; }
 .lane.core .strip { height: 30px; background: transparent; border: 1px dashed var(--border); }
 .strip b { position: absolute; top: 16px; bottom: 0; display: flex; align-items: center; justify-content: center; overflow: hidden; font: 400 11px var(--mono); color: var(--slow); background: #fea69d30; box-shadow: inset 1px 0 #0c0e13; }
@@ -229,7 +229,7 @@ pre.seq { margin: 0; font: 13px/1.75 var(--mono); color: var(--quiet); overflow-
 .lane.core .strip::after { opacity: .2; }
 @keyframes sweep { from { left: 0; } to { left: 100%; } }
 @media (prefers-reduced-motion: reduce) { .strip::after { animation: none; display: none; } }
-@media (max-width: 760px) { .lane { grid-template-columns: 1fr 56px; } .lane > span { grid-column: 1 / -1; text-align: left !important; } .strip b { font-size: 9px; } }
+@media (max-width: 760px) { .lane { grid-template-columns: 1fr 96px; } .lane > span { grid-column: 1 / -1; text-align: left !important; } .strip b { font-size: 9px; } }
 
 .stats em { display: block; margin-top: 10px; font: 400 20px var(--display); font-style: normal; color: var(--slow); }
 .hero { padding-top: clamp(40px, 6vw, 72px); }
@@ -238,12 +238,12 @@ pre.seq { margin: 0; font: 13px/1.75 var(--mono); color: var(--quiet); overflow-
 .clip { display: grid; grid-template-columns: repeat(5, 1fr); gap: 10px; margin-top: 44px; text-align: left; cursor: pointer; }
 .pane { margin: 0; border: 1px solid var(--border); border-radius: 10px; overflow: hidden; background: var(--bg-dim); }
 .pane.me { border-color: var(--accent); }
-.pane figcaption { display: flex; justify-content: space-between; align-items: baseline; padding: 10px 12px; font: 13px var(--mono); color: var(--quiet); }
+.pane figcaption { display: flex; flex-direction: column; gap: 2px; padding: 10px 12px; font: 13px var(--mono); color: var(--quiet); }
 .pane figcaption b { font-weight: 500; color: var(--fg); white-space: nowrap; } .pane figcaption span { white-space: nowrap; } .pane.me figcaption b { color: var(--accent); }
-.pane figcaption i { font-style: normal; color: var(--slow); font-size: 15px; }
+.pane figcaption i { font-style: normal; color: var(--slow); font-size: 17px; } .pane figcaption i.none { color: var(--accent); } .pane figcaption i.base { color: var(--quiet); }
 .pane video { display: block; width: 100%; height: auto; }
-.pane canvas { display: block; width: 100%; height: 64px; border-top: 1px solid var(--border); }
-.pane.base { grid-column: 1 / -1; display: grid; grid-template-columns: 1fr; opacity: .8; }
+.pane canvas { display: block; width: 100%; height: 96px; border-top: 1px solid var(--border); }
+.pane.base { grid-column: 1 / -1; opacity: .8; } .pane.base figcaption { flex-direction: row; justify-content: space-between; }
 .pane.base canvas { height: 40px; }
 .cliptext { margin: 18px 0 0; color: var(--quiet); font-size: 16px; } .cliptext b { color: var(--slow); font-weight: 500; }
-@media (max-width: 900px) { .clip { grid-template-columns: 1fr 1fr; } }
+@media (max-width: 900px) { .clip { grid-template-columns: 1fr 1fr; } .pane:first-child { order: -2; } .pane.me { order: -1; } .pane figcaption { flex-direction: column; gap: 2px; } }

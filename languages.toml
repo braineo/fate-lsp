@@ -1,0 +1,135 @@
+# Built-in defaults. A user file passed with --config overrides entries by name.
+#
+# A language lists its servers in priority order. Each entry is a server name,
+# or a table restricting what that server does for the language:
+#   servers = ["pyright", { name = "ruff", only = ["diagnostics", "formatting"] }]
+#   servers = [{ name = "tsserver", except = ["formatting"] }, "eslint"]
+# Feature names are the ones `M-x fate-lsp-describe` lists.
+
+[server.rust-analyzer]
+command = "rust-analyzer"
+
+[server.pyright]
+command = "pyright-langserver"
+args = ["--stdio"]
+
+[server.ruff]
+command = "ruff"
+args = ["server"]
+
+[server.clangd]
+command = "clangd"
+
+[server.gopls]
+command = "gopls"
+
+[server.typescript-language-server]
+command = "typescript-language-server"
+args = ["--stdio"]
+
+[server.eslint]
+command = "vscode-eslint-language-server"
+args = ["--stdio"]
+
+[server.eslint.settings]
+validate = "on"
+run = "onType"
+format = false
+quiet = false
+onIgnoredFiles = "off"
+useESLintClass = false
+rulesCustomizations = []
+options = {}
+problems = { shortenToSingleLine = false }
+experimental = { useFlatConfig = false }
+codeActionOnSave = { mode = "all" }
+workingDirectory = { mode = "location" }
+# Must be an explicit null: the server calls path functions on anything else.
+nodePath = "${null}"
+# The server resolves the project's own eslint from this folder.
+workspaceFolder = { uri = "${rootUri}", name = "${rootName}" }
+
+[server.eslint.settings.codeAction]
+disableRuleComment = { enable = true, location = "separateLine", commentStyle = "line" }
+showDocumentation = { enable = true }
+
+[server.css]
+command = "vscode-css-language-server"
+args = ["--stdio"]
+
+[server.css.settings]
+css = { validate = true }
+scss = { validate = true }
+less = { validate = true }
+
+[[language]]
+name = "rust"
+extensions = ["rs"]
+roots = ["Cargo.lock", "Cargo.toml"]
+servers = ["rust-analyzer"]
+
+[[language]]
+name = "python"
+extensions = ["py", "pyi"]
+roots = ["pyproject.toml", "setup.py", "requirements.txt"]
+servers = ["pyright", "ruff"]
+
+[[language]]
+name = "c"
+extensions = ["c", "h"]
+roots = ["compile_commands.json"]
+servers = ["clangd"]
+
+[[language]]
+name = "cpp"
+extensions = ["cc", "cpp", "cxx", "hh", "hpp"]
+roots = ["compile_commands.json"]
+servers = ["clangd"]
+
+[[language]]
+name = "go"
+extensions = ["go"]
+roots = ["go.work", "go.mod"]
+servers = ["gopls"]
+
+[[language]]
+name = "typescript"
+extensions = ["ts", "mts", "cts"]
+roots = ["tsconfig.json", "package.json"]
+servers = ["typescript-language-server", { name = "eslint", only = ["diagnostics", "code-action"] }]
+
+[[language]]
+name = "typescriptreact"
+extensions = ["tsx"]
+roots = ["tsconfig.json", "package.json"]
+servers = ["typescript-language-server", { name = "eslint", only = ["diagnostics", "code-action"] }]
+
+[[language]]
+name = "javascript"
+extensions = ["js", "mjs", "cjs"]
+roots = ["package.json"]
+servers = ["typescript-language-server", { name = "eslint", only = ["diagnostics", "code-action"] }]
+
+[[language]]
+name = "javascriptreact"
+extensions = ["jsx"]
+roots = ["package.json"]
+servers = ["typescript-language-server", { name = "eslint", only = ["diagnostics", "code-action"] }]
+
+[[language]]
+name = "css"
+extensions = ["css"]
+roots = ["package.json"]
+servers = ["css"]
+
+[[language]]
+name = "scss"
+extensions = ["scss"]
+roots = ["package.json"]
+servers = ["css"]
+
+[[language]]
+name = "less"
+extensions = ["less"]
+roots = ["package.json"]
+servers = ["css"]

@@ -1,0 +1,648 @@
+//! The session actor. It owns every piece of state and handles one event at a
+//! time, so there are no locks and no ordering surprises. Servers and Emacs
+//! only ever talk to it through `Event`.
+
+use std::collections::HashMap;
+use std::fmt::Write as _;
+use std::path::Path;
+use std::time::Duration;
+
+use serde_json::{json, Value};
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
+use tokio::time::Instant;
+use url::Url;
+
+use crate::caps::{feature, Source, COMPLETION, DIAGNOSTICS, FEATURES, PULL_DIAGNOSTICS};
+use crate::completion::{self, Candidate};
+use crate::config::{find_root, Config};
+use crate::document::Document;
+use crate::server::{Pending, Server, State};
+use crate::wire::{Diag, FromEmacs, Pos, ServerInfo, ToEmacs};
+
+pub enum Event {
+    Emacs(FromEmacs),
+    EmacsClosed,
+    Server(usize, Value),
+    ServerLog(usize, String),
+    ServerExit(usize),
+}
+
+/// How long noisy server output is collected before one update reaches Emacs.
+const DIAGNOSTICS_DELAY: Duration = Duration::from_millis(150);
+const PROGRESS_DELAY: Duration = Duration::from_millis(250);
+/// Quiet time after the last edit before servers are asked for diagnostics.
+const PULL_DELAY: Duration = Duration::from_millis(200);
+const MAX_RESTARTS: u32 = 3;
+
+/// The one completion request Emacs is currently waiting on.
+struct Round {
+    id: u64,
+    path: String,
+    version: i32,
+    start: Pos,
+    prefix: String,
+    /// (server, request id) still outstanding.
+    waiting: Vec<(usize, i64)>,
+    candidates: Vec<Candidate>,
+    incomplete: bool,
+}
+
+pub struct Session {
+    config: Config,
+    events: UnboundedSender<Event>,
+    out: UnboundedSender<String>,
+    servers: Vec<Server>,
+    docs: HashMap<String, Document>,
+    round: Option<Round>,
+    /// Servers whose failure to start has already been shown to the user.
+    reported: std::collections::HashSet<String>,
+    /// Coalescing outbox: one pending message per key, newest wins.
+    outbox: HashMap<String, (Instant, ToEmacs)>,
+    /// Documents due a textDocument/diagnostic pull, and when.
+    pulls: HashMap<String, Instant>,
+}
+
+impl Session {
+    pub fn new(config: Config, events: UnboundedSender<Event>, out: UnboundedSender<String>) -> Session {
+        Session { config, events, out, servers: vec![], docs: HashMap::new(), round: None, reported: Default::default(), outbox: HashMap::new(), pulls: HashMap::new() }
+    }
+
+    pub async fn run(mut self, mut rx: UnboundedReceiver<Event>) {
+        loop {
+            let due = self.outbox.values().map(|(at, _)| *at).chain(self.pulls.values().copied()).min();
+            tokio::select! {
+                event = rx.recv() => match event {
+                    None | Some(Event::EmacsClosed) => break,
+                    Some(event) => self.handle(event),
+                },
+                _ = tokio::time::sleep_until(due.unwrap_or_else(Instant::now)), if due.is_some() => self.flush(),
+            }
+        }
+    }
+
+    fn handle(&mut self, event: Event) {
+        match event {
+            Event::Emacs(FromEmacs::Open { path, text }) => self.open(path, text),
+            Event::Emacs(FromEmacs::Change { path, version, start, end, text }) => self.change(&path, version, start, end, &text),
+            Event::Emacs(FromEmacs::Close { path }) => self.close(&path),
+            Event::Emacs(FromEmacs::Save { path }) => self.save(&path),
+            Event::Emacs(FromEmacs::Complete { path, version, pos, id }) => self.complete(path, version, pos, id),
+            Event::Emacs(FromEmacs::Describe { path }) => {
+                let text = self.describe(&path);
+                self.send(ToEmacs::Describe { path, text });
+            }
+            Event::Emacs(FromEmacs::Verify { path, text }) => match self.docs.get(&path) {
+                Some(doc) if doc.text == text.as_str() => self.message(3, format!("in sync: {path}")),
+                Some(_) => self.message(1, format!("OUT OF SYNC: {path}")),
+                None => self.message(2, format!("not managed: {path}")),
+            },
+            Event::Server(id, message) => self.server_message(id, message),
+            Event::ServerLog(id, line) => self.servers[id].log(line),
+            Event::ServerExit(id) => self.server_exit(id),
+            Event::EmacsClosed => {}
+        }
+    }
+
+    // ---- output to Emacs
+
+    fn send(&self, message: ToEmacs) {
+        let _ = self.out.send(serde_json::to_string(&message).expect("serializable"));
+    }
+
+    /// Queue `message` under `key`. A newer message for the same key replaces
+    /// it without pushing the deadline back, so Emacs sees at most one update
+    /// per `delay` and never waits longer than `delay`.
+    fn schedule(&mut self, key: String, delay: Duration, message: ToEmacs) {
+        let at = self.outbox.get(&key).map_or_else(|| Instant::now() + delay, |(at, _)| *at);
+        self.outbox.insert(key, (at, message));
+    }
+
+    fn flush(&mut self) {
+        let now = Instant::now();
+        let due: Vec<String> = self.outbox.iter().filter(|(_, (at, _))| *at <= now).map(|(k, _)| k.clone()).collect();
+        for key in due {
+            let (_, message) = self.outbox.remove(&key).expect("key just listed");
+            self.send(message);
+        }
+        let due: Vec<String> = self.pulls.iter().filter(|(_, at)| **at <= now).map(|(path, _)| path.clone()).collect();
+        for path in due {
+            self.pulls.remove(&path);
+            self.pull(&path);
+        }
+    }
+
+    fn message(&self, level: u8, text: String) {
+        self.send(ToEmacs::Message { level, text });
+    }
+
+    // ---- documents
+
+    fn open(&mut self, path: String, text: String) {
+        self.close(&path);
+        let file = Path::new(&path);
+        let (Some(lang), Ok(uri)) = (self.config.language_for(file).cloned(), Url::from_file_path(file)) else {
+            self.send(ToEmacs::Buffer { path, servers: vec![], features: vec![], triggers: vec![] });
+            return;
+        };
+        let root = find_root(&lang, file);
+        let mut servers = vec![];
+        let mut filters = HashMap::new();
+        let mut unavailable: Vec<(String, String)> = vec![];
+        for server_ref in &lang.servers {
+            let name = &server_ref.name().to_string();
+            filters.insert(self.servers.iter().position(|s| &s.name == name && s.root == root).unwrap_or(self.servers.len()), server_ref.clone());
+            if let Some(server) = self.servers.iter().find(|s| &s.name == name && s.root == root && s.state != State::Exited) {
+                servers.push(server.id);
+            } else if let Some(config) = self.config.servers.get(name).cloned() {
+                let id = self.servers.iter().position(|s| &s.name == name && s.root == root).unwrap_or(self.servers.len());
+                match Server::spawn(id, name, root.clone(), config, self.events.clone()) {
+                    Ok(server) if id == self.servers.len() => self.servers.push(server),
+                    Ok(server) => self.servers[id] = server,
+                    Err(e) => {
+                        unavailable.push((name.clone(), format!("{e:#}")));
+                        continue;
+                    }
+                }
+                servers.push(id);
+            } else {
+                unavailable.push((name.clone(), "not defined in the configuration".to_string()));
+            }
+        }
+        let doc = Document {
+            path: path.clone(),
+            uri,
+            language: lang.name,
+            version: 0,
+            text: ropey::Rope::from_str(&text),
+            servers,
+            filters,
+            unavailable,
+            opened_on: Default::default(),
+            diagnostics: HashMap::new(),
+            pulling: HashMap::new(),
+            sent_diagnostics: vec![],
+        };
+        // Say it once per server, not on every file; the report keeps the reason.
+        for (name, reason) in &doc.unavailable {
+            if self.reported.insert(name.clone()) {
+                self.message(1, format!("{name} is not available: {reason}"));
+            }
+        }
+        let ready: Vec<usize> = doc.servers.iter().copied().filter(|id| self.servers[*id].state == State::Ready).collect();
+        self.docs.insert(path.clone(), doc);
+        for id in ready {
+            self.did_open(id, &path);
+        }
+        self.push_buffer(&path);
+    }
+
+    fn did_open(&mut self, server: usize, path: &str) {
+        let Some(doc) = self.docs.get_mut(path) else { return };
+        self.servers[server].notify(
+            "textDocument/didOpen",
+            json!({"textDocument": {"uri": doc.uri.as_str(), "languageId": doc.language, "version": doc.version, "text": doc.text.to_string()}}),
+        );
+        doc.opened_on.insert(server);
+        self.schedule_pull(path);
+    }
+
+    fn change(&mut self, path: &str, version: i32, start: Pos, end: Pos, text: &str) {
+        let Some(doc) = self.docs.get_mut(path) else { return };
+        // Ranges must be converted against the text as it was before the edit.
+        let ranges: Vec<(usize, (u32, u32), (u32, u32))> = doc
+            .opened_on
+            .iter()
+            .map(|id| (*id, doc.to_lsp(start, self.servers[*id].utf8), doc.to_lsp(end, self.servers[*id].utf8)))
+            .collect();
+        doc.apply(start, end, text);
+        doc.version = version;
+        for (id, request) in doc.pulling.drain() {
+            self.servers[id].cancel(request); // its answer would describe old text
+        }
+        for (id, s, e) in ranges {
+            let server = &self.servers[id];
+            let change = match server.caps.sync_kind() {
+                2 => json!({"range": {"start": {"line": s.0, "character": s.1}, "end": {"line": e.0, "character": e.1}}, "text": text}),
+                1 => json!({"text": doc.text.to_string()}),
+                _ => continue,
+            };
+            server.notify("textDocument/didChange", json!({"textDocument": {"uri": doc.uri.as_str(), "version": version}, "contentChanges": [change]}));
+        }
+        self.schedule_pull(path);
+    }
+
+    fn close(&mut self, path: &str) {
+        let Some(doc) = self.docs.remove(path) else { return };
+        for id in &doc.opened_on {
+            self.servers[*id].notify("textDocument/didClose", json!({"textDocument": {"uri": doc.uri.as_str()}}));
+        }
+        self.outbox.remove(&format!("diagnostics:{path}"));
+        self.pulls.remove(path);
+    }
+
+    fn save(&mut self, path: &str) {
+        let Some(doc) = self.docs.get(path) else { return };
+        for id in &doc.opened_on {
+            let save = &self.servers[*id].caps.fixed["textDocumentSync"]["save"];
+            if !save.is_null() && save != &Value::Bool(false) {
+                self.servers[*id].notify("textDocument/didSave", json!({"textDocument": {"uri": doc.uri.as_str()}}));
+            }
+        }
+        self.schedule_pull(path);
+    }
+
+    /// Servers that provide `feat` for this document right now, in priority order.
+    fn providers(&self, doc: &Document, feat: &str) -> Vec<(usize, Source, Value)> {
+        doc.servers
+            .iter()
+            .filter(|id| doc.opened_on.contains(id) && doc.allows(**id, feat))
+            .filter_map(|id| {
+                let (source, options) = self.servers[*id].caps.provides(feature(feat), &doc.language)?;
+                Some((*id, source, options.clone()))
+            })
+            .collect()
+    }
+
+    fn push_buffer(&mut self, path: &str) {
+        let Some(doc) = self.docs.get(path) else { return };
+        let servers = doc.servers.iter().map(|id| ServerInfo { name: self.servers[*id].name.clone(), state: self.servers[*id].state.name() }).collect();
+        let features = FEATURES.iter().filter(|f| f.implemented && !self.providers(doc, f.name).is_empty()).map(|f| f.name).collect();
+        let mut triggers: Vec<String> = self
+            .providers(doc, COMPLETION)
+            .iter()
+            .flat_map(|(_, _, options)| options["triggerCharacters"].as_array().cloned().unwrap_or_default())
+            .filter_map(|c| c.as_str().map(String::from))
+            .collect();
+        triggers.sort();
+        triggers.dedup();
+        self.send(ToEmacs::Buffer { path: path.to_string(), servers, features, triggers });
+    }
+
+    fn push_buffers_of(&mut self, server: usize) {
+        let paths: Vec<String> = self.docs.values().filter(|d| d.servers.contains(&server)).map(|d| d.path.clone()).collect();
+        for path in paths {
+            self.push_buffer(&path);
+            self.schedule_pull(&path); // what the server offers may have changed
+        }
+    }
+
+    // ---- completion
+
+    fn complete(&mut self, path: String, version: i32, pos: Pos, id: u64) {
+        // A new request supersedes the old one: stop the servers working on it.
+        if let Some(old) = self.round.take() {
+            for (server, request) in old.waiting {
+                self.servers[server].cancel(request);
+            }
+        }
+        let Some(doc) = self.docs.get(&path).filter(|d| d.version == version) else { return };
+        let (start, prefix) = doc.prefix(pos);
+        let before = doc.char_idx(pos).checked_sub(1).map(|i| doc.text.char(i).to_string());
+        let mut requests = vec![];
+        for (server, _, options) in self.providers(doc, COMPLETION) {
+            let trigger = before.as_ref().filter(|c| prefix.is_empty() && options["triggerCharacters"].as_array().is_some_and(|t| t.iter().any(|x| x.as_str() == Some(c.as_str()))));
+            if prefix.is_empty() && trigger.is_none() {
+                continue;
+            }
+            let (line, character) = doc.to_lsp(pos, self.servers[server].utf8);
+            let context = match trigger {
+                Some(c) => json!({"triggerKind": 2, "triggerCharacter": c}),
+                None => json!({"triggerKind": 1}),
+            };
+            requests.push((server, json!({"textDocument": {"uri": doc.uri.as_str()}, "position": {"line": line, "character": character}, "context": context})));
+        }
+        let mut round = Round { id, path, version, start, prefix, waiting: vec![], candidates: vec![], incomplete: false };
+        for (server, params) in requests {
+            let request = self.servers[server].request("textDocument/completion", params, Pending::Completion { round: id });
+            round.waiting.push((server, request));
+        }
+        if round.waiting.is_empty() {
+            self.send_completion(&round);
+        } else {
+            self.round = Some(round);
+        }
+    }
+
+    fn completion_response(&mut self, server: usize, request: i64, round_id: u64, result: &Value) {
+        let Some(mut round) = self.round.take().filter(|r| r.id == round_id) else { return };
+        round.waiting.retain(|w| *w != (server, request));
+        let (candidates, incomplete) = completion::convert(result, &round.prefix);
+        round.candidates.extend(candidates);
+        round.incomplete |= incomplete;
+        // Each server's answer is shown as it lands; a slow server never holds back a fast one.
+        if self.docs.get(&round.path).is_some_and(|d| d.version == round.version) {
+            self.send_completion(&round);
+        }
+        if !round.waiting.is_empty() {
+            self.round = Some(round);
+        }
+    }
+
+    fn send_completion(&self, round: &Round) {
+        let (items, truncated) = completion::finish(round.candidates.iter().collect());
+        self.send(ToEmacs::Completion {
+            id: round.id,
+            path: round.path.clone(),
+            version: round.version,
+            start: round.start,
+            items,
+            incomplete: round.incomplete || truncated || !round.waiting.is_empty(),
+        });
+    }
+
+    // ---- servers
+
+    fn server_message(&mut self, id: usize, message: Value) {
+        let method = message["method"].as_str();
+        match (method, message.get("id")) {
+            (Some(method), Some(request)) => self.server_request(id, method, request, &message["params"]),
+            (Some(method), None) => self.server_notification(id, method, &message["params"]),
+            (None, Some(response)) => {
+                let Some(request) = response.as_i64() else { return };
+                match self.servers[id].pending.remove(&request) {
+                    Some(Pending::Initialize) => self.initialized(id, &message),
+                    Some(Pending::Completion { round }) => self.completion_response(id, request, round, &message["result"]),
+                    Some(Pending::Diagnostics { path, version }) => self.pull_response(id, request, &path, version, &message),
+                    None => {} // cancelled or unknown: the answer is no longer wanted
+                }
+            }
+            (None, None) => {}
+        }
+    }
+
+    fn initialized(&mut self, id: usize, response: &Value) {
+        if !response["error"].is_null() {
+            self.message(1, format!("{}: initialize failed: {}", self.servers[id].name, response["error"]["message"]));
+            return;
+        }
+        let server = &mut self.servers[id];
+        server.caps.fixed = response["result"]["capabilities"].clone();
+        server.utf8 = server.caps.fixed["positionEncoding"] == "utf-8";
+        server.state = State::Ready;
+        server.notify("initialized", json!({}));
+        // Sent even when empty: some servers (pyright) do not start analysing
+        // until they have seen one, and every mainstream client sends it.
+        let settings = if server.config.settings.is_null() { json!({}) } else { server.config.settings.clone() };
+        server.notify("workspace/didChangeConfiguration", json!({"settings": settings}));
+        let paths: Vec<String> = self.docs.values().filter(|d| d.servers.contains(&id)).map(|d| d.path.clone()).collect();
+        for path in paths {
+            self.did_open(id, &path);
+            self.push_buffer(&path);
+        }
+    }
+
+    fn server_request(&mut self, id: usize, method: &str, request: &Value, params: &Value) {
+        let server = &mut self.servers[id];
+        let result = match method {
+            "window/workDoneProgress/create" => Ok(Value::Null),
+            "client/registerCapability" => {
+                server.caps.register(params);
+                Ok(Value::Null)
+            }
+            "client/unregisterCapability" => {
+                server.caps.unregister(params);
+                Ok(Value::Null)
+            }
+            "workspace/configuration" => Ok(params["items"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|item| {
+                    let section = item["section"].as_str().unwrap_or("");
+                    section.split('.').filter(|k| !k.is_empty()).fold(&server.config.settings, |v, k| &v[k]).clone()
+                })
+                .collect()),
+            "workspace/diagnostic/refresh" => Ok(Value::Null),
+            "workspace/workspaceFolders" => Ok(json!([{"uri": Url::from_file_path(&server.root).map(String::from).unwrap_or_default(), "name": server.name}])),
+            // Refuse loudly rather than pretend: the server then knows the edit did not happen.
+            "workspace/applyEdit" => Ok(json!({"applied": false, "failureReason": "fate-lsp does not apply workspace edits yet"})),
+            _ => Err((-32601, "method not supported by fate-lsp")),
+        };
+        server.respond(request, result);
+        if method.starts_with("client/") || method == "workspace/diagnostic/refresh" {
+            self.push_buffers_of(id);
+        }
+    }
+
+    fn server_notification(&mut self, id: usize, method: &str, params: &Value) {
+        match method {
+            "textDocument/publishDiagnostics" => self.diagnostics(id, params),
+            "$/progress" => {
+                let value = &params["value"];
+                let text = (value["kind"] != "end").then(|| {
+                    let mut text = String::new();
+                    for part in [value["title"].as_str(), value["message"].as_str()].into_iter().flatten() {
+                        text += part;
+                        text.push(' ');
+                    }
+                    if let Some(percent) = value["percentage"].as_u64() {
+                        let _ = write!(text, "{percent}%");
+                    }
+                    text.trim().to_string()
+                });
+                let name = self.servers[id].name.clone();
+                self.schedule(format!("progress:{id}"), PROGRESS_DELAY, ToEmacs::Progress { server: name, text });
+            }
+            "window/logMessage" => {
+                let line = params["message"].as_str().unwrap_or_default().to_string();
+                self.servers[id].log(line);
+            }
+            "window/showMessage" => {
+                let text = format!("{}: {}", self.servers[id].name, params["message"].as_str().unwrap_or_default());
+                let level = params["type"].as_u64().unwrap_or(3) as u8;
+                self.schedule(format!("message:{id}"), PROGRESS_DELAY, ToEmacs::Message { level, text });
+            }
+            _ => {}
+        }
+    }
+
+    fn diagnostics(&mut self, server: usize, params: &Value) {
+        let utf8 = self.servers[server].utf8;
+        let Some(doc) = params["uri"].as_str().and_then(|uri| self.docs.values_mut().find(|d| d.uri.as_str() == uri)) else { return };
+        if !doc.allows(server, DIAGNOSTICS) {
+            return;
+        }
+        if params["version"].as_i64().is_some_and(|v| v != doc.version as i64) {
+            return; // computed for text the user has already changed
+        }
+        let items = convert_diagnostics(doc, utf8, &params["diagnostics"]);
+        doc.diagnostics.insert(server, items);
+        let path = doc.path.clone();
+        self.schedule_diagnostics(&path);
+    }
+
+    /// (Re)start the quiet-time countdown before pulling diagnostics for `path`.
+    fn schedule_pull(&mut self, path: &str) {
+        self.pulls.insert(path.to_string(), Instant::now() + PULL_DELAY);
+    }
+
+    /// Ask every server that only hands out diagnostics on request.
+    fn pull(&mut self, path: &str) {
+        let Some(doc) = self.docs.get(path) else { return };
+        let targets = self.providers(doc, PULL_DIAGNOSTICS);
+        let (uri, version) = (doc.uri.to_string(), doc.version);
+        for (id, _, options) in targets {
+            let mut params = json!({"textDocument": {"uri": uri}});
+            if let Some(identifier) = options["identifier"].as_str() {
+                params["identifier"] = json!(identifier);
+            }
+            let request = self.servers[id].request("textDocument/diagnostic", params, Pending::Diagnostics { path: path.to_string(), version });
+            let doc = self.docs.get_mut(path).expect("checked above");
+            if let Some(old) = doc.pulling.insert(id, request) {
+                self.servers[id].cancel(old);
+            }
+        }
+    }
+
+    fn pull_response(&mut self, server: usize, request: i64, path: &str, version: i32, message: &Value) {
+        let utf8 = self.servers[server].utf8;
+        let Some(doc) = self.docs.get_mut(path) else { return };
+        if doc.pulling.get(&server) == Some(&request) {
+            doc.pulling.remove(&server);
+        }
+        if doc.version != version {
+            return; // a pull for the newer text is already scheduled
+        }
+        let error = &message["error"];
+        if error["code"] == -32802 {
+            self.schedule_pull(path); // ServerCancelled: the server asks us to try again
+        } else if !error.is_null() {
+            self.servers[server].log(format!("textDocument/diagnostic failed: {error}"));
+        } else if message["result"]["kind"] != "unchanged" {
+            let items = convert_diagnostics(doc, utf8, &message["result"]["items"]);
+            doc.diagnostics.insert(server, items);
+            self.schedule_diagnostics(path);
+        }
+    }
+
+    fn schedule_diagnostics(&mut self, path: &str) {
+        let Some(doc) = self.docs.get_mut(path) else { return };
+        let mut items: Vec<Diag> = doc.servers.iter().filter_map(|id| doc.diagnostics.get(id)).flatten().cloned().collect();
+        items.sort_by_key(|d| (d.start, d.sev));
+        let key = format!("diagnostics:{path}");
+        if items == doc.sent_diagnostics {
+            self.outbox.remove(&key); // back to what Emacs already shows
+            return;
+        }
+        // `sent_diagnostics` is updated here, not at flush: the queued message
+        // can only be replaced by a newer one, never lost.
+        doc.sent_diagnostics = items.clone();
+        let message = ToEmacs::Diagnostics { path: path.to_string(), version: doc.version, items };
+        self.schedule(key, DIAGNOSTICS_DELAY, message);
+    }
+
+    fn server_exit(&mut self, id: usize) {
+        let was_ready = self.servers[id].state == State::Ready;
+        self.servers[id].state = State::Exited;
+        self.servers[id].pending.clear();
+        if let Some(round) = &mut self.round {
+            round.waiting.retain(|(server, _)| *server != id);
+        }
+        let paths: Vec<String> = self.docs.values().filter(|d| d.servers.contains(&id)).map(|d| d.path.clone()).collect();
+        for path in &paths {
+            let doc = self.docs.get_mut(path).expect("listed above");
+            doc.opened_on.remove(&id);
+            doc.diagnostics.remove(&id);
+            doc.pulling.remove(&id);
+            self.schedule_diagnostics(path);
+        }
+        self.outbox.remove(&format!("progress:{id}"));
+        let (name, root, config, restarts) = {
+            let s = &self.servers[id];
+            (s.name.clone(), s.root.clone(), s.config.clone(), s.restarts)
+        };
+        self.send(ToEmacs::Progress { server: name.clone(), text: None });
+        // A server that died during startup would only die again.
+        if was_ready && restarts < MAX_RESTARTS && !paths.is_empty() {
+            match Server::spawn(id, &name, root, config, self.events.clone()) {
+                Ok(mut server) => {
+                    server.restarts = restarts + 1;
+                    server.log.extend(std::mem::take(&mut self.servers[id].log));
+                    self.servers[id] = server;
+                    self.message(2, format!("{name} exited; restarting ({}/{MAX_RESTARTS})", restarts + 1));
+                }
+                Err(e) => self.message(1, format!("{e:#}")),
+            }
+        } else {
+            self.message(1, format!("{name} exited; see M-x fate-lsp-describe for its log"));
+        }
+        for path in &paths {
+            self.push_buffer(path);
+        }
+    }
+
+    // ---- capability report
+
+    fn describe(&self, path: &str) -> String {
+        let mut out = String::new();
+        let Some(doc) = self.docs.get(path) else {
+            return format!("{path}\n\nNot managed: no language in the configuration matches this file.\n");
+        };
+        let _ = writeln!(out, "{path}\nlanguage: {}   version: {}\n", doc.language, doc.version);
+        for id in &doc.servers {
+            let s = &self.servers[*id];
+            let encoding = if s.utf8 { "utf-8" } else { "utf-16" };
+            let _ = writeln!(out, "server {}   state: {}   root: {}   positions: {encoding}   restarts: {}", s.name, s.state.name(), s.root.display(), s.restarts);
+        }
+        for (name, reason) in &doc.unavailable {
+            let _ = writeln!(out, "server {name}   NOT STARTED: {reason}");
+        }
+        let _ = writeln!(out, "\n{:<18}{}", "feature", "provided by");
+        for f in FEATURES {
+            let providers: Vec<String> = doc
+                .servers
+                .iter()
+                .filter_map(|id| {
+                    let s = &self.servers[*id];
+                    let (source, _) = s.caps.provides(f, &doc.language)?;
+                    let how = if !doc.allows(*id, f.name) {
+                        "disabled by config"
+                    } else if source == Source::Static {
+                        "static"
+                    } else {
+                        "dynamic"
+                    };
+                    Some(format!("{} ({how})", s.name))
+                })
+                .collect();
+            let who = if providers.is_empty() { "no server".to_string() } else { providers.join(", ") };
+            let note = if f.implemented || providers.is_empty() { "" } else { "   [not implemented in fate-lsp yet]" };
+            let _ = writeln!(out, "{:<18}{who}{note}", f.name);
+        }
+        let pushing: Vec<String> = doc
+            .servers
+            .iter()
+            .filter(|id| doc.allows(**id, DIAGNOSTICS))
+            .map(|id| {
+                let s = &self.servers[*id];
+                let how = if s.caps.provides(feature(PULL_DIAGNOSTICS), &doc.language).is_some() { "pulled" } else { "pushed" };
+                format!("{} ({how})", s.name)
+            })
+            .collect();
+        let _ = writeln!(out, "{:<18}{}", DIAGNOSTICS, if pushing.is_empty() { "no server".to_string() } else { pushing.join(", ") });
+        for id in &doc.servers {
+            let s = &self.servers[*id];
+            let _ = writeln!(out, "\n--- {} log (last {} lines)", s.name, s.log.len());
+            for line in &s.log {
+                let _ = writeln!(out, "{line}");
+            }
+        }
+        out
+    }
+}
+
+fn convert_diagnostics(doc: &Document, utf8: bool, items: &Value) -> Vec<Diag> {
+    let position = |p: &Value| doc.from_lsp(p["line"].as_u64().unwrap_or(0) as u32, p["character"].as_u64().unwrap_or(0) as u32, utf8);
+    items
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|d| Diag {
+            start: position(&d["range"]["start"]),
+            end: position(&d["range"]["end"]),
+            sev: d["severity"].as_u64().unwrap_or(1) as u8,
+            msg: d["message"].as_str().unwrap_or_default().to_string(),
+            src: d["source"].as_str().map(String::from),
+        })
+        .collect()
+}

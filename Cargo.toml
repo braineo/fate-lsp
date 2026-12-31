@@ -1,0 +1,17 @@
+[package]
+name = "fate-lsp"
+version = "0.1.0"
+edition = "2021"
+description = "LSP client core for Emacs: nothing on the keystroke path waits for a server."
+
+[dependencies]
+anyhow = "1"
+ropey = "1.6"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-std", "io-util", "process", "sync", "time"] }
+toml = "0.8"
+url = "2"
+
+[profile.release]
+lto = "thin"

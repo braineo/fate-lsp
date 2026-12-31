@@ -1,0 +1,134 @@
+#!/usr/bin/env python3
+"""A scriptable language server for tests. usage: fake_server.py NAME ENCODING LOG
+
+It tracks document text, so hover answers with the line as the server sees
+it; that is how tests check synchronisation. Every message received is
+appended to LOG as JSON. ENCODING is utf-8 or utf-16.
+"""
+import json, re, sys, time
+
+name, encoding, log_path = sys.argv[1:4]
+log = open(log_path, "a", buffering=1)
+docs = {}
+next_id = [0]
+
+
+def send(message):
+    body = json.dumps(dict(message, jsonrpc="2.0")).encode()
+    sys.stdout.buffer.write(b"Content-Length: %d\r\n\r\n" % len(body) + body)
+    sys.stdout.buffer.flush()
+
+
+def request(method, params):
+    next_id[0] += 1
+    send({"id": "s%d" % next_id[0], "method": method, "params": params})
+
+
+def offset(line, character):
+    """Character index in `line` of a column in the negotiated encoding."""
+    if encoding == "utf-8":
+        return len(line.encode()[:character].decode(errors="ignore"))
+    return len(line.encode("utf-16-le")[:character * 2].decode("utf-16-le", errors="ignore"))
+
+
+def column(line, index):
+    return len(line[:index].encode()) if encoding == "utf-8" else len(line[:index].encode("utf-16-le")) // 2
+
+
+def apply(text, change):
+    if "range" not in change:
+        return change["text"]
+    lines = text.split("\n")
+    def index(p):
+        return sum(len(l) + 1 for l in lines[:p["line"]]) + offset(lines[p["line"]], p["character"])
+    return text[:index(change["range"]["start"])] + change["text"] + text[index(change["range"]["end"]):]
+
+
+def word_at(uri, position):
+    """(line text, start index, end index) of the word at `position`, or None."""
+    line = docs[uri].split("\n")[position["line"]]
+    at = offset(line, position["character"])
+    for m in re.finditer(r"\w+", line):
+        if m.start() <= at <= m.end():
+            return line, m.start(), m.end()
+    return None
+
+
+def rng(line_no, line, start, end):
+    return {"start": {"line": line_no, "character": column(line, start)}, "end": {"line": line_no, "character": column(line, end)}}
+
+
+def handle(method, params):
+    uri = params.get("textDocument", {}).get("uri") if isinstance(params, dict) else None
+    position = params.get("position") if isinstance(params, dict) else None
+    if method == "initialize":
+        return {"capabilities": {
+            "positionEncoding": encoding, "textDocumentSync": {"openClose": True, "change": 2, "save": {"includeText": True}},
+            "hoverProvider": True, "documentHighlightProvider": True, "documentFormattingProvider": True,
+            "renameProvider": {"prepareProvider": True}, "codeActionProvider": True,
+            "executeCommandProvider": {"commands": ["fake.applyEdit", "fake.crash"]}}}
+    if method == "textDocument/hover":
+        line = docs[uri].split("\n")[position["line"]]
+        if "SLOW" in line:
+            time.sleep(0.4)
+        return {"contents": "%s sees: %s|%s" % (name, line[:offset(line, position["character"])], line[offset(line, position["character"]):])}
+    if method == "textDocument/prepareRename":
+        word = word_at(uri, position)
+        return word and {"range": rng(position["line"], *word), "placeholder": word[0][word[1]:word[2]]}
+    if method == "textDocument/rename":
+        line, start, end = word_at(uri, position)
+        changes = [{"textDocument": {"uri": uri, "version": None}, "edits": [{"range": rng(position["line"], line, start, end), "newText": params["newName"]}]}]
+        if params["newName"] == "movefile":
+            changes.append({"kind": "rename", "oldUri": uri, "newUri": uri + ".moved"})
+        return {"documentChanges": changes}
+    if method == "textDocument/documentHighlight":
+        word = word_at(uri, position)
+        if not word:
+            return []
+        text = word[0][word[1]:word[2]]
+        return [{"range": rng(n, l, m.start(), m.end()), "kind": 1}
+                for n, l in enumerate(docs[uri].split("\n")) for m in re.finditer(r"\b%s\b" % re.escape(text), l)]
+    if method == "textDocument/formatting":
+        if docs[uri].startswith("// formatted by"):
+            return []
+        return [{"range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 0}}, "newText": "// formatted by %s\n" % name}]
+    if method == "textDocument/codeAction":
+        return [{"title": "%s: insert a line" % name, "command": {"title": "x", "command": "fake.applyEdit", "arguments": [uri]}},
+                {"title": "%s: crash" % name, "command": {"title": "x", "command": "fake.crash"}}]
+    if method == "workspace/executeCommand":
+        if params["command"] == "fake.crash":
+            sys.exit(1)
+        target = params["arguments"][0]
+        request("workspace/applyEdit", {"label": "fake", "edit": {"changes": {target: [
+            {"range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 0}}, "newText": "inserted by %s\n" % name}]}}})
+        return None
+    return None
+
+
+stdin = sys.stdin.buffer
+while True:
+    length = None
+    while True:
+        header = stdin.readline()
+        if not header:
+            sys.exit(0)
+        if header.strip() == b"":
+            break
+        if header.lower().startswith(b"content-length"):
+            length = int(header.split(b":")[1])
+    message = json.loads(stdin.read(length))
+    log.write(json.dumps({"server": name, "msg": message}) + "\n")
+    method, params = message.get("method"), message.get("params") or {}
+    if method == "textDocument/didOpen":
+        docs[params["textDocument"]["uri"]] = params["textDocument"]["text"]
+    elif method == "textDocument/didChange":
+        uri = params["textDocument"]["uri"]
+        for change in params["contentChanges"]:
+            docs[uri] = apply(docs[uri], change)
+    elif method == "initialized":
+        request("client/registerCapability", {"registrations": [
+            {"id": "w", "method": "workspace/didChangeWatchedFiles", "registerOptions": {"watchers": [{"globPattern": "**/*.fake"}]}}]})
+    elif method == "exit":
+        sys.exit(0)
+    elif method and "id" in message:
+        send({"id": message["id"], "result": handle(method, params)})

@@ -198,6 +198,7 @@ class Core(unittest.TestCase):
         callers = self.ask("incoming-calls", [1, 8])["value"]
         self.assertEqual([(c["name"], c["line"], c["text"]) for c in callers],
                          [("caller", 1, "print(żółw) // żółw"), ("caller", 2, "last line")])
+        self.assertEqual([c["def"] for c in callers], [[0, 0], [0, 0]])
         callees = self.ask("outgoing-calls", [1, 8])["value"]
         self.assertEqual([(c["name"], c["line"]) for c in callees], [("callee", 2)])
         self.assertEqual(len(self.logged("textDocument/prepareCallHierarchy")), 2)

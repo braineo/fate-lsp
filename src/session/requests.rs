@@ -590,8 +590,11 @@ impl Session {
                         .map_or(vec![&item["selectionRange"]], |ranges| {
                             ranges.iter().collect()
                         });
+                    // Where its name is: asking there gives its own calls.
+                    let (def, _) = texts.pos(&path, &item["selectionRange"]["start"], utf8);
                     for range in sites {
                         let mut place = texts.place(&path, &range["start"], utf8);
+                        place["def"] = json!([def.0, def.1]);
                         if seen.insert((
                             path.clone(),
                             place["line"].as_u64(),

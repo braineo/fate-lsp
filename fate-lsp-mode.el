@@ -204,6 +204,9 @@ LEVEL is 1 for an error, 2 for a warning; a server that is fine is absent.")
 Set by asking for definitions or references; a search for symbols and
 the lists of calls are not for the panel.")
 (declare-function posframe-poshandler-point-bottom-left-corner "ext:posframe")
+(declare-function nerd-icons-codicon "ext:nerd-icons")
+(declare-function nerd-icons-icon-for-file "ext:nerd-icons")
+(declare-function pulse-momentary-highlight-one-line "pulse")
 (defvar fate-lsp--accepting nil "Non-nil while a candidate is about to be inserted.")
 (defvar-local fate-lsp--symbols nil
   "The server's document symbols, as last answered.")
@@ -1382,28 +1385,6 @@ Not when the popup shows it (`fate-lsp-signature-popup')."
   (let ((fate-lsp--xref-kind kind))
     (xref-find-definitions (xref-backend-identifier-at-point 'fate-lsp))))
 
-(defun fate-lsp--calls (kind)
-  "Show the answer to KIND, the calls to or from what is at point, with Xref."
-  (unless (fate-lsp--feature-p "call-hierarchy")
-    (user-error "No server provides call-hierarchy here"))
-  (let ((xrefs (fate-lsp--xrefs
-                (fate-lsp--request-sync kind :start (fate-lsp--pos (point)))
-                (lambda (place)
-                  (format "%s: %s" (plist-get place :name) (plist-get place :text))))))
-    (unless xrefs (user-error "No calls found"))
-    (xref-push-marker-stack)
-    (xref-show-xrefs (lambda () xrefs) nil)))
-
-(defun fate-lsp-incoming-calls ()
-  "List where the function at point is called, each under its caller's name."
-  (interactive)
-  (fate-lsp--calls "incoming-calls"))
-
-(defun fate-lsp-outgoing-calls ()
-  "List the functions that the function at point calls."
-  (interactive)
-  (fate-lsp--calls "outgoing-calls"))
-
 (defun fate-lsp-find-implementation ()
   "Find implementations of the symbol at point."
   (interactive)
@@ -1430,12 +1411,18 @@ terminal, they are shown as `xref-show-xrefs-function' and
 `xref-show-definitions-function' say for other buffers."
   :type 'boolean)
 
-(defface fate-lsp-peek-line '((t :inherit highlight :extend t))
+(defface fate-lsp-peek-line '((t :inherit hl-line :extend t))
   "Face for the line of the chosen place in the panel, and for its row in the list.")
 (defface fate-lsp-peek-match '((t :inherit (bold lazy-highlight)))
   "Face for the symbol at the chosen place.")
-(defface fate-lsp-peek-file '((t :inherit bold))
-  "Face for the file names and the title of the panel.")
+(defface fate-lsp-peek-file '((t :inherit font-lock-function-name-face :weight bold))
+  "Face for the file names in the panel.")
+(defface fate-lsp-peek '((t :inherit default))
+  "Face for the panel; its background sets the panel apart from the code.")
+(defface fate-lsp-peek-title '((t :inherit header-line :extend t))
+  "Face for the line at the top of the panel.")
+(defface fate-lsp-peek-border '((t :inherit font-lock-function-name-face))
+  "Face whose foreground is the colour of the line around the panel.")
 
 (defconst fate-lsp--peek-rows 12 "Lines of source in the panel.")
 (defvar fate-lsp--peek nil
@@ -1507,27 +1494,50 @@ terminal, they are shown as `xref-show-xrefs-function' and
               (forward-line 1))))))
     (nreverse rows)))
 
-(defun fate-lsp--peek-list (items index)
-  "Return the rows of the list of ITEMS by file, and the row of the one at INDEX."
-  (let (rows chosen file (n 0))
+(defun fate-lsp--peek-list (items index width)
+  "Return the rows of the list of ITEMS by file, each WIDTH wide.
+The cdr of the value is the row of the item at INDEX."
+  ;; ▾ icon name  dir            3
+  ;;     12  matched line
+  (let ((symbol (regexp-quote (plist-get fate-lsp--peek :symbol)))
+        rows chosen file (n 0))
     (seq-doseq (item items)
       (let* ((location (xref-item-location item))
              (group (xref-location-group location)))
         (unless (equal group file)
           (setq file group)
-          (push (concat (propertize (file-name-nondirectory group) 'face 'fate-lsp-peek-file)
-                        (propertize (format " %d" (seq-count
-                                                   (lambda (i) (equal (xref-location-group
-                                                                       (xref-item-location i))
-                                                                      group))
-                                                   items))
-                                    'face 'shadow))
-                rows))
+          (let ((count (format "%d " (seq-count (lambda (i) (equal (xref-location-group
+                                                                    (xref-item-location i))
+                                                                   group))
+                                                items)))
+                (dir (directory-file-name
+                      (file-relative-name (file-name-directory group) default-directory))))
+            ;; An icon is not as wide as it says: the count is put at the
+            ;; edge by the display, with room left before it.
+            (push (concat
+                   (truncate-string-to-width
+                    (concat (propertize "▾ " 'face 'fate-lsp-calls-chevron)
+                            (fate-lsp--icon 'file (file-name-nondirectory group))
+                            (propertize (file-name-nondirectory group) 'face 'fate-lsp-peek-file)
+                            (unless (equal dir ".")
+                              (concat "  " (propertize dir 'face 'fate-lsp-calls-file))))
+                    (- width (length count) 3) nil nil "…")
+                   (propertize " " 'display `(space :align-to (- right ,(length count))))
+                   (propertize count 'face 'fate-lsp-calls-file))
+                  rows)))
         (when (= n index) (setq chosen (length rows)))
-        (push (concat (propertize (format " %4d " (xref-file-location-line location))
-                                  'face 'line-number)
-                      (string-trim (substring-no-properties (xref-item-summary item))))
-              rows)
+        (let ((text (string-trim (substring-no-properties (xref-item-summary item))))
+              (start 0))
+          ;; shortcut: every place the name is in the line is marked, not the one meant.
+          (unless (string-empty-p symbol)
+            (while (string-match (concat "\\_<" symbol "\\_>") text start)
+              (add-face-text-property (match-beginning 0) (match-end 0)
+                                      'fate-lsp-peek-match nil text)
+              (setq start (match-end 0))))
+          (push (concat (propertize (format "  %5d  " (xref-file-location-line location))
+                                    'face 'line-number)
+                        text)
+                rows))
         (setq n (1+ n))))
     (cons (nreverse rows) chosen)))
 
@@ -1539,29 +1549,48 @@ terminal, they are shown as `xref-show-xrefs-function' and
 
 (defun fate-lsp--peek-render (width)
   "Return the text of the panel, WIDTH columns wide."
+  ;;  icon shapes.rs  src                        area  3 of 5 references
+  ;;    7  pub fn sum(..) {            │ ▾ icon shapes.rs             3
+  ;;    8      a.area() + b.area()     │       4  shape.area() * 2
   (let* ((peek fate-lsp--peek)
          (items (plist-get peek :items))
          (index (plist-get peek :index))
          (item (aref items index))
          (file (xref-location-group (xref-item-location item)))
          (several (> (length items) 1))
-         (right (if several (max 24 (/ width 3)) 0))
+         (right (if several (max 28 (/ width 3)) 0))
          (left (- width right (if several 3 0)))
          (preview (fate-lsp--peek-preview item))
-         (list (and several (fate-lsp--peek-list items index)))
+         (list (and several (fate-lsp--peek-list items index right)))
          (offset (if list
                      (max 0 (min (- (cdr list) (/ fate-lsp--peek-rows 2))
                                  (- (length (car list)) fate-lsp--peek-rows)))
                    0))
-         (files (length (delete-dups (mapcar (lambda (i) (xref-location-group (xref-item-location i)))
-                                             (append items nil)))))
-         (title (concat " " (propertize (plist-get peek :symbol) 'face 'fate-lsp-peek-file)
-                        (propertize (format "  %d of %d %s in %d file%s" (1+ index) (length items)
-                                            (plist-get peek :noun) files (if (= files 1) "" "s"))
-                                    'face 'shadow)))
-         (path (propertize (concat (file-relative-name file default-directory) " ") 'face 'shadow))
+         (dir (directory-file-name
+               (file-relative-name (file-name-directory file) default-directory)))
+         (where (concat " " (fate-lsp--icon 'file (file-name-nondirectory file))
+                        (propertize (file-name-nondirectory file) 'face 'fate-lsp-peek-file)
+                        (unless (equal dir ".")
+                          (concat "  " (propertize dir 'face 'fate-lsp-calls-file)))))
+         (what (concat (propertize (plist-get peek :symbol) 'face 'fate-lsp-peek-match)
+                       (propertize (if several
+                                       (format "  %d of %d %s " (1+ index) (length items)
+                                               (plist-get peek :noun))
+                                     (format "  %s " (string-remove-suffix
+                                                      "s" (plist-get peek :noun))))
+                                   'face 'shadow)))
+         (key (lambda (keys does)
+                (concat (propertize keys 'face 'help-key-binding)
+                        (propertize (concat " " does "   ") 'face 'shadow))))
          lines)
-    (push (concat (fate-lsp--peek-fit title (max 1 (- width (string-width path)))) path) lines)
+    (push (let ((title (concat (truncate-string-to-width
+                                where (max 1 (- width (string-width what) 3)) nil nil "…")
+                               (propertize " " 'display
+                                           `(space :align-to (- right ,(string-width what))))
+                               what)))
+            (add-face-text-property 0 (length title) 'fate-lsp-peek-title t title)
+            title)
+          lines)
     (dotimes (row fate-lsp--peek-rows)
       (let* ((source (or (nth row preview) ""))
              (entry (and list (nth (+ offset row) (car list)))))
@@ -1571,18 +1600,24 @@ terminal, they are shown as `xref-show-xrefs-function' and
                                                            'fate-lsp-peek-target source)
                                         'fate-lsp-peek-line))
                (when several
-                 (concat (propertize " │ " 'face 'shadow)
-                         (fate-lsp--peek-fit (or entry "") right
-                                             (and (eql (+ offset row) (cdr list))
-                                                  'fate-lsp-peek-line)))))
+                 (concat (propertize " │ " 'face 'fate-lsp-calls-chevron)
+                         ;; A file's row ends at the edge by itself.
+                         (if (and entry (text-property-not-all 0 (length entry) 'display nil entry))
+                             entry
+                           (fate-lsp--peek-fit (or entry "") right
+                                               (and (eql (+ offset row) (cdr list))
+                                                    'fate-lsp-peek-line))))))
               lines)))
-    (push (propertize (fate-lsp--peek-fit
-                       (concat " " (if several "M-n / M-p move   " "")
-                               "RET go there   M-RET other window   C-o list   C-g close")
-                       width)
-                      'face 'shadow)
+    (push (fate-lsp--peek-fit
+           (concat " " (if several (funcall key "M-n M-p" "choose") "")
+                   (funcall key "RET" "go there") (funcall key "M-RET" "other window")
+                   (funcall key "C-o" "as a list") (funcall key "C-g" "close"))
+           width)
           lines)
-    (mapconcat #'identity (nreverse lines) "\n")))
+    (setq lines (nreverse lines))
+    ;; The line at the top is of its colour to the edge.
+    (concat (car lines) (propertize "\n" 'face 'fate-lsp-peek-title)
+            (mapconcat #'identity (cdr lines) "\n"))))
 
 (defun fate-lsp--peek-draw ()
   "Show the panel under the line where it was asked for, as wide as the window."
@@ -1594,8 +1629,11 @@ terminal, they are shown as `xref-show-xrefs-function' and
                      :poshandler (lambda (info)
                                    (cons (plist-get info :parent-window-left)
                                          (cdr (posframe-poshandler-point-bottom-left-corner info))))
-                     :width width :min-width width :height (+ 2 fate-lsp--peek-rows)
-                     :border-width 1 :border-color (face-foreground 'shadow nil t)))))
+                     :width width :min-width width :min-height (+ 2 fate-lsp--peek-rows)
+                     :lines-truncate t
+                     :background-color (face-background 'fate-lsp-peek nil 'default)
+                     :border-width 1
+                     :border-color (face-foreground 'fate-lsp-peek-border nil 'default)))))
 
 (defun fate-lsp--peek-close ()
   (when fate-lsp--peek
@@ -1664,7 +1702,9 @@ terminal, they are shown as `xref-show-xrefs-function' and
   ;; The places of a file together, the files in the order they came.
   (let ((file (lambda (item) (xref-location-group (xref-item-location item)))))
     (setq items (mapcan (lambda (group)
-                          (seq-filter (lambda (item) (equal (funcall file item) group)) items))
+                          (sort (seq-filter (lambda (item) (equal (funcall file item) group)) items)
+                                :key (lambda (item)
+                                       (xref-file-location-line (xref-item-location item)))))
                         (delete-dups (mapcar file items)))))
   (setq fate-lsp--peek (list :items (vconcat items) :index 0 :noun noun :alist alist
                              :symbol (or (thing-at-point 'symbol t) "")
@@ -1699,6 +1739,244 @@ terminal, they are shown as `xref-show-xrefs-function' and
 
 (defun fate-lsp--peek-show-definitions (fetcher alist)
   (fate-lsp--peek-show fetcher alist t))
+
+;;;; Calls: who calls a function and what it calls, as a tree in a side window
+
+(defface fate-lsp-calls-name '((t :inherit font-lock-function-name-face :weight bold))
+  "Face for the names of functions in the tree of calls.")
+(defface fate-lsp-calls-file '((t :inherit shadow :height 0.9))
+  "Face for the file beside a name, and for the counts, in the tree of calls.")
+(defface fate-lsp-calls-chevron '((t :inherit shadow))
+  "Face for the mark that says whether a function is unfolded.")
+
+(defvar-local fate-lsp--calls nil
+  "What the tree shows, a plist: :kind of request, :symbol, :origin MARKER, :nodes.
+A node is a plist: :name, :path, :def [LINE BYTE-COLUMN], :sites, a list
+of places of the core, :state, nil before it is asked, `open', `closed'
+or `leaf', and :children, nodes.")
+
+(defun fate-lsp--icon (kind name)
+  "An icon of nerd-icons for the file NAME, or a function with KIND `function'."
+  (if (not (require 'nerd-icons nil t))
+      ""
+    (concat (if (eq kind 'function)
+                (nerd-icons-codicon "nf-cod-symbol_method" :face 'fate-lsp-calls-name)
+              (nerd-icons-icon-for-file name))
+            " ")))
+
+(defun fate-lsp--calls-nodes (places)
+  "Return PLACES as nodes, one for each function, in the order they came."
+  (let (nodes)
+    (dolist (place places)
+      (let* ((key (list (plist-get place :name) (plist-get place :path)
+                        (append (plist-get place :def) nil)))
+             (node (cdr (assoc key nodes))))
+        (unless node
+          (setq node (list :name (car key) :path (cadr key) :def (plist-get place :def)
+                           :sites nil :state nil :children nil))
+          (push (cons key node) nodes))
+        (plist-put node :sites (nconc (plist-get node :sites) (list place)))))
+    (mapcar #'cdr (nreverse nodes))))
+
+(defun fate-lsp--calls-ask (kind path position)
+  "Return the nodes of KIND for what is at POSITION, [LINE BYTE-COLUMN], in PATH."
+  ;; shortcut: the file is visited to ask about it and stays open; have the
+  ;; core keep the items of the server if the buffers left behind get in the way.
+  (with-current-buffer (or (get-file-buffer path) (find-file-noselect path))
+    (unless fate-lsp-mode
+      (user-error "fate-lsp is not on in %s" (file-name-nondirectory path)))
+    (fate-lsp--calls-nodes (fate-lsp--request-sync kind :start (vconcat position)))))
+
+(defun fate-lsp--calls-insert (node depth called)
+  ;;   ▾ λ sum  shapes.rs                      2
+  ;;        8  a.area() + b.area()
+  (let* ((indent (make-string (* 2 depth) ?\s))
+         (sites (plist-get node :sites))
+         (count (number-to-string (length sites)))
+         (width (length (number-to-string
+                         (1+ (apply #'max (mapcar (lambda (s) (plist-get s :line)) sites)))))))
+    (insert (propertize
+             (concat indent
+                     (propertize (pcase (plist-get node :state)
+                                   ('open "▾") ('leaf " ") (_ "▸"))
+                                 'face 'fate-lsp-calls-chevron)
+                     " " (fate-lsp--icon 'function nil)
+                     (propertize (plist-get node :name) 'face 'fate-lsp-calls-name)
+                     "  " (propertize (file-name-nondirectory (plist-get node :path))
+                                      'face 'fate-lsp-calls-file)
+                     (propertize " " 'display `(space :align-to (- right ,(1+ (length count)))))
+                     (propertize count 'face 'fate-lsp-calls-file))
+             'fate-lsp-call (list node))
+            (if (bobp) "\n" (propertize "\n" 'line-height 1.6)))
+    (dolist (site sites)
+      (insert (propertize
+               (concat indent
+                       (propertize (format (format "    %%%dd  " width) (1+ (plist-get site :line)))
+                                   'face 'line-number)
+                       (let ((text (copy-sequence (plist-get site :text))))
+                         ;; shortcut: the first place the name is in the line, not the one meant.
+                         (when (and called (string-match (concat "\\_<" (regexp-quote called) "\\_>") text))
+                           (add-face-text-property (match-beginning 0) (match-end 0)
+                                                   'fate-lsp-peek-match nil text))
+                         text))
+               'fate-lsp-call (list node site))
+              "\n"))
+    (when (eq (plist-get node :state) 'open)
+      (dolist (child (plist-get node :children))
+        (fate-lsp--calls-insert child (1+ depth) (and called (plist-get node :name)))))))
+
+(defun fate-lsp--calls-render ()
+  "Draw the tree again, point staying on its line."
+  (let* ((inhibit-read-only t)
+         (line (line-number-at-pos))
+         (incoming (equal (plist-get fate-lsp--calls :kind) "incoming-calls"))
+         (nodes (plist-get fate-lsp--calls :nodes))
+         (right (format "%d %s%s " (length nodes) (if incoming "caller" "callee")
+                        (if (= (length nodes) 1) "" "s"))))
+    (erase-buffer)
+    (dolist (node nodes)
+      (fate-lsp--calls-insert node 0 (and incoming (plist-get fate-lsp--calls :symbol))))
+    (goto-char (point-min))
+    (forward-line (1- line))
+    (dolist (window (get-buffer-window-list nil nil t))
+      (set-window-point window (point)))
+    (setq header-line-format
+          (list " " (propertize (string-replace "%" "%%" (plist-get fate-lsp--calls :symbol))
+                                'face 'fate-lsp-peek-match)
+                (propertize (if incoming "  is called by" "  calls") 'face 'shadow)
+                (propertize " " 'display `(space :align-to (- right ,(string-width right))))
+                (propertize right 'face 'shadow)))))
+
+(defun fate-lsp--calls-at-point ()
+  (or (get-text-property (pos-bol) 'fate-lsp-call) (user-error "No call on this line")))
+
+(defun fate-lsp-calls-toggle ()
+  "Unfold the function at point to its own callers, or callees; or fold it."
+  (interactive)
+  (let ((node (car (fate-lsp--calls-at-point))))
+    (pcase (plist-get node :state)
+      ('nil (let ((children (fate-lsp--calls-ask (plist-get fate-lsp--calls :kind)
+                                                 (plist-get node :path) (plist-get node :def))))
+              (plist-put node :children children)
+              (plist-put node :state (if children 'open 'leaf))
+              (unless children (message "Nothing further for %s" (plist-get node :name)))))
+      ('open (plist-put node :state 'closed))
+      ('closed (plist-put node :state 'open)))
+    ;; To the line of the name, which stays when what is under it goes.
+    (while (and (cdr (get-text-property (pos-bol) 'fate-lsp-call)) (zerop (forward-line -1))))
+    (fate-lsp--calls-render)))
+
+(defun fate-lsp--calls-show ()
+  "Show what the line at point is about in the window of code; return that window."
+  (pcase-let* ((`(,node ,site) (fate-lsp--calls-at-point))
+               (window (get-mru-window nil nil t))
+               (path (plist-get (or site node) :path)))
+    (set-window-buffer window (or (get-file-buffer path) (find-file-noselect path)))
+    (with-selected-window window
+      (goto-char (fate-lsp--point
+                  (if site (list (plist-get site :line) (plist-get site :col))
+                    (append (plist-get node :def) nil))))
+      (recenter)
+      (pulse-momentary-highlight-one-line))
+    window))
+
+(defun fate-lsp-calls-preview ()
+  "Show the call at point, or the function, in the window of code.
+Point stays in the tree."
+  (interactive)
+  (fate-lsp--calls-show))
+
+(defun fate-lsp-calls-visit ()
+  "Go to the call at point, or to the function on a line with a name."
+  (interactive)
+  (select-window (fate-lsp--calls-show)))
+
+(defun fate-lsp-calls-next (&optional n)
+  "Move to the next line of the tree, or N lines on."
+  (interactive "p")
+  (forward-line (or n 1))
+  (when (eobp) (forward-line -1)))
+
+(defun fate-lsp-calls-previous (&optional n)
+  "Move to the previous line of the tree, or N lines back."
+  (interactive "p")
+  (forward-line (- (or n 1))))
+
+(defun fate-lsp-calls-refresh (&optional other)
+  "Ask again for the calls of the tree; with OTHER, for the other direction."
+  (interactive)
+  (let* ((origin (plist-get fate-lsp--calls :origin))
+         (kind (plist-get fate-lsp--calls :kind))
+         (kind (if other
+                   (if (equal kind "incoming-calls") "outgoing-calls" "incoming-calls")
+                 kind)))
+    (unless (buffer-live-p (marker-buffer origin)) (user-error "Its buffer is gone"))
+    (with-current-buffer (marker-buffer origin)
+      (save-excursion (goto-char origin) (fate-lsp--calls kind)))))
+
+(defun fate-lsp-calls-other-direction ()
+  "Show what the function calls in place of who calls it, or the reverse."
+  (interactive)
+  (fate-lsp-calls-refresh t))
+
+(defvar-keymap fate-lsp-calls-mode-map
+  "TAB" #'fate-lsp-calls-toggle
+  "SPC" #'fate-lsp-calls-preview
+  "RET" #'fate-lsp-calls-visit
+  "n" #'fate-lsp-calls-next
+  "p" #'fate-lsp-calls-previous
+  "t" #'fate-lsp-calls-other-direction
+  "g" #'fate-lsp-calls-refresh
+  "?" #'describe-mode)
+
+(define-derived-mode fate-lsp-calls-mode special-mode "Calls"
+  "Who calls a function, or what it calls, as a tree.
+Under each name are the lines that call, or the line that defines.
+\\<fate-lsp-calls-mode-map>
+\\[fate-lsp-calls-toggle] unfolds a function to its own callers, or folds it.
+\\[fate-lsp-calls-preview] shows the line in the window of code.
+\\[fate-lsp-calls-visit] goes there.
+\\[fate-lsp-calls-other-direction] turns callers into callees and back.
+\\[fate-lsp-calls-refresh] asks again and \\[quit-window] closes the tree."
+  (setq-local truncate-lines t
+              line-spacing 0.15
+              cursor-type nil           ; the highlighted line is the cursor
+              mode-line-format nil      ; the line at the top says it all
+              revert-buffer-function (lambda (&rest _) (fate-lsp-calls-refresh)))
+  (hl-line-mode 1))
+
+(defun fate-lsp--calls (kind)
+  "Show the answer to KIND, the calls to or from what is at point, as a tree."
+  (unless (fate-lsp--feature-p "call-hierarchy")
+    (user-error "No server provides call-hierarchy here"))
+  (let ((nodes (fate-lsp--calls-nodes
+                (fate-lsp--request-sync kind :start (fate-lsp--pos (point)))))
+        (symbol (or (thing-at-point 'symbol t) ""))
+        (origin (point-marker))
+        (directory default-directory))
+    (unless nodes (user-error "No calls found"))
+    (with-current-buffer (get-buffer-create "*fate-lsp calls*")
+      (unless (derived-mode-p 'fate-lsp-calls-mode) (fate-lsp-calls-mode))
+      (setq default-directory directory
+            fate-lsp--calls (list :kind kind :symbol symbol :origin origin :nodes nodes))
+      (goto-char (point-min))
+      (fate-lsp--calls-render)
+      (select-window
+       (display-buffer (current-buffer)
+                       '((display-buffer-reuse-window display-buffer-in-side-window)
+                         (side . right) (window-width . 0.3)))))))
+
+(defun fate-lsp-incoming-calls ()
+  "Show who calls the function at point, as a tree in a side window.
+See `fate-lsp-calls-mode' for its keys."
+  (interactive)
+  (fate-lsp--calls "incoming-calls"))
+
+(defun fate-lsp-outgoing-calls ()
+  "Show what the function at point calls, as a tree in a side window.
+See `fate-lsp-calls-mode' for its keys."
+  (interactive)
+  (fate-lsp--calls "outgoing-calls"))
 
 (defun fate-lsp-imenu ()
   "Imenu index from the server's document symbols."

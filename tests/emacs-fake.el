@@ -111,6 +111,9 @@
            (print (car (member "print" found)))
            (exit (plist-get (nthcdr 3 (fate-lsp-completion-at-point)) :exit-function)))
       (should (equal found '("println" "print")))
+      ;; Beside the candidate: what kind of thing it is.
+      (should (equal (funcall (plist-get (nthcdr 3 (fate-lsp-completion-at-point)) :annotation-function) print)
+                     "  Function"))
       (should-not (plist-get (nthcdr 3 (fate-lsp-completion-at-point)) :company-prefix-length))
       (insert "int")
       (funcall exit print 'finished)

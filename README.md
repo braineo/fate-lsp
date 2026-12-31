@@ -15,8 +15,10 @@ Status: early, usable. With several servers per language:
 | Feature | Emacs interface |
 |---|---|
 | Completion with fuzzy matching, snippets, documentation, auto-import | `completion-at-point-functions` (Corfu, Company, built-in) |
-| Diagnostics, pushed and pulled | Flycheck or Flymake |
-| Hover, signature help | ElDoc |
+| Diagnostics, pushed and pulled | Flycheck or Flymake; shown once typing pauses (`fate-lsp-diagnostics-delay`) |
+| Documentation of the thing at point | `fate-lsp-hover`: a popup at point (with [posframe](https://github.com/tumashu/posframe)), else a window |
+| Signature help | ElDoc, one line; documentation too with `fate-lsp-eldoc-hover` |
+| Who calls a function, what it calls | `fate-lsp-incoming-calls`, `fate-lsp-outgoing-calls`, shown by Xref |
 | Definition, references, workspace symbols | Xref (`M-.`, `M-?`, `xref-find-apropos`) |
 | Implementation, type definition, declaration | `fate-lsp-find-implementation`, `-type-definition`, `-declaration` |
 | Document symbols | Imenu; `fate-lsp-symbol-trail` for a breadcrumb |
@@ -45,9 +47,13 @@ and macOS, x86_64 and aarch64), checked against its published checksum;
 `cargo build --release` in the package directory, or set
 `fate-lsp-server-path` to any build.
 
-Completion candidates arrive asynchronously. With Corfu and `corfu-auto` the
-popup is refreshed when they land; other frontends pick them up on the next
-keystroke (see `fate-lsp-completion-ready-hook`).
+Completion candidates arrive asynchronously. With Corfu (`corfu-auto`) or
+Company the popup is refreshed when they land; other frontends pick them up
+on the next keystroke (see `fate-lsp-completion-ready-hook`). After a
+character the server names (a dot, say) candidates are offered before any
+letter is typed. A character the server names for a candidate
+(`fate-lsp-commit-characters`) accepts it and is then typed. Accepting keeps
+the rest of the word after point unless `fate-lsp-completion-replace` is set.
 
 ## Configuration
 

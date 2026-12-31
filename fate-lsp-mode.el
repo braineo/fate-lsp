@@ -198,6 +198,11 @@ LEVEL is 1 for an error, 2 for a warning; a server that is fine is absent.")
 (defvar-local fate-lsp--report-fn nil)
 (defvar-local fate-lsp--resolved nil "Label -> resolved completion details for the current candidates.")
 (defvar-local fate-lsp--resolving nil "Label -> callbacks waiting for its details.")
+(defvar fate-lsp--peek-noun nil
+  "What the places about to be shown are, when they are for the panel.
+Set by asking for definitions or references; a search for symbols and
+the lists of calls are not for the panel.")
+(declare-function posframe-poshandler-point-bottom-left-corner "ext:posframe")
 (defvar fate-lsp--accepting nil "Non-nil while a candidate is about to be inserted.")
 (defvar-local fate-lsp--symbols nil
   "The server's document symbols, as last answered.")
@@ -1357,9 +1362,11 @@ Not when the popup shows it (`fate-lsp-signature-popup')."
 (cl-defmethod xref-backend-identifier-completion-table ((_backend (eql fate-lsp))) nil)
 
 (cl-defmethod xref-backend-definitions ((_backend (eql fate-lsp)) _identifier)
+  (setq fate-lsp--peek-noun (concat fate-lsp--xref-kind "s"))
   (fate-lsp--xrefs (fate-lsp--request-sync fate-lsp--xref-kind :start (fate-lsp--pos (point)))))
 
 (cl-defmethod xref-backend-references ((_backend (eql fate-lsp)) _identifier)
+  (setq fate-lsp--peek-noun "references")
   (fate-lsp--xrefs (fate-lsp--request-sync "references" :start (fate-lsp--pos (point)))))
 
 (cl-defmethod xref-backend-apropos ((_backend (eql fate-lsp)) pattern)
@@ -1410,6 +1417,287 @@ Not when the popup shows it (`fate-lsp-signature-popup')."
   "Find the declaration of the symbol at point."
   (interactive)
   (fate-lsp--find "declaration"))
+
+;;;; Peek: definitions and references in a panel under the line of point
+
+(defcustom fate-lsp-peek t
+  "Non-nil means references are shown in a panel under the line of point.
+So are definitions when there are several; a single one is gone to.
+The panel has the source around the chosen place and, beside it, the
+places by file; see `fate-lsp-peek-map' for its keys.  With nil, or in a
+terminal, they are shown as `xref-show-xrefs-function' and
+`xref-show-definitions-function' say for other buffers."
+  :type 'boolean)
+
+(defface fate-lsp-peek-line '((t :inherit highlight :extend t))
+  "Face for the line of the chosen place in the panel, and for its row in the list.")
+(defface fate-lsp-peek-match '((t :inherit (bold lazy-highlight)))
+  "Face for the symbol at the chosen place.")
+(defface fate-lsp-peek-file '((t :inherit bold))
+  "Face for the file names and the title of the panel.")
+
+(defconst fate-lsp--peek-rows 12 "Lines of source in the panel.")
+(defvar fate-lsp--peek nil
+  "The panel that is open, a plist:
+:items VECTOR of xref items, :index N, :noun STRING, :symbol STRING,
+:alist of xref, :buffer and :point of where it was asked, :sources ALIST.")
+
+(defun fate-lsp--peek-p ()
+  (and fate-lsp-peek (fate-lsp--posframe-p)))
+
+(defun fate-lsp--peek-source (file)
+  "Return a buffer with the text of FILE, coloured as its mode colours it."
+  (or (get-file-buffer file)
+      (cdr (assoc file (plist-get fate-lsp--peek :sources)))
+      (let ((buffer (generate-new-buffer " *fate-lsp-peek-source*" t)))
+        (with-current-buffer buffer
+          (ignore-errors (insert-file-contents file))
+          ;; The mode, for its colours, without its hooks: they would start
+          ;; servers and checkers for a buffer nobody edits.
+          (let ((buffer-file-name file) (enable-local-variables nil) (inhibit-message t))
+            (ignore-errors (delay-mode-hooks (set-auto-mode)))))
+        (plist-put fate-lsp--peek :sources
+                   (cons (cons file buffer) (plist-get fate-lsp--peek :sources)))
+        buffer)))
+
+(defun fate-lsp--peek-text (beg end)
+  "Return the text between BEG and END with its faces and nothing else."
+  (let ((text (buffer-substring-no-properties beg end)) (pos beg))
+    (while (< pos end)
+      (let ((next (min end (next-single-char-property-change pos 'face nil end))))
+        (when-let* ((face (get-char-property pos 'face)))
+          (put-text-property (- pos beg) (- next beg) 'face face text))
+        (setq pos next)))
+    (string-replace "\t" "    " text)))
+
+(defun fate-lsp--peek-preview (item)
+  "Return the lines of source around ITEM, the line of ITEM marked."
+  (let* ((location (xref-item-location item))
+         (line (xref-file-location-line location))
+         (column (or (xref-file-location-column location) 0))
+         rows)
+    (with-current-buffer (fate-lsp--peek-source (xref-location-group location))
+      (save-excursion
+        (save-restriction
+          (widen)
+          (goto-char (point-min))
+          (forward-line (1- line))
+          (let* ((target (point))
+                 (beg (progn (forward-line (- (/ fate-lsp--peek-rows 3))) (point)))
+                 (number (- line (count-lines beg target)))
+                 (end (progn (forward-line fate-lsp--peek-rows) (point))))
+            (ignore-errors (font-lock-ensure beg end))
+            (goto-char beg)
+            (while (< (point) end)
+              (let ((text (fate-lsp--peek-text (point) (pos-eol)))
+                    (prefix (propertize (format "%4d " number) 'face 'line-number)))
+                (when (= (point) target)
+                  (save-excursion
+                    (forward-char (min column (- (pos-eol) (point))))
+                    (when-let* ((symbol (bounds-of-thing-at-point 'symbol))
+                                (tabs (- (length text) (- (pos-eol) target))))
+                      ;; shortcut: off by the tabs before it on a line with tabs.
+                      (add-face-text-property (min (length text) (- (car symbol) target))
+                                              (min (length text) (+ tabs (- (cdr symbol) target)))
+                                              'fate-lsp-peek-match nil text)))
+                  (setq text (propertize text 'fate-lsp-peek-target t)))
+                (push (concat prefix text) rows))
+              (setq number (1+ number))
+              (forward-line 1))))))
+    (nreverse rows)))
+
+(defun fate-lsp--peek-list (items index)
+  "Return the rows of the list of ITEMS by file, and the row of the one at INDEX."
+  (let (rows chosen file (n 0))
+    (seq-doseq (item items)
+      (let* ((location (xref-item-location item))
+             (group (xref-location-group location)))
+        (unless (equal group file)
+          (setq file group)
+          (push (concat (propertize (file-name-nondirectory group) 'face 'fate-lsp-peek-file)
+                        (propertize (format " %d" (seq-count
+                                                   (lambda (i) (equal (xref-location-group
+                                                                       (xref-item-location i))
+                                                                      group))
+                                                   items))
+                                    'face 'shadow))
+                rows))
+        (when (= n index) (setq chosen (length rows)))
+        (push (concat (propertize (format " %4d " (xref-file-location-line location))
+                                  'face 'line-number)
+                      (string-trim (substring-no-properties (xref-item-summary item))))
+              rows)
+        (setq n (1+ n))))
+    (cons (nreverse rows) chosen)))
+
+(defun fate-lsp--peek-fit (text width &optional face)
+  "Return TEXT as wide as WIDTH exactly, in FACE as well if given."
+  (let ((fitted (truncate-string-to-width text width nil ?\s "…")))
+    (when face (add-face-text-property 0 (length fitted) face t fitted))
+    fitted))
+
+(defun fate-lsp--peek-render (width)
+  "Return the text of the panel, WIDTH columns wide."
+  (let* ((peek fate-lsp--peek)
+         (items (plist-get peek :items))
+         (index (plist-get peek :index))
+         (item (aref items index))
+         (file (xref-location-group (xref-item-location item)))
+         (several (> (length items) 1))
+         (right (if several (max 24 (/ width 3)) 0))
+         (left (- width right (if several 3 0)))
+         (preview (fate-lsp--peek-preview item))
+         (list (and several (fate-lsp--peek-list items index)))
+         (offset (if list
+                     (max 0 (min (- (cdr list) (/ fate-lsp--peek-rows 2))
+                                 (- (length (car list)) fate-lsp--peek-rows)))
+                   0))
+         (files (length (delete-dups (mapcar (lambda (i) (xref-location-group (xref-item-location i)))
+                                             (append items nil)))))
+         (title (concat " " (propertize (plist-get peek :symbol) 'face 'fate-lsp-peek-file)
+                        (propertize (format "  %d of %d %s in %d file%s" (1+ index) (length items)
+                                            (plist-get peek :noun) files (if (= files 1) "" "s"))
+                                    'face 'shadow)))
+         (path (propertize (concat (file-relative-name file default-directory) " ") 'face 'shadow))
+         lines)
+    (push (concat (fate-lsp--peek-fit title (max 1 (- width (string-width path)))) path) lines)
+    (dotimes (row fate-lsp--peek-rows)
+      (let* ((source (or (nth row preview) ""))
+             (entry (and list (nth (+ offset row) (car list)))))
+        (push (concat
+               (fate-lsp--peek-fit source left
+                                   (and (get-text-property (max 0 (1- (length source)))
+                                                           'fate-lsp-peek-target source)
+                                        'fate-lsp-peek-line))
+               (when several
+                 (concat (propertize " │ " 'face 'shadow)
+                         (fate-lsp--peek-fit (or entry "") right
+                                             (and (eql (+ offset row) (cdr list))
+                                                  'fate-lsp-peek-line)))))
+              lines)))
+    (push (propertize (fate-lsp--peek-fit
+                       (concat " " (if several "M-n / M-p move   " "")
+                               "RET go there   M-RET other window   C-o list   C-g close")
+                       width)
+                      'face 'shadow)
+          lines)
+    (mapconcat #'identity (nreverse lines) "\n")))
+
+(defun fate-lsp--peek-draw ()
+  "Show the panel under the line where it was asked for, as wide as the window."
+  (with-current-buffer (plist-get fate-lsp--peek :buffer)
+    (let ((width (max 40 (- (window-body-width) 2))))
+      (posframe-show " *fate-lsp-peek*"
+                     :string (fate-lsp--peek-render width)
+                     :position (plist-get fate-lsp--peek :point)
+                     :poshandler (lambda (info)
+                                   (cons (plist-get info :parent-window-left)
+                                         (cdr (posframe-poshandler-point-bottom-left-corner info))))
+                     :width width :min-width width :height (+ 2 fate-lsp--peek-rows)
+                     :border-width 1 :border-color (face-foreground 'shadow nil t)))))
+
+(defun fate-lsp--peek-close ()
+  (when fate-lsp--peek
+    (mapc (lambda (source) (kill-buffer (cdr source))) (plist-get fate-lsp--peek :sources))
+    (setq fate-lsp--peek nil)
+    (posframe-hide " *fate-lsp-peek*")))
+
+(defun fate-lsp-peek-next (&optional n)
+  "Choose the next place in the panel, or the Nth after."
+  (interactive "p")
+  (let ((count (length (plist-get fate-lsp--peek :items))))
+    (plist-put fate-lsp--peek :index (mod (+ (plist-get fate-lsp--peek :index) (or n 1)) count))
+    (fate-lsp--peek-draw)))
+
+(defun fate-lsp-peek-previous (&optional n)
+  "Choose the previous place in the panel, or the Nth before."
+  (interactive "p")
+  (fate-lsp-peek-next (- (or n 1))))
+
+(defun fate-lsp--peek-leave (visit)
+  "Close the panel, then call VISIT with the chosen item and what xref was told."
+  (let ((item (aref (plist-get fate-lsp--peek :items) (plist-get fate-lsp--peek :index)))
+        (items (append (plist-get fate-lsp--peek :items) nil))
+        (alist (plist-get fate-lsp--peek :alist)))
+    (fate-lsp--peek-close)
+    (funcall visit item items alist)))
+
+(defun fate-lsp-peek-visit ()
+  "Go to the chosen place."
+  (interactive)
+  (fate-lsp--peek-leave
+   (lambda (item _items alist) (xref-pop-to-location item (assoc-default 'display-action alist)))))
+
+(defun fate-lsp-peek-visit-other-window ()
+  "Go to the chosen place in another window."
+  (interactive)
+  (fate-lsp--peek-leave (lambda (item _items _alist) (xref-pop-to-location item 'window))))
+
+(defun fate-lsp-peek-list ()
+  "Show the places of the panel as a list, as other buffers show theirs."
+  (interactive)
+  (fate-lsp--peek-leave
+   (lambda (_item items alist)
+     (funcall (default-value 'xref-show-xrefs-function) (lambda () items) alist))))
+
+(defun fate-lsp-peek-close ()
+  "Close the panel."
+  (interactive)
+  (fate-lsp--peek-close))
+
+(defvar-keymap fate-lsp-peek-map
+  :doc "Keys while the panel of `fate-lsp-peek' is open.  Any other key closes it."
+  "M-n" #'fate-lsp-peek-next
+  "M-p" #'fate-lsp-peek-previous
+  "<down>" #'fate-lsp-peek-next
+  "<up>" #'fate-lsp-peek-previous
+  "RET" #'fate-lsp-peek-visit
+  "M-RET" #'fate-lsp-peek-visit-other-window
+  "C-o" #'fate-lsp-peek-list
+  "C-g" #'fate-lsp-peek-close
+  "<escape>" #'fate-lsp-peek-close)
+
+(defun fate-lsp--peek-open (items alist noun)
+  "Open the panel on ITEMS, a list of xref items; ALIST is what xref passes."
+  (fate-lsp--peek-close)
+  ;; The places of a file together, the files in the order they came.
+  (let ((file (lambda (item) (xref-location-group (xref-item-location item)))))
+    (setq items (mapcan (lambda (group)
+                          (seq-filter (lambda (item) (equal (funcall file item) group)) items))
+                        (delete-dups (mapcar file items)))))
+  (setq fate-lsp--peek (list :items (vconcat items) :index 0 :noun noun :alist alist
+                             :symbol (or (thing-at-point 'symbol t) "")
+                             :buffer (current-buffer) :point (point) :sources nil))
+  (fate-lsp--peek-draw)
+  (set-transient-map fate-lsp-peek-map
+                     (lambda () (memq this-command '(fate-lsp-peek-next fate-lsp-peek-previous)))
+                     (lambda ()
+                       ;; The commands that leave close it themselves, once
+                       ;; they have read what was chosen.
+                       (unless (memq this-command '(fate-lsp-peek-visit fate-lsp-peek-list
+                                                    fate-lsp-peek-visit-other-window))
+                         (fate-lsp--peek-close)))))
+
+(defun fate-lsp--peek-show (fetcher alist definitions)
+  "Show what FETCHER returns in the panel, or as other buffers show theirs."
+  (let ((items (funcall fetcher))
+        (noun fate-lsp--peek-noun))
+    (setq fate-lsp--peek-noun nil)
+    (cond
+     ((and definitions (not (cdr items)))
+      (xref-pop-to-location (car items) (assoc-default 'display-action alist)))
+     ((and noun (fate-lsp--peek-p)
+           (cl-every (lambda (item) (xref-file-location-p (xref-item-location item))) items))
+      (fate-lsp--peek-open items alist noun))
+     (t (funcall (default-value (if definitions 'xref-show-definitions-function
+                                  'xref-show-xrefs-function))
+                 (lambda () items) alist)))))
+
+(defun fate-lsp--peek-show-xrefs (fetcher alist)
+  (fate-lsp--peek-show fetcher alist nil))
+
+(defun fate-lsp--peek-show-definitions (fetcher alist)
+  (fate-lsp--peek-show fetcher alist t))
 
 (defun fate-lsp-imenu ()
   "Imenu index from the server's document symbols."
@@ -1819,6 +2107,8 @@ Done automatically when a settings file is saved from Emacs."
       (when (eq (bound-and-true-p flycheck-checker) 'fate-lsp)
         (kill-local-variable 'flycheck-checker))
       (kill-local-variable 'eldoc-documentation-strategy)
+      (kill-local-variable 'xref-show-xrefs-function)
+      (kill-local-variable 'xref-show-definitions-function)
       (when fate-lsp--signature (fate-lsp--signature-hide))
       (setq fate-lsp--diagnostics nil fate-lsp--info nil
             fate-lsp--symbols nil fate-lsp--symbols-tick nil
@@ -1834,6 +2124,9 @@ Done automatically when a settings file is saved from Emacs."
       ;; ElDoc's default stops at the first function that answers, which
       ;; would hide the signature behind the hover (or the reverse).
       (setq-local eldoc-documentation-strategy #'eldoc-documentation-compose-eagerly)
+      ;; The panel of `fate-lsp-peek'; they hand on to the usual ones without it.
+      (setq-local xref-show-xrefs-function #'fate-lsp--peek-show-xrefs
+                  xref-show-definitions-function #'fate-lsp--peek-show-definitions)
       (unless (eq imenu-create-index-function #'fate-lsp-imenu)
         (setq fate-lsp--imenu-fallback imenu-create-index-function)
         (setq-local imenu-create-index-function #'fate-lsp-imenu))

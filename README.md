@@ -20,6 +20,7 @@ Status: early, usable. With several servers per language:
 | Signature help | one line in the echo area (ElDoc) with the parameter being typed highlighted. With `fate-lsp-signature-popup`: a popup above the call, opened by `(` or `,`, with the parameter's and the function's documentation; `M-n`/`M-p` go through overloads while it is shown |
 | Who calls a function, what it calls | `fate-lsp-incoming-calls`, `fate-lsp-outgoing-calls`, shown by Xref |
 | Definition, references, workspace symbols | Xref (`M-.`, `M-?`, `xref-find-apropos`) |
+| Peek: references, and definitions when there are several, in a panel under the line of point, with the source around the chosen place | `fate-lsp-peek`, on. `M-n`/`M-p` choose, `RET` goes there, `M-RET` in another window, `C-o` hands the places to `xref-show-xrefs-function`, any other key closes |
 | Implementation, type definition, declaration | `fate-lsp-find-implementation`, `-type-definition`, `-declaration` |
 | Document symbols | Imenu; `fate-lsp-symbol-trail` for a breadcrumb |
 | Rename, format, code actions | `fate-lsp-rename`, `fate-lsp-format-buffer`, `fate-lsp-format-region`, `fate-lsp-code-actions` |

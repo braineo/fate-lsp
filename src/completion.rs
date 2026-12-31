@@ -14,34 +14,57 @@ pub struct Candidate {
     pub raw: Value,
 }
 
-/// How well `text` matches what the user typed; lower is better, None is no match.
-/// ponytail: three tiers instead of VS Code's per-character fuzzy score.
-fn rank(text: &str, prefix: &str, lower_prefix: &str) -> Option<u8> {
-    if text.starts_with(prefix) {
+/// How well `text` matches the typed `pattern`; higher is better, None is no
+/// match. A match is a subsequence that starts on the first character, as in
+/// VS Code. Every matched character counts; more for the first character,
+/// for the start of a word (`push_str`, `pushStr`), for following the
+/// previous match directly, and for the same case. A prefix therefore
+/// scores highest, and all prefixes of one case score the same, which leaves
+/// their order to the server.
+fn score(text: &str, pattern: &str) -> Option<u32> {
+    let t: Vec<char> = text.chars().collect();
+    let p: Vec<char> = pattern.chars().collect();
+    let same = |a: char, b: char| a == b || a.to_lowercase().eq(b.to_lowercase());
+    let Some(first) = p.first() else {
         return Some(0);
-    }
-    let lower = text.to_lowercase();
-    if lower.starts_with(lower_prefix) {
-        return Some(1);
-    }
-    // Subsequence match that starts on the same character, like VS Code's.
-    let mut chars = lower.chars();
-    let mut wanted = lower_prefix.chars();
-    let first = wanted.next()?;
-    if chars.next()? != first {
+    };
+    if !t.first().is_some_and(|c| same(*c, *first)) {
         return None;
     }
-    wanted.all(|w| chars.any(|c| c == w)).then_some(2)
+    let word_start = |i: usize| {
+        !t[i - 1].is_alphanumeric() || (t[i - 1].is_lowercase() && t[i].is_uppercase())
+    };
+    // best[i]: the best score with the pattern so far ending on t[i].
+    let mut best = vec![None; t.len()];
+    best[0] = Some(9 + u32::from(t[0] == *first));
+    for (j, wanted) in p.iter().enumerate().skip(1) {
+        let mut next = vec![None; t.len()];
+        let mut earlier: Option<u32> = None; // the best that ends before t[i - 1]
+        for i in j..t.len() {
+            if i >= 2 {
+                earlier = earlier.max(best[i - 2]);
+            }
+            if same(t[i], *wanted) {
+                let start = if word_start(i) { 6 } else { 0 };
+                let reached = (best[i - 1].map(|s| s + start.max(7))).max(earlier.map(|s| s + start));
+                next[i] = reached.map(|s| s + 1 + u32::from(t[i] == *wanted));
+            }
+        }
+        best = next;
+    }
+    best.into_iter().flatten().max()
 }
 
 /// Convert one server's completion result, keeping what matches `prefix`.
 /// `position` turns an LSP position into an editor one; `start` is where the
-/// prefix begins.
+/// prefix begins and `end` where the cursor is. `commit` are the server's
+/// commit characters for every item.
 pub fn convert(
     result: &Value,
     prefix: &str,
     server: usize,
-    start: Pos,
+    (start, end): (Pos, Pos),
+    commit: &Value,
     position: impl Fn(&Value) -> Pos,
 ) -> (Vec<Candidate>, bool) {
     let (items, incomplete) = match result {
@@ -52,7 +75,11 @@ pub fn convert(
         ),
         _ => (&[][..], false),
     };
-    let lower_prefix = prefix.to_lowercase();
+    // What the list says once for all its items.
+    let defaults = &result["itemDefaults"];
+    fn first_object(values: [&Value; 3]) -> Option<&Value> {
+        values.into_iter().find(|v| v.is_object() && v["start"].is_object())
+    }
     let candidates = items
         .iter()
         .filter_map(|item| {
@@ -61,20 +88,41 @@ pub fn convert(
                 return None;
             }
             let filter = item["filterText"].as_str().unwrap_or(label);
-            let rank = rank(filter, prefix, &lower_prefix)?;
-            let insert = item["textEdit"]["newText"]
+            let score = score(filter, prefix)?;
+            let edit = &item["textEdit"];
+            let insert = edit["newText"]
                 .as_str()
+                .or(item["textEditText"].as_str().filter(|_| defaults["editRange"].is_object()))
                 .or(item["insertText"].as_str());
-            let snippet = item["insertTextFormat"] == 2 && insert.is_some();
-            let from = Some(&item["textEdit"]["range"]["start"])
+            let format = if item["insertTextFormat"].is_null() {
+                &defaults["insertTextFormat"]
+            } else {
+                &item["insertTextFormat"]
+            };
+            let snippet = *format == 2 && insert.is_some();
+            // An insert/replace edit: text is put in from `insert.start`, and
+            // `replace.end` is how far the word under the cursor reaches.
+            let range = if edit.is_object() { edit } else { &defaults["editRange"] };
+            let from = first_object([&range["range"], &range["insert"], range])
+                .map(|r| &r["start"])
                 .filter(|p| p.is_object())
                 .map(&position)
                 .filter(|p| *p != start);
+            let to = Some(&range["replace"]["end"])
+                .filter(|p| p.is_object())
+                .map(&position)
+                .filter(|p| *p > end);
+            let commit = [&item["commitCharacters"], &defaults["commitCharacters"], commit]
+                .into_iter()
+                .find_map(Value::as_array)
+                .map(|chars| chars.iter().filter_map(Value::as_str).collect::<String>())
+                .filter(|chars| !chars.is_empty());
             Some(Candidate {
-                // Match tier, then the server's order; servers often give a whole
+                // Best match first, then the server's order; servers often give a whole
                 // group one sortText, and there the shortest name is the closest match.
                 sort: format!(
-                    "{rank}{}\0{:04}",
+                    "{:05}{}\0{:04}",
+                    99_999_u32.saturating_sub(score),
                     item["sortText"].as_str().unwrap_or(label),
                     filter.len()
                 ),
@@ -90,6 +138,9 @@ pub fn convert(
                     insert: insert.filter(|text| *text != label).map(String::from),
                     snippet,
                     from,
+                    to,
+                    after: None,
+                    commit,
                 },
             })
         })
@@ -118,6 +169,46 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    const AT: (Pos, Pos) = ((0, 0), (0, 2));
+
+    fn order(labels: &[&str], typed: &str) -> Vec<String> {
+        let items: Vec<Value> = labels.iter().map(|l| json!({"label": l, "sortText": "x"})).collect();
+        let (found, _) = convert(&json!(items), typed, 0, AT, &Value::Null, |_| (0, 0));
+        finish(found.iter().collect()).0.into_iter().map(|i| i.label).collect()
+    }
+
+    #[test]
+    fn scores_each_character() {
+        // A prefix first; then what starts words; then any subsequence.
+        assert_eq!(order(&["pasta", "push_str", "pushStr", "ps"], "ps"), ["ps", "push_str", "pushStr", "pasta"]);
+        // The same case before the other, and what does not start alike not at all.
+        assert_eq!(order(&["Some", "some", "awesome"], "so"), ["some", "Some"]);
+        // Characters in a row before the same ones apart.
+        assert_eq!(order(&["f_a_b", "fabric"], "fab"), ["fabric", "f_a_b"]);
+        assert_eq!(score("żółw", "żw"), Some(12));
+    }
+
+    #[test]
+    fn edits_and_commit_characters() {
+        let position = |p: &Value| -> Pos { (p["line"].as_u64().unwrap().fit(), p["character"].as_u64().unwrap().fit()) };
+        let at = |a: u32, b: u32| json!({"start": {"line": 0, "character": a}, "end": {"line": 0, "character": b}});
+        // An insert/replace edit: the word under the cursor reaches to column 6.
+        let result = json!({"itemDefaults": {"commitCharacters": ["."], "insertTextFormat": 2, "editRange": {"insert": at(0, 2), "replace": at(0, 5)}}, "items": [
+            {"label": "push", "textEdit": {"newText": "push()", "insert": at(0, 2), "replace": at(0, 6)}, "commitCharacters": ["(", ";"]},
+            {"label": "pull", "textEditText": "pull($0)"},
+            {"label": "pop", "insertTextFormat": 1, "textEdit": {"newText": "pop", "range": at(1, 2)}},
+        ]});
+        let (found, _) = convert(&result, "p", 0, ((0, 0), (0, 2)), &json!(["!"]), position);
+        let items: Vec<&Item> = found.iter().map(|c| &c.item).collect();
+        assert_eq!((items[0].to, items[0].commit.as_deref(), items[0].snippet), (Some((0, 6)), Some("(;"), true));
+        // From the list's defaults: the range, the format and the commit characters.
+        assert_eq!((items[1].to, items[1].commit.as_deref(), items[1].insert.as_deref(), items[1].snippet), (Some((0, 5)), Some("."), Some("pull($0)"), true));
+        assert_eq!((items[2].from, items[2].to, items[2].snippet), (Some((0, 1)), None, false));
+        // Without either, the server's commit characters for every item.
+        let (plain, _) = convert(&json!([{"label": "p"}]), "p", 0, AT, &json!(["!"]), position);
+        assert_eq!(plain[0].item.commit.as_deref(), Some("!"));
+    }
+
     #[test]
     fn filters_sorts_and_dedups() {
         let result = json!({"isIncomplete": true, "items": [
@@ -127,9 +218,9 @@ mod tests {
             {"label": "Push", "sortText": "c", "textEdit": {"newText": "Push"}},
             {"nolabel": 1},
         ]});
-        let (candidates, incomplete) = convert(&result, "pu", 0, (0, 0), |_| (0, 0));
+        let (candidates, incomplete) = convert(&result, "pu", 0, AT, &Value::Null, |_| (0, 0));
         assert!(incomplete);
-        let (other, _) = convert(&json!([{"label": "push"}]), "pu", 1, (0, 0), |_| (0, 0));
+        let (other, _) = convert(&json!([{"label": "push"}]), "pu", 1, AT, &Value::Null, |_| (0, 0));
         let (items, truncated) = finish(candidates.iter().chain(&other).collect());
         let labels: Vec<_> = items.iter().map(|i| i.label.as_str()).collect();
         assert_eq!(labels, ["push", "push_str", "Push"]);
@@ -140,7 +231,7 @@ mod tests {
         assert_eq!(items[2].insert, None);
         assert!(!truncated);
         // Fuzzy: a subsequence starting on the same character, ranked after prefixes.
-        let (fuzzy, _) = convert(&result, "pt", 0, (0, 0), |_| (0, 0));
+        let (fuzzy, _) = convert(&result, "pt", 0, AT, &Value::Null, |_| (0, 0));
         assert_eq!(
             fuzzy
                 .iter()
@@ -148,10 +239,9 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["push_str"]
         );
-        assert!(fuzzy[0].sort.starts_with('2'));
         // Equal sortText: the shorter name first.
         let tied = json!([{"label": "document_by_path", "sortText": "x"}, {"label": "documents", "sortText": "x"}]);
-        let (tied, _) = convert(&tied, "docu", 0, (0, 0), |_| (0, 0));
+        let (tied, _) = convert(&tied, "docu", 0, AT, &Value::Null, |_| (0, 0));
         assert_eq!(finish(tied.iter().collect()).0[0].label, "documents");
     }
 }

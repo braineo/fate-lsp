@@ -51,7 +51,11 @@ struct Round {
     path: String,
     version: i32,
     start: Pos,
+    /// Where the cursor is.
+    end: Pos,
     prefix: String,
+    /// Each server's commit characters for all its items.
+    commit: HashMap<usize, Value>,
     /// (server, request id) still outstanding.
     waiting: Vec<(usize, i64)>,
     candidates: Vec<Candidate>,
@@ -510,7 +514,7 @@ impl Session {
             .filter_map(|id| {
                 let (source, options) = self.servers[*id]
                     .caps
-                    .provides(feature(feat), &doc.language)?;
+                    .provides(feature(feat), &doc.language, &doc.path)?;
                 Some((*id, source, options.clone()))
             })
             .collect()
@@ -645,7 +649,9 @@ impl Session {
             .checked_sub(1)
             .map(|i| doc.text.char(i).to_string());
         let mut requests = vec![];
+        let mut commit = HashMap::new();
         for (server, _, options) in self.providers(doc, COMPLETION) {
+            commit.insert(server, options["allCommitCharacters"].clone());
             let trigger = before.as_ref().filter(|c| {
                 prefix.is_empty()
                     && options["triggerCharacters"]
@@ -667,7 +673,9 @@ impl Session {
             path,
             version,
             start,
+            end: pos,
             prefix,
+            commit,
             waiting: vec![],
             candidates: vec![],
             incomplete: false,
@@ -706,9 +714,19 @@ impl Session {
                     utf8,
                 )
             };
-            let (candidates, incomplete) =
-                completion::convert(result, &round.prefix, server, round.start, position);
-            round.candidates.extend(candidates);
+            let (candidates, incomplete) = completion::convert(
+                result,
+                &round.prefix,
+                server,
+                (round.start, round.end),
+                round.commit.get(&server).unwrap_or(&Value::Null),
+                position,
+            );
+            let cursor = doc.char_idx(round.end);
+            round.candidates.extend(candidates.into_iter().map(|mut c| {
+                c.item.after = c.item.to.map(|to| doc.char_idx(to).saturating_sub(cursor));
+                c
+            }));
             round.incomplete |= incomplete;
             self.send_completion(&round);
         }
@@ -1329,7 +1347,7 @@ impl Session {
                 .iter()
                 .filter_map(|id| {
                     let s = &self.servers[*id];
-                    let (source, _) = s.caps.provides(f, &doc.language)?;
+                    let (source, _) = s.caps.provides(f, &doc.language, &doc.path)?;
                     let how = if !doc.allows(*id, f.name) {
                         "disabled by config"
                     } else if source == Source::Static {
@@ -1360,7 +1378,7 @@ impl Session {
                 let s = &self.servers[*id];
                 let how = if s
                     .caps
-                    .provides(feature(PULL_DIAGNOSTICS), &doc.language)
+                    .provides(feature(PULL_DIAGNOSTICS), &doc.language, &doc.path)
                     .is_some()
                 {
                     "pulled"

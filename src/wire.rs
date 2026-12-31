@@ -89,6 +89,16 @@ pub struct Item {
     /// Where the replaced text starts, when not at the completion's `start`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub from: Option<Pos>,
+    /// Where the word under the cursor ends, when after the cursor: what an
+    /// insert/replace edit would replace.
+    #[serde(skip)]
+    pub to: Option<Pos>,
+    /// How many characters after the cursor that is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub after: Option<usize>,
+    /// Characters that accept this candidate and are then typed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub commit: Option<String>,
 }
 
 #[derive(Serialize, Debug, Clone, PartialEq)]

@@ -70,6 +70,7 @@ def handle(method, params):
         return {"capabilities": {
             "positionEncoding": encoding, "textDocumentSync": {"openClose": True, "change": 2, "save": {"includeText": True}},
             "hoverProvider": True, "documentHighlightProvider": True, "documentSymbolProvider": True,
+            "completionProvider": {"triggerCharacters": ["."], "allCommitCharacters": ["!"]}, "callHierarchyProvider": True,
             **({"diagnosticProvider": {"interFileDependencies": False, "workspaceDiagnostics": False}} if name == "rusty" else {}), "documentFormattingProvider": True,
             "renameProvider": {"prepareProvider": True}, "codeActionProvider": True,
             "executeCommandProvider": {"commands": ["fake.applyEdit", "fake.crash", "fake.silent"]}}}
@@ -109,6 +110,28 @@ def handle(method, params):
         if params["newName"] == "movefile":
             changes.append({"kind": "rename", "oldUri": uri, "newUri": uri + ".moved"})
         return {"documentChanges": changes}
+    if method == "textDocument/completion":
+        # The word around the cursor: an insert/replace edit says where it ends.
+        line = docs[uri].split("\n")[position["line"]]
+        at = start = end = offset(line, position["character"])
+        while start > 0 and (line[start - 1].isalnum() or line[start - 1] == "_"):
+            start -= 1
+        while end < len(line) and (line[end].isalnum() or line[end] == "_"):
+            end += 1
+        n = position["line"]
+        return {"isIncomplete": False, "itemDefaults": {"commitCharacters": [";"]}, "items": [
+            {"label": "pop_item", "sortText": "a"},
+            {"label": "println", "sortText": "b", "insertText": "println()"},
+            {"label": "print", "sortText": "c", "commitCharacters": ["("],
+             "textEdit": {"newText": "print", "insert": rng(n, line, start, at), "replace": rng(n, line, start, end)}}]}
+    if method in ("textDocument/prepareCallHierarchy", "callHierarchy/incomingCalls", "callHierarchy/outgoingCalls"):
+        at = lambda l0, c0, l1, c1: {"start": {"line": l0, "character": c0}, "end": {"line": l1, "character": c1}}
+        item = lambda label, line: {"name": label, "kind": 12, "uri": uri or params["item"]["uri"], "range": at(line, 0, line, 4), "selectionRange": at(line, 0, line, 4)}
+        if method.endswith("prepareCallHierarchy"):
+            return [item("here", position["line"])]
+        if method.endswith("incomingCalls"):  # called twice from one caller
+            return [{"from": item("caller", 0), "fromRanges": [at(1, 0, 1, 5), at(2, 0, 2, 4)]}]
+        return [{"to": item("callee", 2), "fromRanges": [at(1, 0, 1, 5)]}]
     if method == "textDocument/diagnostic":
         return {"kind": "full", "items": [diagnostic(1, "pulled")]}
     if method == "textDocument/documentSymbol":
@@ -184,7 +207,9 @@ def dispatch(message):
             docs[uri] = apply(docs[uri], change)
     elif method == "initialized":
         request("client/registerCapability", {"registrations": [
-            {"id": "w", "method": "workspace/didChangeWatchedFiles", "registerOptions": {"watchers": [{"globPattern": "**/*.fake"}]}}]})
+            {"id": "w", "method": "workspace/didChangeWatchedFiles", "registerOptions": {"watchers": [{"globPattern": "**/*.fake"}]}},
+            # Offered only for the files a glob names.
+            {"id": "g", "method": "textDocument/implementation", "registerOptions": {"documentSelector": [{"pattern": "**/special/*.fake"}]}}]})
     elif method == "exit":
         sys.exit(0)
     elif method == "workspace/executeCommand" and params["command"] == "fake.silent":

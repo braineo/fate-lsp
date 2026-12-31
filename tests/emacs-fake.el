@@ -93,6 +93,72 @@
       (fate-lsp-symbol-trail (lambda () (cl-incf refreshed)))
       (should (fake-wait (lambda () (= refreshed 2)))))))
 
+(defun fake-type (text)
+  "Insert TEXT as if typed, and wait for the candidates."
+  (let ((id (1+ fate-lsp--completion-id)) (this-command 'self-insert-command))
+    (insert text)
+    (fate-lsp--post-command)
+    (should (fake-wait (lambda () (and (= fate-lsp--completion-id id) (cdr fate-lsp--completion)))))
+    (all-completions "" (nth 2 (fate-lsp-completion-at-point)))))
+
+(ert-deftest fake-completion-inserts-or-replaces ()
+  (fake-with-buffer
+    (goto-char (point-min))
+    (forward-line 2)
+    ;; "pr" typed before "last": the word under point goes on.
+    (let* ((found (fake-type "pr"))
+           (print (car (member "print" found)))
+           (exit (plist-get (nthcdr 3 (fate-lsp-completion-at-point)) :exit-function)))
+      (should (equal found '("println" "print")))
+      (insert "int")
+      (funcall exit print 'finished)
+      (should (looking-at-p "last line"))
+      (let ((fate-lsp-completion-replace t))
+        (funcall exit print 'finished))
+      (should (looking-at-p " line")))))
+
+(ert-deftest fake-commit-character-accepts-the-chosen-candidate ()
+  (fake-with-buffer
+    (goto-char (point-max))
+    (let* ((print (car (member "print" (fake-type "pr"))))
+           (this-command 'self-insert-command)
+           accepted)
+      (cl-letf (((symbol-function 'fate-lsp--chosen-candidate) (lambda () print))
+                ((symbol-function 'corfu-insert) (lambda () (setq accepted t))))
+        (let ((last-command-event ?\;)) (fate-lsp--commit))
+        (should-not accepted)           ; not one of this candidate's
+        (let ((last-command-event ?\() (fate-lsp-commit-characters nil)) (fate-lsp--commit))
+        (should-not accepted)           ; switched off
+        (let ((last-command-event ?\()) (fate-lsp--commit))
+        (should accepted)))))
+
+(defvar company-mode)
+(defvar company-idle-delay)
+(defvar company-candidates)
+(ert-deftest fake-candidates-reach-the-popup-when-they-arrive ()
+  "Only after typing, and through what Company's own timer calls."
+  (fake-with-buffer
+    (let (calls (company-mode t) (company-idle-delay 0.2) (company-candidates '("old")))
+      (cl-letf (((symbol-function 'company-cancel) (lambda () (push 'cancel calls)))
+                ((symbol-function 'company-idle-begin) (lambda (&rest _) (push 'begin calls))))
+        (let ((last-command 'next-line)) (fate-lsp--refresh-popup))
+        (should-not calls)
+        (let ((last-command 'self-insert-command)) (fate-lsp--refresh-popup))
+        (should (equal calls '(begin cancel)))))))
+
+(ert-deftest fake-call-hierarchy-is-shown-with-xref ()
+  (fake-with-buffer
+    (goto-char (point-min))
+    (forward-line 1)
+    (let (shown)
+      (cl-letf (((symbol-function 'xref-show-xrefs) (lambda (fetcher _) (setq shown (funcall fetcher)))))
+        (fate-lsp-incoming-calls)
+        (should (equal (mapcar #'xref-item-summary shown)
+                       '("caller: print(żółw) // żółw" "caller: last line")))
+        (should (equal (mapcar (lambda (x) (xref-location-line (xref-item-location x))) shown) '(2 3)))
+        (fate-lsp-outgoing-calls)
+        (should (equal (mapcar #'xref-item-summary shown) '("callee: last line")))))))
+
 (ert-deftest fake-highlight-marks-occurrences ()
   (fake-with-buffer
     (fate-lsp-highlight-mode 1)

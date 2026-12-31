@@ -12,6 +12,8 @@
       completion-styles '(basic substring)
       ;; Off by default; on here so that hovers can be read from ElDoc's buffer.
       fate-lsp-eldoc-hover t
+      ;; On by default; off here so that signatures can be read there too.
+      fate-lsp-signature-popup nil
       server-name (getenv "LIVE_SERVER"))
 ;; Space is text in prompts, as it is with any completion UI people use.
 (define-key minibuffer-local-completion-map " " nil)

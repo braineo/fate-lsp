@@ -200,6 +200,15 @@ class Core(unittest.TestCase):
         self.assertEqual(len(self.logged("textDocument/prepareCallHierarchy")), 2)
         self.assertEqual(self.logged("callHierarchy/incomingCalls", "two", timeout=0.2), [])
 
+    def test_signature_help_has_every_overload_and_its_triggers(self):
+        # Inside "print(" on line 1.
+        shown = self.ask("signature-help", [1, 6])["value"]
+        self.assertEqual((shown["label"], shown["index"], shown["pdoc"], shown["doc"], shown["param"]), ("print(what: str)", 1, "the text", "Prints it.", [6, 15]))
+        self.assertEqual([s["label"] for s in shown["all"]], ["print()", "print(what: str)"])
+        self.send(m="open", path=self.path, text=TEXT)
+        buffer = self.wait(lambda m: m["m"] == "buffer" and m["path"] == self.path and m.get("signature-triggers"))
+        self.assertEqual(buffer["signature-triggers"], ["(", ","])
+
     def test_registration_for_a_glob(self):
         self.assertEqual(self.ask("implementation", [0, 4]).get("error"), "no server provides implementation here")
         special = os.path.join(self.dir, "special/b.fake")

@@ -1003,7 +1003,7 @@ shown, the text moves to a window, to scroll or copy from."
                ((/= point (point)))     ; moved on: not wanted any more
                ;; shortcut: the popup needs the posframe package and a
                ;; graphical frame; without them the text is shown in a window.
-               ((and (display-graphic-p) (require 'posframe nil t))
+               ((fate-lsp--posframe-p)
                 (setq fate-lsp--hover-text (fate-lsp--render-markdown text))
                 (posframe-show " *fate-lsp-hover*" :string fate-lsp--hover-text
                                :position (point) :max-width 90 :max-height 24
@@ -1023,9 +1023,122 @@ Only when `fate-lsp-eldoc-hover' is on."
                        :start (fate-lsp--pos (point)))
     t))
 
+(defcustom fate-lsp-signature-popup t
+  "Whether the signature of the call around point is shown in a popup.
+The popup opens above the call when a character the server names is
+typed (an opening parenthesis, a comma), stays while point is in the
+call, and goes away when point leaves it or with \\[keyboard-quit].
+With several overloads, \\[fate-lsp-signature-next] and
+\\[fate-lsp-signature-previous] go through them.  The popup needs the
+posframe package and a graphical frame; without them, or with this off,
+the signature is one line in the echo area, through ElDoc."
+  :type 'boolean)
+
+(defvar fate-lsp--posframe 'unknown "Whether posframe can be loaded; asked once.")
+(defun fate-lsp--posframe-p ()
+  (when (eq fate-lsp--posframe 'unknown)
+    (setq fate-lsp--posframe (and (require 'posframe nil t) t)))
+  (and fate-lsp--posframe (display-graphic-p)))
+
+(defvar fate-lsp--signature-buffer nil "The buffer whose signature popup is shown.")
+(defvar-local fate-lsp--signature nil "What the popup shows: the core's answer.")
+(defvar-local fate-lsp--signature-index nil "The overload the user went to, if any.")
+(defvar-local fate-lsp--signature-anchor nil "Where the popup opened: it stays there.")
+
+(defvar-keymap fate-lsp--signature-map
+  "M-n" #'fate-lsp-signature-next
+  "M-p" #'fate-lsp-signature-previous)
+(defvar-local fate-lsp--signature-several nil "Non-nil while a popup with overloads is shown.")
+(add-to-list 'minor-mode-map-alist (cons 'fate-lsp--signature-several fate-lsp--signature-map))
+
+(defun fate-lsp--signature-popup-p ()
+  (and fate-lsp-signature-popup (fate-lsp--feature-p "signature-help") (fate-lsp--posframe-p)))
+
+(defun fate-lsp--signature-text ()
+  "The text of the popup: the signature, then its parameter, then its documentation."
+  (let* ((all (plist-get fate-lsp--signature :all))
+         (index (if (and fate-lsp--signature-index (< fate-lsp--signature-index (length all)))
+                    fate-lsp--signature-index
+                  (or (plist-get fate-lsp--signature :index) 0)))
+         (shown (if all (nth index all) fate-lsp--signature))
+         (label (copy-sequence (plist-get shown :label)))
+         (part (lambda (text)
+                 (and text (not (string-empty-p text))
+                      (concat "\n\n" (fate-lsp--render-markdown text))))))
+    (pcase (plist-get shown :param)
+      (`(,from ,to)
+       (add-face-text-property from (min to (length label))
+                               'eldoc-highlight-function-argument nil label)))
+    (concat (and all (propertize (format "%d/%d  " (1+ index) (length all)) 'face 'shadow))
+            label
+            (funcall part (plist-get shown :pdoc))
+            (funcall part (plist-get shown :doc)))))
+
+(defun fate-lsp--signature-show ()
+  (unless fate-lsp--signature-anchor (setq fate-lsp--signature-anchor (point)))
+  (setq fate-lsp--signature-buffer (current-buffer)
+        fate-lsp--signature-several (and (plist-get fate-lsp--signature :all) t))
+  (posframe-show " *fate-lsp-signature*" :string (fate-lsp--signature-text)
+                 ;; Above the call: the completion popup opens below point.
+                 :position fate-lsp--signature-anchor
+                 :poshandler #'posframe-poshandler-point-bottom-left-corner-upward
+                 :max-width 90 :max-height 8
+                 :left-fringe 8 :right-fringe 8 :border-width 1
+                 :border-color (face-foreground 'shadow nil t))
+  (add-hook 'post-command-hook #'fate-lsp--signature-left))
+
+(defun fate-lsp--signature-hide ()
+  (remove-hook 'post-command-hook #'fate-lsp--signature-left)
+  (when (buffer-live-p fate-lsp--signature-buffer)
+    (with-current-buffer fate-lsp--signature-buffer
+      (setq fate-lsp--signature nil fate-lsp--signature-index nil
+            fate-lsp--signature-anchor nil fate-lsp--signature-several nil)))
+  (setq fate-lsp--signature-buffer nil)
+  (when (fboundp 'posframe-hide) (posframe-hide " *fate-lsp-signature*")))
+
+(defun fate-lsp--signature-left ()
+  "Hide the popup once another buffer is current."
+  (unless (eq (current-buffer) fate-lsp--signature-buffer) (fate-lsp--signature-hide)))
+
+(defun fate-lsp--signature-post-command ()
+  "Ask for the signature after a character that opens one, and while one is shown."
+  (cond
+   ((eq this-command 'keyboard-quit) (when fate-lsp--signature (fate-lsp--signature-hide)))
+   ((and (or fate-lsp--signature
+             (and (eq this-command 'self-insert-command) (char-before)
+                  (member (string (char-before))
+                          (plist-get fate-lsp--info :signature-triggers))))
+         (not (memq this-command '(fate-lsp-signature-next fate-lsp-signature-previous)))
+         (fate-lsp--signature-popup-p))
+    (let ((point (point)))
+      (fate-lsp--request
+       "signature-help"
+       (lambda (sig _failure)
+         (cond ((/= point (point)))     ; asked again since
+               (sig (setq fate-lsp--signature sig) (fate-lsp--signature-show))
+               (fate-lsp--signature (fate-lsp--signature-hide))))
+       :start (fate-lsp--pos (point)))))))
+
+(defun fate-lsp-signature-next (&optional step)
+  "Show the next overload in the signature popup."
+  (interactive)
+  (when-let* ((all (plist-get fate-lsp--signature :all)))
+    ;; shortcut: the server is not told which overload is looked at, so it
+    ;; goes on naming the active parameter of its own choice.
+    (setq fate-lsp--signature-index
+          (mod (+ (or step 1) (or fate-lsp--signature-index (plist-get fate-lsp--signature :index) 0))
+               (length all)))
+    (fate-lsp--signature-show)))
+
+(defun fate-lsp-signature-previous ()
+  "Show the previous overload in the signature popup."
+  (interactive)
+  (fate-lsp-signature-next -1))
+
 (defun fate-lsp-signature-eldoc (callback &rest _)
-  "ElDoc function showing the signature of the call around point."
-  (when (fate-lsp--feature-p "signature-help")
+  "ElDoc function showing the signature of the call around point.
+Not when the popup shows it (`fate-lsp-signature-popup')."
+  (when (and (fate-lsp--feature-p "signature-help") (not (fate-lsp--signature-popup-p)))
     (fate-lsp--request
      "signature-help"
      (lambda (sig _failure)
@@ -1309,7 +1422,7 @@ Done automatically when a settings file is saved from Emacs."
   (fate-lsp--ensure))
 
 (defvar-keymap fate-lsp-mode-map
-  :doc "Keymap of `fate-lsp-mode'.  Empty: fate-lsp binds no keys.")
+  :doc "Keymap of `fate-lsp-mode'.  Empty: fate-lsp binds no keys of its own here.")
 
 ;;;###autoload
 (define-minor-mode fate-lsp-mode
@@ -1318,6 +1431,7 @@ Done automatically when a settings file is saved from Emacs."
   (let ((hooks '((before-change-functions . fate-lsp--before-change)
                  (after-change-functions . fate-lsp--after-change)
                  (post-command-hook . fate-lsp--post-command)
+                 (post-command-hook . fate-lsp--signature-post-command)
                  (pre-command-hook . fate-lsp--commit)
                  (before-save-hook . fate-lsp--format-before-save)
                  (after-save-hook . fate-lsp--saved)
@@ -1340,6 +1454,7 @@ Done automatically when a settings file is saved from Emacs."
       (when (eq (bound-and-true-p flycheck-checker) 'fate-lsp)
         (kill-local-variable 'flycheck-checker))
       (kill-local-variable 'eldoc-documentation-strategy)
+      (when fate-lsp--signature (fate-lsp--signature-hide))
       (setq fate-lsp--diagnostics nil fate-lsp--info nil
             fate-lsp--symbols nil fate-lsp--symbols-tick nil
             fate-lsp--symbols-pending nil fate-lsp--symbols-waiting nil)

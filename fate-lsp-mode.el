@@ -10,14 +10,27 @@
 ;;
 ;;   (add-hook 'rust-ts-mode-hook #'fate-lsp-mode)
 ;;
-;; Completion goes through `completion-at-point-functions', diagnostics
-;; through Flycheck when it is loaded and Flymake otherwise.  `M-x fate-lsp-describe' shows which server provides
-;; which feature for the current buffer.
+;; Everything goes through the standard Emacs interfaces: completion through
+;; `completion-at-point-functions', hover and signatures through ElDoc,
+;; navigation through Xref, symbols through Imenu, diagnostics through
+;; Flycheck when it is loaded and Flymake otherwise.
+;;
+;; Commands: `fate-lsp-rename', `fate-lsp-format-buffer',
+;; `fate-lsp-format-region', `fate-lsp-code-actions',
+;; `fate-lsp-find-implementation', `fate-lsp-find-type-definition',
+;; `fate-lsp-find-declaration', `fate-lsp-inlay-hints-mode'.
+;; `M-x fate-lsp-describe' shows which server provides which feature for the
+;; current buffer.
+;;
+;; Typing never waits for a server.  Commands that must return a value to
+;; Emacs (Xref, Imenu, the code action menu) wait for their answer, at most
+;; `fate-lsp-sync-timeout' seconds, and C-g interrupts them.
 
 ;;; Code:
 
 (require 'cl-lib)
 (require 'flymake)
+(require 'xref)
 
 (defgroup fate-lsp nil "LSP client that never blocks typing." :group 'tools)
 
@@ -39,6 +52,13 @@
 `auto' means Flycheck when it is loaded, Flymake otherwise."
   :type '(choice (const auto) (const flycheck) (const flymake)))
 
+(defcustom fate-lsp-sync-timeout 5
+  "Seconds an explicit command such as `xref-find-definitions' waits for servers."
+  :type 'number)
+
+(defface fate-lsp-inlay-hint '((t :inherit shadow :height 0.9))
+  "Face for inlay hints.")
+
 (defvar fate-lsp-completion-ready-hook '(fate-lsp--refresh-corfu)
   "Run in the buffer when fresh completion candidates have arrived.")
 
@@ -50,6 +70,10 @@
 (defvar corfu--index)
 (defvar corfu--preselect)
 (defvar fate-lsp-mode)
+(defvar fate-lsp-inlay-hints-mode)
+(defvar imenu-create-index-function)
+(defvar markdown-fontify-code-blocks-natively)
+(declare-function gfm-view-mode "ext:markdown-mode")
 (defvar flycheck-checker)
 (declare-function corfu-quit "ext:corfu")
 (declare-function yas-minor-mode "ext:yasnippet")
@@ -69,6 +93,14 @@
 (defvar-local fate-lsp--completion nil "(START-MARKER . CANDIDATES) from the latest response.")
 (defvar-local fate-lsp--diagnostics nil)
 (defvar-local fate-lsp--report-fn nil)
+(defvar-local fate-lsp--resolved nil "Label -> resolved completion details for the current candidates.")
+(defvar-local fate-lsp--imenu-fallback nil)
+(defvar-local fate-lsp--inlay-state nil "What the inlay hints on screen were computed for.")
+(defvar fate-lsp--request-id 0)
+(defvar fate-lsp--callbacks (make-hash-table) "Request id -> function of (VALUE ERROR).")
+(defvar fate-lsp--xref-kind "definition")
+(defvar fate-lsp--inlay-epoch 0 "Bumped when a server says its hints are out of date.")
+(defvar fate-lsp--inlay-timer nil)
 
 ;;;; Transport
 
@@ -112,9 +144,54 @@
                               :null-object nil :false-object nil))
         (error (message "fate-lsp: %S while handling %s" err (truncate-string-to-width line 120)))))))
 
+(defun fate-lsp--request (kind callback &rest keys)
+  "Ask the core for KIND about the current buffer; return the request id.
+CALLBACK is called in this buffer with (VALUE ERROR) when the answer
+arrives.  KEYS are :start, :end (positions from `fate-lsp--pos') and
+:args (a plist)."
+  (let ((id (cl-incf fate-lsp--request-id))
+        (buffer (current-buffer)))
+    (puthash id (lambda (value error)
+                  (when (buffer-live-p buffer)
+                    (with-current-buffer buffer (funcall callback value error))))
+             fate-lsp--callbacks)
+    (apply #'fate-lsp--send :m "request" :id id :path fate-lsp--path
+           :version fate-lsp--version :kind kind keys)
+    id))
+
+(defun fate-lsp--request-sync (kind &rest keys)
+  "Like `fate-lsp--request' but wait for and return the value.
+For commands the user invoked and is waiting on; never for typing."
+  (let* (done value failure
+         (id (apply #'fate-lsp--request kind
+                    (lambda (v e) (setq done t value v failure e)) keys)))
+    (with-timeout (fate-lsp-sync-timeout
+                   (remhash id fate-lsp--callbacks)
+                   (user-error "fate-lsp: no answer to %s after %ss" kind fate-lsp-sync-timeout))
+      (while (not done) (accept-process-output fate-lsp--process 0.05)))
+    (when failure (user-error "fate-lsp: %s" failure))
+    value))
+
+(defun fate-lsp--feature-p (feature)
+  (member feature (plist-get fate-lsp--info :features)))
+
 (defun fate-lsp--dispatch (msg)
   (let ((buffer (gethash (plist-get msg :path) fate-lsp--buffers)))
     (pcase (plist-get msg :m)
+      ("result"
+       (when-let* ((id (plist-get msg :id))
+                   (callback (gethash id fate-lsp--callbacks)))
+         (remhash id fate-lsp--callbacks)
+         (funcall callback (plist-get msg :value) (plist-get msg :error))))
+      ("apply-edit"
+       (let ((ok (condition-case err
+                     (fate-lsp--apply-edit (plist-get msg :edit))
+                   (error (message "fate-lsp: could not apply %s: %s" (plist-get msg :label)
+                                   (error-message-string err))
+                          nil))))
+         (fate-lsp--send :m "applied" :id (plist-get msg :id) :ok (if ok t :false))))
+      ("refresh"
+       (cl-incf fate-lsp--inlay-epoch))
       ("progress"
        (setf (alist-get (plist-get msg :server) fate-lsp--progress nil 'remove #'equal)
              (plist-get msg :text))
@@ -213,13 +290,86 @@ Also the recovery path whenever an edit cannot be described incrementally."
   ;; Answers to an older request or an older text are dropped.
   (when (and (= (plist-get msg :id) fate-lsp--completion-id)
              (= (plist-get msg :version) fate-lsp--version))
-    (setq fate-lsp--completion
+    (setq fate-lsp--resolved nil
+          fate-lsp--completion
           (cons (copy-marker (fate-lsp--point (plist-get msg :start)))
                 (mapcar (lambda (item)
                           (propertize (plist-get item :label) 'fate-lsp-item item))
                         (plist-get msg :items))))
     (when (eq (current-buffer) (window-buffer))
       (run-hooks 'fate-lsp-completion-ready-hook))))
+
+;; The core has already matched and ranked the candidates.  Until its answer
+;; to the next keystroke arrives, the old list is narrowed here with the same
+;; rule (a subsequence starting on the first character), keeping its order.
+(defun fate-lsp--flex-all (string table pred _point)
+  (let ((completion-regexp-list
+         (list (concat "\\`" (mapconcat (lambda (c) (regexp-quote (string c))) string ".*"))))
+        (completion-ignore-case t))
+    (all-completions "" table pred)))
+
+(defun fate-lsp--flex-try (string table pred point)
+  (and (fate-lsp--flex-all string table pred point) (cons string point)))
+
+(add-to-list 'completion-styles-alist
+             '(fate-lsp-flex fate-lsp--flex-try fate-lsp--flex-all
+                             "Candidates matched and ranked by the fate-lsp core."))
+(add-to-list 'completion-category-defaults '(fate-lsp (styles fate-lsp-flex)))
+
+(defun fate-lsp--resolve (candidate &optional callback)
+  "Fetch documentation and extra edits for CANDIDATE.
+With CALLBACK, call it with the details when they arrive.  Without, wait
+for them briefly, giving up as soon as the user types."
+  (let* ((label (substring-no-properties candidate))
+         (cached (assoc label fate-lsp--resolved)))
+    (cond
+     ((and cached callback) (funcall callback (cdr cached)))
+     (cached (cdr cached))
+     (t
+      (fate-lsp--request "resolve"
+                         (lambda (value _error)
+                           (push (cons label value) fate-lsp--resolved)
+                           (when callback (funcall callback value)))
+                         :args (list :label label))
+      (unless callback
+        (while-no-input
+          (with-timeout (0.3)
+            (while (not (assoc label fate-lsp--resolved))
+              (accept-process-output fate-lsp--process 0.02))))
+        (cdr (assoc label fate-lsp--resolved)))))))
+
+(defun fate-lsp--doc-buffer (candidate)
+  (when-let* ((doc (plist-get (fate-lsp--resolve candidate) :doc))
+              ((not (string-empty-p doc))))
+    (with-current-buffer (get-buffer-create " *fate-lsp doc*")
+      (erase-buffer)
+      (insert (fate-lsp--render-markdown doc))
+      (current-buffer))))
+
+(defun fate-lsp--completion-exit (candidate status)
+  (when (memq status '(finished exact))
+    (let* ((item (get-text-property 0 'fate-lsp-item candidate))
+           (insert (plist-get item :insert))
+           (from (plist-get item :from))
+           (line (line-number-at-pos nil t)))
+      (when (or insert from)
+        (delete-region (- (point) (length candidate)) (point))
+        ;; The server's edit starts before the word the user typed.
+        (when from (delete-region (fate-lsp--point from) (point)))
+        (if (and (plist-get item :snippet) (require 'yasnippet nil t))
+            (progn (unless (bound-and-true-p yas-minor-mode) (yas-minor-mode 1))
+                   (yas-expand-snippet (or insert candidate)))
+          (insert (or insert candidate))))
+      ;; Auto-imports and the like arrive after the fact, as in VS Code.
+      ;; ponytail: only edits above the completion line are applied; they
+      ;; cannot collide with what the user types meanwhile.
+      (fate-lsp--resolve
+       candidate
+       (lambda (details)
+         (when-let* ((edits (cl-remove-if-not
+                             (lambda (e) (< (car (plist-get e :end)) (1- line)))
+                             (plist-get details :edits))))
+           (fate-lsp--apply-text-edits edits)))))))
 
 (defun fate-lsp-completion-at-point ()
   "Offer the candidates already received.  Never asks the server, so never blocks."
@@ -229,7 +379,13 @@ Also the recovery path whenever an edit cannot be described incrementally."
                       (<= start (point))
                       (string-match-p "\\`[[:alnum:]_]*\\'"
                                       (buffer-substring-no-properties start (point))))))
-     (list (marker-position start) (point) candidates
+     (list (marker-position start) (point)
+           (lambda (string pred action)
+             (if (eq action 'metadata)
+                 '(metadata (category . fate-lsp)
+                            (display-sort-function . identity)
+                            (cycle-sort-function . identity))
+               (complete-with-action action candidates string pred)))
            :exclusive 'no
            :annotation-function
            (lambda (c)
@@ -238,16 +394,8 @@ Also the recovery path whenever an edit cannot be described incrementally."
            :company-kind
            (lambda (c)
              (aref fate-lsp--kinds (min 25 (or (plist-get (get-text-property 0 'fate-lsp-item c) :kind) 0))))
-           :exit-function
-           (lambda (c status)
-             (when-let* (((memq status '(finished exact)))
-                         (item (get-text-property 0 'fate-lsp-item c))
-                         (insert (plist-get item :insert)))
-               (delete-region (- (point) (length c)) (point))
-               (if (and (plist-get item :snippet) (require 'yasnippet nil t))
-                   (progn (unless (bound-and-true-p yas-minor-mode) (yas-minor-mode 1))
-                          (yas-expand-snippet insert))
-                 (insert insert))))))))
+           :company-doc-buffer #'fate-lsp--doc-buffer
+           :exit-function #'fate-lsp--completion-exit))))
 
 (defun fate-lsp--refresh-corfu ()
   "Make Corfu's auto popup show the candidates that just arrived."
@@ -319,6 +467,237 @@ Also the recovery path whenever an edit cannot be described incrementally."
                  (pcase sev (1 :error) (2 :warning) (_ :note)) msg)))
              :region (cons (point-min) (point-max))))))
 
+;;;; Edits
+
+(defun fate-lsp--apply-text-edits (edits)
+  "Apply EDITS, a list of (:start :end :text), as one undo step."
+  (let ((marked (mapcar (lambda (e)
+                          (list (copy-marker (fate-lsp--point (plist-get e :start)))
+                                (copy-marker (fate-lsp--point (plist-get e :end)) t)
+                                (plist-get e :text)))
+                        edits))
+        (group (prepare-change-group)))
+    ;; Last first: inserts at one position then end up in the order given.
+    (pcase-dolist (`(,beg ,end ,text) (nreverse marked))
+      (save-excursion
+        ;; Keeps point and markers sensible when a formatter replaces a lot.
+        (if (>= emacs-major-version 31)
+            (replace-region-contents beg end text)
+          (replace-region-contents beg end (lambda () text))))
+      (set-marker beg nil)
+      (set-marker end nil))
+    (undo-amalgamate-change-group group)))
+
+(defun fate-lsp--apply-edit (edit)
+  "Apply the workspace EDIT.  Return the number of files changed.
+Signal an error, changing nothing, if it needs something we cannot do."
+  (when-let* ((unsupported (plist-get edit :unsupported)))
+    (error "It wants to %s" (string-join unsupported ", ")))
+  (dolist (file (plist-get edit :files))
+    (with-current-buffer (find-file-noselect (plist-get file :path))
+      (fate-lsp--apply-text-edits (plist-get file :edits))))
+  (length (plist-get edit :files)))
+
+(defun fate-lsp--edit-callback (what)
+  "Return a request callback that applies the edit it receives."
+  (let ((version fate-lsp--version))
+    (lambda (edit failure)
+      (cond (failure (message "fate-lsp: %s: %s" what failure))
+            ((/= version fate-lsp--version) (message "fate-lsp: %s dropped, the buffer changed" what))
+            ((null (plist-get edit :files)) (message "fate-lsp: %s: nothing to change" what))
+            (t (message "fate-lsp: %s changed %d file(s)" what (fate-lsp--apply-edit edit)))))))
+
+(defun fate-lsp-rename (name)
+  "Rename the symbol at point to NAME everywhere the server knows it."
+  (interactive
+   (let ((symbol (or (thing-at-point 'symbol t) (user-error "No symbol at point"))))
+     (list (read-string (format "Rename `%s' to: " symbol) symbol))))
+  (fate-lsp--request "rename" (fate-lsp--edit-callback "rename")
+                     :start (fate-lsp--pos (point)) :args (list :name name)))
+
+(defun fate-lsp--format-options ()
+  (list :tabSize tab-width :insertSpaces (if indent-tabs-mode :false t)))
+
+(defun fate-lsp-format-buffer ()
+  "Format the buffer with the first server that offers formatting."
+  (interactive)
+  (fate-lsp--request "formatting" (fate-lsp--edit-callback "format")
+                     :args (fate-lsp--format-options)))
+
+(defun fate-lsp-format-region (beg end)
+  "Format the text between BEG and END."
+  (interactive "r")
+  (fate-lsp--request "range-formatting" (fate-lsp--edit-callback "format")
+                     :start (fate-lsp--pos beg) :end (fate-lsp--pos end)
+                     :args (fate-lsp--format-options)))
+
+(defun fate-lsp-code-actions (beg end &optional only)
+  "Offer the code actions for the region, or for point, and run the chosen one.
+ONLY, a list of kinds such as (\"quickfix\"), restricts what servers offer."
+  (interactive (if (use-region-p) (list (region-beginning) (region-end)) (list (point) (point))))
+  (let* ((actions (or (apply #'fate-lsp--request-sync "code-action"
+                             :start (fate-lsp--pos beg) :end (fate-lsp--pos end)
+                             (when only (list :args (list :only (vconcat only)))))
+                      (user-error "No code actions here")))
+         (multiple (cdr (delete-dups (mapcar (lambda (a) (plist-get a :server)) actions))))
+         (choices (mapcar (lambda (a)
+                            (cons (if multiple
+                                      (format "%s [%s]" (plist-get a :title) (plist-get a :server))
+                                    (plist-get a :title))
+                                  (plist-get a :index)))
+                          actions))
+         (choice (completing-read "Code action: " choices nil t)))
+    (fate-lsp--request "execute-action"
+                       (lambda (_ failure)
+                         (when failure (message "fate-lsp: code action: %s" failure)))
+                       :args (list :index (cdr (assoc choice choices))))))
+
+;;;; Hover and signatures (ElDoc)
+
+(defun fate-lsp--render-markdown (text)
+  "Return TEXT, markdown from a server, fontified when markdown-mode is installed."
+  (if (not (fboundp 'gfm-view-mode))
+      text
+    (with-temp-buffer
+      (setq-local markdown-fontify-code-blocks-natively t)
+      (insert text)
+      (let ((inhibit-message t) (message-log-max nil) (delay-mode-hooks t))
+        (ignore-errors (gfm-view-mode))
+        (ignore-errors (font-lock-ensure)))
+      ;; Drop the markup that the view mode merely hides.
+      (let ((pos (point-min)) parts)
+        (while (< pos (point-max))
+          (let ((next (next-single-char-property-change pos 'invisible)))
+            (unless (invisible-p pos) (push (buffer-substring pos next) parts))
+            (setq pos next)))
+        (string-trim (apply #'concat (nreverse parts)))))))
+
+(defun fate-lsp-hover-eldoc (callback &rest _)
+  "ElDoc function showing what servers say about the thing at point."
+  (when (fate-lsp--feature-p "hover")
+    (fate-lsp--request "hover"
+                       (lambda (text _failure)
+                         (when text (funcall callback (fate-lsp--render-markdown text))))
+                       :start (fate-lsp--pos (point)))
+    t))
+
+(defun fate-lsp-signature-eldoc (callback &rest _)
+  "ElDoc function showing the signature of the call around point."
+  (when (fate-lsp--feature-p "signature-help")
+    (fate-lsp--request
+     "signature-help"
+     (lambda (sig _failure)
+       (when-let* ((label (plist-get sig :label)))
+         (setq label (copy-sequence label))
+         (pcase (plist-get sig :param)
+           (`(,from ,to)
+            (add-face-text-property from (min to (length label))
+                                    'eldoc-highlight-function-argument nil label)))
+         (funcall callback label :echo label)))
+     :start (fate-lsp--pos (point)))
+    t))
+
+;;;; Navigation (Xref) and symbols (Imenu)
+
+(defun fate-lsp-xref-backend ()
+  (and (fate-lsp--feature-p "definition") 'fate-lsp))
+
+(defun fate-lsp--xrefs (places &optional summary)
+  (mapcar (lambda (place)
+            (xref-make (let ((text (funcall (or summary (lambda (p) (plist-get p :text))) place)))
+                         (if (string-empty-p text) (plist-get place :path) text))
+                       (xref-make-file-location (plist-get place :path)
+                                                (1+ (plist-get place :line))
+                                                (plist-get place :chars))))
+          places))
+
+;; The server works from the position, not the name, so the identifier is a dummy.
+(cl-defmethod xref-backend-identifier-at-point ((_backend (eql fate-lsp)))
+  (propertize (or (thing-at-point 'symbol t) "symbol at point") 'fate-lsp-at-point t))
+
+(cl-defmethod xref-backend-identifier-completion-table ((_backend (eql fate-lsp))) nil)
+
+(cl-defmethod xref-backend-definitions ((_backend (eql fate-lsp)) _identifier)
+  (fate-lsp--xrefs (fate-lsp--request-sync fate-lsp--xref-kind :start (fate-lsp--pos (point)))))
+
+(cl-defmethod xref-backend-references ((_backend (eql fate-lsp)) _identifier)
+  (fate-lsp--xrefs (fate-lsp--request-sync "references" :start (fate-lsp--pos (point)))))
+
+(cl-defmethod xref-backend-apropos ((_backend (eql fate-lsp)) pattern)
+  (fate-lsp--xrefs (fate-lsp--request-sync "workspace-symbol" :args (list :query pattern))
+                   (lambda (place)
+                     (if-let* ((container (plist-get place :container)))
+                         (format "%s (%s)" (plist-get place :name) container)
+                       (plist-get place :name)))))
+
+(defun fate-lsp--find (kind)
+  (unless (fate-lsp--feature-p kind) (user-error "No server provides %s here" kind))
+  (let ((fate-lsp--xref-kind kind))
+    (xref-find-definitions (xref-backend-identifier-at-point 'fate-lsp))))
+
+(defun fate-lsp-find-implementation ()
+  "Find implementations of the symbol at point."
+  (interactive)
+  (fate-lsp--find "implementation"))
+
+(defun fate-lsp-find-type-definition ()
+  "Find the definition of the type of the symbol at point."
+  (interactive)
+  (fate-lsp--find "type-definition"))
+
+(defun fate-lsp-find-declaration ()
+  "Find the declaration of the symbol at point."
+  (interactive)
+  (fate-lsp--find "declaration"))
+
+(defun fate-lsp-imenu ()
+  "Imenu index from the server's document symbols."
+  (if (not (fate-lsp--feature-p "document-symbol"))
+      (and fate-lsp--imenu-fallback (funcall fate-lsp--imenu-fallback))
+    (cl-labels ((convert (symbol)
+                  (let ((name (plist-get symbol :name))
+                        (pos (fate-lsp--point (plist-get symbol :pos)))
+                        (children (plist-get symbol :children)))
+                    (if children
+                        `(,name (,name . ,pos) ,@(mapcar #'convert children))
+                      (cons name pos)))))
+      (mapcar #'convert (fate-lsp--request-sync "document-symbol")))))
+
+;;;; Inlay hints
+
+(defun fate-lsp--inlay-refresh ()
+  "Ask for the hints of the visible text if they may be out of date."
+  (when (and (bound-and-true-p fate-lsp-inlay-hints-mode)
+             (fate-lsp--feature-p "inlay-hint")
+             (eq (current-buffer) (window-buffer)))
+    (let* ((beg (window-start)) (end (window-end nil t))
+           (state (list (buffer-chars-modified-tick) beg end fate-lsp--inlay-epoch)))
+      (unless (equal state fate-lsp--inlay-state)
+        (fate-lsp--request
+         "inlay-hint"
+         (lambda (hints failure)
+           (unless failure
+             (setq fate-lsp--inlay-state state)
+             (remove-overlays nil nil 'fate-lsp-inlay t)
+             (dolist (hint hints)
+               (let* ((pos (fate-lsp--point (plist-get hint :pos)))
+                      (overlay (make-overlay pos pos)))
+                 (overlay-put overlay 'fate-lsp-inlay t)
+                 (overlay-put overlay 'before-string
+                              (propertize (concat (and (plist-get hint :left) " ")
+                                                  (plist-get hint :text)
+                                                  (and (plist-get hint :right) " "))
+                                          'face 'fate-lsp-inlay-hint 'cursor t))))))
+         :start (fate-lsp--pos beg) :end (fate-lsp--pos end))))))
+
+(define-minor-mode fate-lsp-inlay-hints-mode
+  "Show the inlay hints of the visible text, refreshed when Emacs is idle."
+  :lighter nil
+  (remove-overlays nil nil 'fate-lsp-inlay t)
+  (setq fate-lsp--inlay-state nil)
+  (when (and fate-lsp-inlay-hints-mode (not fate-lsp--inlay-timer))
+    (setq fate-lsp--inlay-timer (run-with-idle-timer 0.3 t #'fate-lsp--inlay-refresh))))
+
 ;;;; Mode
 
 (defun fate-lsp--mode-line ()
@@ -373,11 +752,17 @@ Also the recovery path whenever an edit cannot be described incrementally."
                  (after-revert-hook . fate-lsp--open)
                  (kill-buffer-hook . fate-lsp--close)
                  (completion-at-point-functions . fate-lsp-completion-at-point)
+                 (eldoc-documentation-functions . fate-lsp-signature-eldoc)
+                 (eldoc-documentation-functions . fate-lsp-hover-eldoc)
+                 (xref-backend-functions . fate-lsp-xref-backend)
                  (flymake-diagnostic-functions . fate-lsp-flymake))))
     (cond
      ((not fate-lsp-mode)
       (pcase-dolist (`(,hook . ,fn) hooks) (remove-hook hook fn t))
       (fate-lsp--close)
+      (fate-lsp-inlay-hints-mode -1)
+      (when (eq imenu-create-index-function #'fate-lsp-imenu)
+        (setq-local imenu-create-index-function fate-lsp--imenu-fallback))
       (when (eq (bound-and-true-p flycheck-checker) 'fate-lsp)
         (kill-local-variable 'flycheck-checker))
       (setq fate-lsp--diagnostics nil fate-lsp--info nil)
@@ -389,6 +774,9 @@ Also the recovery path whenever an edit cannot be described incrementally."
       (setq fate-lsp--path (expand-file-name buffer-file-name))
       (puthash fate-lsp--path (current-buffer) fate-lsp--buffers)
       (pcase-dolist (`(,hook . ,fn) hooks) (add-hook hook fn nil t))
+      (unless (eq imenu-create-index-function #'fate-lsp-imenu)
+        (setq fate-lsp--imenu-fallback imenu-create-index-function)
+        (setq-local imenu-create-index-function #'fate-lsp-imenu))
       (if (process-live-p fate-lsp--process) (fate-lsp--open) (fate-lsp--ensure))
       (cond ((fate-lsp--use-flycheck-p)
              (require 'flycheck)

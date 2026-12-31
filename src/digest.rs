@@ -35,6 +35,13 @@ impl<'a> Texts<'a> {
         text.map(|l| l.trim_end_matches(['\n', '\r']).to_string())
     }
 
+    /// Like `pos`, plus the column in characters, which is what xref wants.
+    pub fn place(&mut self, path: &str, position: &Value, utf8: bool) -> Value {
+        let ((line, col), text) = self.pos(path, position, utf8);
+        let chars = text.get(..col as usize).map_or(0, |before| before.chars().count());
+        json!({"path": path, "line": line, "col": col, "chars": chars, "text": text.trim()})
+    }
+
     /// An LSP position in `path` as an editor position, plus that line's text.
     pub fn pos(&mut self, path: &str, position: &Value, utf8: bool) -> (Pos, String) {
         let line = position["line"].as_u64().unwrap_or(0) as u32;
@@ -94,9 +101,9 @@ pub fn locations(texts: &mut Texts, parts: &[(Value, bool)]) -> Value {
                 (&item["uri"], &item["range"])
             };
             let Some(path) = path_of(uri) else { continue };
-            let ((line, col), text) = texts.pos(&path, &range["start"], *utf8);
-            if seen.insert((path.clone(), line, col)) {
-                out.push(json!({"path": path, "line": line, "col": col, "text": text.trim()}));
+            let place = texts.place(&path, &range["start"], *utf8);
+            if seen.insert((path, place["line"].as_u64(), place["col"].as_u64())) {
+                out.push(place);
             }
         }
     }

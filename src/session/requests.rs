@@ -217,8 +217,10 @@ impl Session {
                 for (_, result, utf8) in &parts {
                     for symbol in result.as_array().into_iter().flatten() {
                         let Some(path) = digest::path_of(&symbol["location"]["uri"]) else { continue };
-                        let ((line, col), _) = texts.pos(&path, &symbol["location"]["range"]["start"], *utf8);
-                        out.push(json!({"name": symbol["name"], "kind": symbol["kind"], "container": symbol["containerName"], "path": path, "line": line, "col": col}));
+                        let mut place = texts.place(&path, &symbol["location"]["range"]["start"], *utf8);
+                        place["name"] = symbol["name"].clone();
+                        place["container"] = symbol["containerName"].clone();
+                        out.push(place);
                     }
                 }
                 Value::Array(out)

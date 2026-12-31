@@ -7,15 +7,19 @@
 # Feature names are the ones `M-x fate-lsp-describe` lists.
 
 [server.rust-analyzer]
+roots = ["Cargo.toml"]
+root = "outermost"
 vscode-extension = "rust-lang.rust-analyzer"
 command = "rust-analyzer"
 
 [server.pyright]
+roots = ["pyproject.toml", "pyrightconfig.json", "setup.py"]
 vscode-extension = "ms-pyright.pyright"
 command = "pyright-langserver"
 args = ["--stdio"]
 
 [server.ruff]
+roots = ["pyproject.toml", "pyrightconfig.json", "setup.py"]
 vscode-extension = "charliermarsh.ruff"
 command = "ruff"
 args = ["server"]
@@ -25,15 +29,20 @@ vscode-extension = "llvm-vs-code-extensions.vscode-clangd"
 command = "clangd"
 
 [server.gopls]
+roots = ["go.work", "go.mod"]
 vscode-extension = "golang.go"
 command = "gopls"
 
 [server.typescript-language-server]
+roots = ["package.json"]
+root = "outermost"
 vscode-extension = "vscode.typescript-language-features"
 command = "typescript-language-server"
 args = ["--stdio"]
 
 [server.eslint]
+roots = ["package.json"]
+root = "outermost"
 vscode-extension = "dbaeumer.vscode-eslint"
 command = "vscode-eslint-language-server"
 args = ["--stdio"]
@@ -73,71 +82,59 @@ less = { validate = true }
 [[language]]
 name = "rust"
 extensions = ["rs"]
-roots = ["Cargo.lock", "Cargo.toml"]
 servers = ["rust-analyzer"]
 
 [[language]]
 name = "python"
 extensions = ["py", "pyi"]
-roots = ["pyproject.toml", "setup.py", "requirements.txt"]
 servers = ["pyright", "ruff"]
 
 [[language]]
 name = "c"
 extensions = ["c", "h"]
-roots = ["compile_commands.json"]
 servers = ["clangd"]
 
 [[language]]
 name = "cpp"
 extensions = ["cc", "cpp", "cxx", "hh", "hpp"]
-roots = ["compile_commands.json"]
 servers = ["clangd"]
 
 [[language]]
 name = "go"
 extensions = ["go"]
-roots = ["go.work", "go.mod"]
 servers = ["gopls"]
 
 [[language]]
 name = "typescript"
 extensions = ["ts", "mts", "cts"]
-roots = ["tsconfig.json", "package.json"]
 servers = ["typescript-language-server", { name = "eslint", only = ["diagnostics", "code-action"] }]
 
 [[language]]
 name = "typescriptreact"
 extensions = ["tsx"]
-roots = ["tsconfig.json", "package.json"]
 servers = ["typescript-language-server", { name = "eslint", only = ["diagnostics", "code-action"] }]
 
 [[language]]
 name = "javascript"
 extensions = ["js", "mjs", "cjs"]
-roots = ["package.json"]
 servers = ["typescript-language-server", { name = "eslint", only = ["diagnostics", "code-action"] }]
 
 [[language]]
 name = "javascriptreact"
 extensions = ["jsx"]
-roots = ["package.json"]
 servers = ["typescript-language-server", { name = "eslint", only = ["diagnostics", "code-action"] }]
 
 [[language]]
 name = "css"
 extensions = ["css"]
-roots = ["package.json"]
 servers = ["css"]
 
 [[language]]
 name = "scss"
 extensions = ["scss"]
-roots = ["package.json"]
 servers = ["css"]
 
 [[language]]
 name = "less"
 extensions = ["less"]
-roots = ["package.json"]
 servers = ["css"]

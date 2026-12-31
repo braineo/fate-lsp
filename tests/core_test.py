@@ -34,9 +34,12 @@ class Core(unittest.TestCase):
         fake = os.path.join(HERE, "fake_server.py")
         with open(config, "w") as f:
             for name, encoding in (("one", "utf-8"), ("two", "utf-16")):
-                f.write('[server.%s]\nvscode-extension = "vendor.%s"\ncommand = "%s"\nargs = ["%s", "%s", "%s", "%s"]\n' % (name, name, sys.executable, fake, name, encoding, self.log))
+                f.write('[server.%s]\nroots = ["%s.marker"]\nroot = "%s"\n' % (name, name, "nearest" if name == "one" else "outermost"))
+                f.write('vscode-extension = "vendor.%s"\ncommand = "%s"\nargs = ["%s", "%s", "%s", "%s"]\n' % (name, sys.executable, fake, name, encoding, self.log))
                 f.write('[server.%s.settings]\n"py.base" = "default of %s"\n"py.mode" = "default"\nroot = "${root}"\n' % (name, name))
+            f.write('[server.three]\ncommand = "%s"\nargs = ["%s", "three", "utf-8", "%s"]\nroots = ["three.config"]\nrequires-root = true\n' % (sys.executable, fake, self.log))
             f.write('[[language]]\nname = "fake"\nextensions = ["fake"]\nservers = ["one", "two"]\n')
+            f.write('[[language]]\nname = "needy"\nextensions = ["needy"]\nservers = ["three", "one"]\n')
         self.user_settings = os.path.join(self.dir, "xdg/fate-lsp/settings.json")
         os.makedirs(os.path.dirname(self.user_settings))
         self.core = subprocess.Popen([CORE, "--config", config], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1,
@@ -45,11 +48,12 @@ class Core(unittest.TestCase):
         threading.Thread(target=lambda: [self.inbox.append(json.loads(line)) for line in self.core.stdout], daemon=True).start()
         self.open(self.path, TEXT)
 
-    def open(self, path, text, **extra):
+    def open(self, path, text, servers=2, **extra):
         self.path, self.version = path, 0
+        del self.inbox[:]  # a buffer message from an earlier open of this path is not news
         self.send(m="open", path=path, text=text, **extra)
-        ready = self.wait(lambda m: m["m"] == "buffer" and [s["state"] for s in m["servers"]] == ["ready", "ready"] and "hover" in m["features"])
-        self.assertTrue(ready, "both servers ready")
+        ready = self.wait(lambda m: m["m"] == "buffer" and m["path"] == path and [s["state"] for s in m["servers"]] == ["ready"] * servers and "hover" in m["features"])
+        self.assertTrue(ready, "servers ready")
 
     def tearDown(self):
         if self.core.poll() is None:
@@ -211,6 +215,64 @@ class Core(unittest.TestCase):
         answer = self.ask("hover", [0, 1])["value"].split("\n\n---\n\n")[0]
         self.change([0, 0], [1, 0], "")
         return json.loads(answer)
+
+    def describe(self, path):
+        self.send(m="describe", path=path)
+        return self.wait(lambda m: m["m"] == "describe" and m["path"] == path)["text"]
+
+    def test_each_server_has_its_own_root(self):
+        deep = os.path.join(self.dir, "pkg/deep")
+        os.makedirs(deep)
+        for marker in ("pkg/one.marker", "pkg/deep/one.marker", "pkg/two.marker", "pkg/deep/two.marker"):
+            write(os.path.join(self.dir, marker))
+        # Markers above the repository are never looked at.
+        for marker in ("one.marker", "two.marker"):
+            write(os.path.join(os.path.dirname(self.dir), marker))
+        self.addCleanup(lambda: [os.remove(os.path.join(os.path.dirname(self.dir), m)) for m in ("one.marker", "two.marker")])
+        file = os.path.join(deep, "x.fake")
+        write(file, "x\n")
+        self.open(file, "x\n")
+        report = self.describe(file)
+        self.assertIn("server one   state: ready   root: %s " % deep, report)
+        self.assertIn("root chosen by: nearest one.marker", report)
+        self.assertIn("server two   state: ready   root: %s " % os.path.join(self.dir, "pkg"), report)
+        self.assertIn("root chosen by: outermost two.marker", report)
+        # Settings are read from the repository down, whatever the server's root.
+        os.makedirs(os.path.join(self.dir, ".vscode"))
+        write(os.path.join(self.dir, ".vscode/settings.json"), '{"py.mode": "repo"}')
+        self.assertEqual(self.config("py.mode root"), ["repo", deep])
+        # A change to that file, above the servers' roots, reaches them unasked.
+        before = len(self.logged("workspace/didChangeConfiguration", "one"))
+        write(os.path.join(self.dir, ".vscode/settings.json"), '{"py.mode": "changed outside"}')
+        deadline = time.time() + 3
+        while len(self.logged("workspace/didChangeConfiguration", "one")) == before and time.time() < deadline:
+            time.sleep(0.05)
+        self.assertGreater(len(self.logged("workspace/didChangeConfiguration", "one")), before)
+        # The first buffer, at the top, has no marker: the repository root.
+        report = self.describe(os.path.join(self.dir, "a.fake"))
+        self.assertIn("root chosen by: repository root, no one.marker found", report)
+        # Roots pinned in Emacs win; a server's own pin first.
+        pkg = os.path.join(self.dir, "pkg")
+        self.open(file, "x\n", **{"roots": [pkg], "server-roots": {"two": deep}})
+        report = self.describe(file)
+        self.assertIn("server one   state: ready   root: %s " % pkg, report)
+        self.assertIn("root chosen by: pinned in .dir-locals.el", report)
+        self.assertIn("server two   state: ready   root: %s " % deep, report)
+        self.assertIn("root chosen by: pinned for two in .dir-locals.el", report)
+
+    def test_server_that_needs_its_config_file(self):
+        file = os.path.join(self.dir, "pkg/n.needy")
+        os.makedirs(os.path.dirname(file))
+        write(file, "x\n")
+        self.open(file, "x\n", servers=1)
+        report = self.describe(file)
+        self.assertIn("server three   NOT STARTED: needs one of three.config", report)
+        self.assertIn("server one   state: ready", report)
+        self.assertEqual(self.logged("initialize", "three", timeout=0.3), [])
+        # With the file it starts, rooted where the file is.
+        write(os.path.join(self.dir, "pkg/three.config"))
+        self.open(file, "x\n")
+        self.assertIn("server three   state: ready   root: %s " % os.path.dirname(file), self.describe(file))
 
     def test_settings_layers_per_file(self):
         sub = os.path.join(self.dir, "pkg", "b.fake")

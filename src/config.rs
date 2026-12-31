@@ -6,6 +6,25 @@ use serde::Deserialize;
 
 use crate::caps::{DIAGNOSTICS, FEATURES, PULL_DIAGNOSTICS};
 
+#[derive(Deserialize, Clone, Copy, Debug, Default, PartialEq)]
+#[serde(rename_all = "kebab-case")]
+pub enum RootChoice {
+    #[default]
+    Nearest,
+    Outermost,
+}
+
+/// Roots the user pinned in Emacs, as absolute paths.
+#[derive(Deserialize, Clone, Debug, Default)]
+pub struct Pins {
+    /// Directories that are roots for every server.
+    #[serde(default)]
+    pub roots: Vec<PathBuf>,
+    /// Server name -> its root.
+    #[serde(default, rename = "server-roots")]
+    pub server_roots: HashMap<String, PathBuf>,
+}
+
 #[derive(Deserialize, Clone, Debug)]
 pub struct ServerConfig {
     pub command: String,
@@ -16,6 +35,18 @@ pub struct ServerConfig {
     /// "${null}" becomes JSON null.
     #[serde(default)]
     pub settings: serde_json::Value,
+    /// Files that mark this server's project root, searched from the file
+    /// up to the repository root.
+    #[serde(default)]
+    pub roots: Vec<String>,
+    /// Which directory with a marker is the root: "nearest" to the file
+    /// (the default) or "outermost".
+    #[serde(default)]
+    pub root: RootChoice,
+    /// Do not start without a marker file (for servers that are useless
+    /// without their own configuration).
+    #[serde(default, rename = "requires-root")]
+    pub requires_root: bool,
     /// The VS Code extension that ships this server, so that a project's
     /// `editor.defaultFormatter` can be recognised.
     #[serde(default, rename = "vscode-extension")]
@@ -104,8 +135,6 @@ impl ServerRef {
 pub struct Language {
     pub name: String,
     pub extensions: Vec<String>,
-    #[serde(default)]
-    pub roots: Vec<String>,
     pub servers: Vec<ServerRef>,
 }
 
@@ -154,20 +183,89 @@ impl Config {
 
 /// Nearest ancestor holding one of the language's root markers, else the
 /// nearest `.git`, else the file's own directory.
-pub fn find_root(lang: &Language, file: &Path) -> PathBuf {
+/// The repository `path` is in: the nearest directory upward holding `.git`,
+/// as a directory or as a file (a submodule is its own repository).
+pub fn repository(path: &Path) -> Option<&Path> {
+    path.ancestors().find(|d| d.join(".git").exists())
+}
+
+/// The project root of server `name` for `file`, and why it was chosen.
+/// `Err` when the server needs its marker file and there is none.
+pub fn find_root(name: &str, server: &ServerConfig, file: &Path, pins: &Pins) -> Result<(PathBuf, String), String> {
     let dir = file.parent().unwrap_or(Path::new("/"));
-    let has = |d: &Path, names: &[String]| names.iter().any(|n| d.join(n).exists());
-    let git = [".git".to_string()];
-    dir.ancestors()
-        .find(|d| has(d, &lang.roots))
-        .or_else(|| dir.ancestors().find(|d| has(d, &git)))
-        .unwrap_or(dir)
-        .to_path_buf()
+    let repo = repository(dir);
+    // A pinned root that contains the file wins; the deepest one if several do.
+    if let Some(pin) = pins.server_roots.get(name).filter(|p| dir.starts_with(p)) {
+        return Ok((pin.clone(), format!("pinned for {name} in .dir-locals.el")));
+    }
+    if let Some(pin) = pins.roots.iter().filter(|p| dir.starts_with(p)).max_by_key(|p| p.components().count()) {
+        return Ok((pin.clone(), "pinned in .dir-locals.el".to_string()));
+    }
+    // Nothing above the repository is looked at.
+    let marked = |d: &Path| server.roots.iter().any(|n| d.join(n).exists());
+    let marker = |d: &Path| server.roots.iter().find(|n| d.join(n).exists()).cloned().unwrap_or_default();
+    let within: Vec<&Path> = dir.ancestors().take_while(|d| repo.is_none_or(|r| d.starts_with(r))).collect();
+    let found = match (server.root, repo) {
+        (RootChoice::Outermost, Some(_)) => within.iter().rev().copied().find(|d| marked(d)).map(|d| (d, "outermost")),
+        // ponytail: outside a repository there is no upper bound, so the
+        // outermost marker could be anywhere up to /; the nearest is used.
+        _ => within.iter().copied().find(|d| marked(d)).map(|d| (d, "nearest")),
+    };
+    match (found, repo) {
+        (Some((d, which)), _) => Ok((d.to_path_buf(), format!("{which} {}", marker(d)))),
+        (None, _) if server.requires_root => Err(format!("needs one of {} between the file and the repository root", server.roots.join(", "))),
+        (None, Some(repo)) if server.roots.is_empty() => Ok((repo.to_path_buf(), "repository root".to_string())),
+        (None, Some(repo)) => Ok((repo.to_path_buf(), format!("repository root, no {} found", server.roots.join(" or ")))),
+        (None, None) => Ok((dir.to_path_buf(), "the file's directory, not in a repository".to_string())),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn roots() {
+        let top = std::env::temp_dir().join(format!("fate-lsp-roots-{}", std::process::id()));
+        let mk = |p: &str| {
+            let path = top.join(p);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, "").unwrap();
+        };
+        // A marker above the repository, a repository with a Go module in a
+        // subfolder, nested packages, and a submodule (.git is a file).
+        for p in ["go.mod", "package.json", "repo/.git/HEAD", "repo/go/go.mod", "repo/go/cmd/main.go", "repo/package.json",
+                  "repo/web/package.json", "repo/web/src/a.ts", "repo/c/x.c", "repo/sub/.git", "repo/sub/lib/y.go", "loose/z.go"] {
+            mk(p);
+        }
+        let server = |roots: &[&str], root: &str, required: bool| -> ServerConfig {
+            toml::from_str(&format!("command = \"x\"\nroots = {roots:?}\nroot = \"{root}\"\nrequires-root = {required}")).unwrap()
+        };
+        let none = Pins::default();
+        let root = |cfg: &ServerConfig, file: &str, pins: &Pins| find_root("s", cfg, &top.join(file), pins).map(|(p, why)| (p.strip_prefix(&top).unwrap().to_str().unwrap().to_string(), why));
+        let ok = |p: &str, why: &str| Ok((p.to_string(), why.to_string()));
+
+        let go = server(&["go.work", "go.mod"], "nearest", false);
+        assert_eq!(root(&go, "repo/go/cmd/main.go", &none), ok("repo/go", "nearest go.mod"));
+        // The submodule is its own repository: the go.mod above it is not seen.
+        assert_eq!(root(&go, "repo/sub/lib/y.go", &none), ok("repo/sub", "repository root, no go.work or go.mod found"));
+        let ts = server(&["package.json"], "outermost", false);
+        // Outermost inside the repository, never the one above it.
+        assert_eq!(root(&ts, "repo/web/src/a.ts", &none), ok("repo", "outermost package.json"));
+        assert_eq!(root(&server(&["package.json"], "nearest", false), "repo/web/src/a.ts", &none), ok("repo/web", "nearest package.json"));
+        assert_eq!(root(&server(&[], "nearest", false), "repo/c/x.c", &none), ok("repo", "repository root"));
+        // A server that needs its own file does not start without it.
+        assert!(root(&server(&["tailwind.config.js"], "nearest", true), "repo/web/src/a.ts", &none).unwrap_err().contains("tailwind.config.js"));
+        // Outside a repository: the nearest marker, else the file's directory.
+        assert_eq!(root(&server(&["go.mod"], "outermost", false), "loose/z.go", &none), ok("", "nearest go.mod"));
+        assert_eq!(root(&server(&["nothing"], "nearest", false), "loose/z.go", &none), ok("loose", "the file's directory, not in a repository"));
+        // Pins win, a server's own pin first; a pin elsewhere does not apply.
+        let pins = Pins { roots: vec![top.join("repo/web"), top.join("repo/go")], server_roots: HashMap::from([("s".to_string(), top.join("repo/web/src"))]) };
+        assert_eq!(root(&ts, "repo/web/src/a.ts", &pins), ok("repo/web/src", "pinned for s in .dir-locals.el"));
+        assert_eq!(find_root("other", &ts, &top.join("repo/web/src/a.ts"), &pins).unwrap().1, "pinned in .dir-locals.el");
+        assert_eq!(root(&ts, "repo/c/x.c", &pins), ok("repo", "outermost package.json"));
+        std::fs::remove_dir_all(&top).unwrap();
+    }
 
     #[test]
     fn placeholders_expand_per_root() {

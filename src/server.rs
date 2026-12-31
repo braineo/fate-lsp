@@ -42,7 +42,6 @@ pub enum Pending {
 }
 
 pub struct Server {
-    pub id: usize,
     pub name: String,
     pub root: PathBuf,
     pub config: ServerConfig,
@@ -54,6 +53,8 @@ pub struct Server {
     /// Recent stderr and window/logMessage lines, kept out of Emacs.
     pub log: VecDeque<String>,
     pub restarts: u32,
+    /// Why `root` is this server's root, for the report.
+    pub root_why: String,
     /// When this server last died unexpectedly, oldest first.
     pub crashes: Vec<std::time::Instant>,
     /// File changes this server registered to hear about.
@@ -144,7 +145,6 @@ impl Server {
         });
 
         let mut server = Server {
-            id,
             name: name.to_string(),
             root,
             config,
@@ -154,6 +154,7 @@ impl Server {
             pending: HashMap::new(),
             log: VecDeque::new(),
             restarts: 0,
+            root_why: String::new(),
             crashes: vec![],
             interests: vec![],
             next_id: 0,

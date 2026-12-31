@@ -5,7 +5,7 @@
 //! Three layers are merged per file, later ones winning:
 //!   1. the `settings` of the server definition
 //!   2. the user file, `$XDG_CONFIG_HOME/fate-lsp/settings.json`
-//!   3. `.vscode/settings.json`, from the project root down to the file
+//!   3. `.vscode/settings.json`, from the repository root down to the file
 //! The core only reads these files.
 
 use std::collections::HashMap;
@@ -154,11 +154,11 @@ impl Files {
     /// The file layers that apply to `file` (or to the root itself) in a
     /// project at `root`, in merge order. Broken files are reported in `errors`.
     pub fn layers(&mut self, root: &Path, file: Option<&Path>, errors: &mut Vec<String>) -> Vec<Layer> {
-        // Directories from the root down to the file's own.
-        let mut dirs: Vec<&Path> = file.and_then(Path::parent).into_iter().flat_map(Path::ancestors).take_while(|d| d.starts_with(root)).collect();
-        if dirs.is_empty() {
-            dirs.push(root);
-        }
+        // Directories from the repository (or, outside one, the server's
+        // root) down to the file's own; without a file, down to the root.
+        let leaf = file.and_then(Path::parent).filter(|d| d.starts_with(root)).unwrap_or(root);
+        let top = crate::config::repository(leaf).filter(|repo| leaf.starts_with(repo)).unwrap_or(root);
+        let mut dirs: Vec<&Path> = leaf.ancestors().take_while(|d| d.starts_with(top)).collect();
         dirs.reverse();
         let candidates = user_file().into_iter().chain(dirs.iter().map(|d| d.join(VSCODE_FILE)));
         let mut layers = vec![];

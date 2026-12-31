@@ -76,6 +76,40 @@ pub fn watch(root: PathBuf, events: UnboundedSender<Event>) {
     });
 }
 
+/// Watch `.vscode/settings.json` in each of `dirs`, whether or not the
+/// folder exists yet. The project watcher does not cover these: hidden
+/// folders are skipped there, and a repository's settings can sit above a
+/// server's root.
+pub fn watch_settings(dirs: Vec<PathBuf>, events: UnboundedSender<Event>) {
+    std::thread::spawn(move || {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let Ok(mut watcher) = notify::recommended_watcher(tx) else { return };
+        for dir in &dirs {
+            let _ = watcher.watch(dir, RecursiveMode::NonRecursive);
+            let _ = watcher.watch(&dir.join(".vscode"), RecursiveMode::NonRecursive);
+        }
+        for event in rx.into_iter().flatten() {
+            if matches!(event.kind, EventKind::Access(_)) {
+                continue;
+            }
+            for path in event.paths {
+                let settings = if path.ends_with(".vscode") {
+                    // The folder appeared (or went): its file counts as changed.
+                    let _ = watcher.watch(&path, RecursiveMode::NonRecursive);
+                    path.join("settings.json")
+                } else if path.ends_with(".vscode/settings.json") {
+                    path
+                } else {
+                    continue;
+                };
+                if events.send(Event::Files(vec![(settings, CHANGED)])).is_err() {
+                    return;
+                }
+            }
+        }
+    });
+}
+
 /// What one server asked to hear about: (matcher, WatchKind bits).
 pub type Interests = Vec<(GlobMatcher, u64)>;
 

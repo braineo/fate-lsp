@@ -182,6 +182,28 @@
     (should (equal (seq-take eldoc-documentation-functions 2)
                    '(fate-lsp-signature-eldoc fate-lsp-hover-eldoc)))))
 
+(ert-deftest fake-roots-pinned-in-dir-locals ()
+  (let ((file (concat fake-dir "sub/deep/e.fake")) (locals (concat fake-dir ".dir-locals.el"))
+        (enable-local-variables :all))
+    (make-directory (file-name-directory file) t)
+    (write-region "text\n" nil file nil 'silent)
+    (write-region "((nil . ((fate-lsp-roots . (\"sub\")) (fate-lsp-server-roots . ((\"fake\" . \"sub/deep\"))))))" nil locals nil 'silent)
+    (unwind-protect
+        (with-current-buffer (find-file-noselect file)
+          (unwind-protect
+              (progn
+                (should (equal fate-lsp-roots '("sub")))
+                (fate-lsp-mode 1)
+                (fate-lsp-describe)
+                (should (fake-wait (lambda () (get-buffer "*fate-lsp*"))))
+                (with-current-buffer "*fate-lsp*"
+                  (should (string-match-p (format "server fake .* root: %s " (regexp-quote (directory-file-name (file-name-directory file))))
+                                          (buffer-string)))
+                  (should (string-match-p "root chosen by: pinned for fake in \\.dir-locals\\.el" (buffer-string)))))
+            (kill-buffer)))
+      (when (get-buffer "*fate-lsp*") (kill-buffer "*fate-lsp*"))
+      (delete-file locals))))
+
 (ert-deftest fake-settings-from-files ()
   (let ((settings (concat fake-dir ".vscode/settings.json")))
     (make-directory (file-name-directory settings) t)

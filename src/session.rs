@@ -130,7 +130,7 @@ impl Session {
 
     fn handle(&mut self, event: Event) {
         match event {
-            Event::Emacs(FromEmacs::Open { path, text }) => self.open(path, text),
+            Event::Emacs(FromEmacs::Open { path, text, pins }) => self.open(path, text, pins),
             Event::Emacs(FromEmacs::SettingsChanged) => self.settings_changed(),
             Event::Emacs(FromEmacs::Change { path, version, start, end, text }) => self.change(&path, version, start, end, &text),
             Event::Emacs(FromEmacs::Close { path }) => self.close(&path),
@@ -213,25 +213,34 @@ impl Session {
 
     // ---- documents
 
-    fn open(&mut self, path: String, text: String) {
+    fn open(&mut self, path: String, text: String, pins: crate::config::Pins) {
         self.close(&path);
         let file = Path::new(&path);
         let (Some(lang), Ok(uri)) = (self.config.language_for(file).cloned(), Url::from_file_path(file)) else {
             self.send(ToEmacs::Buffer { path, servers: vec![], features: vec![], triggers: vec![] });
             return;
         };
-        let root = find_root(&lang, file);
         let mut servers = vec![];
         let mut filters = HashMap::new();
         let mut unavailable: Vec<(String, String)> = vec![];
         for server_ref in &lang.servers {
             let name = &server_ref.name().to_string();
-            filters.insert(self.servers.iter().position(|s| &s.name == name && s.root == root).unwrap_or(self.servers.len()), server_ref.clone());
-            if let Some(server) = self.servers.iter().find(|s| &s.name == name && s.root == root && s.state != State::Exited) {
-                servers.push(server.id);
-            } else if let Some(config) = self.config.servers.get(name).cloned() {
-                let id = self.servers.iter().position(|s| &s.name == name && s.root == root).unwrap_or(self.servers.len());
-                match Server::spawn(id, name, root.clone(), config, self.events.clone()) {
+            let Some(config) = self.config.servers.get(name).cloned() else {
+                unavailable.push((name.clone(), "not defined in the configuration".to_string()));
+                continue;
+            };
+            // Each server has its own idea of where the project starts.
+            let (root, why) = match find_root(name, &config, file, &pins) {
+                Ok(found) => found,
+                Err(reason) => {
+                    unavailable.push((name.clone(), reason));
+                    continue;
+                }
+            };
+            let id = self.servers.iter().position(|s| &s.name == name && s.root == root).unwrap_or(self.servers.len());
+            filters.insert(id, server_ref.clone());
+            if id == self.servers.len() || self.servers[id].state == State::Exited {
+                match Server::spawn(id, name, root, config, self.events.clone()) {
                     Ok(server) if id == self.servers.len() => self.servers.push(server),
                     Ok(server) => self.servers[id] = server,
                     Err(e) => {
@@ -239,10 +248,16 @@ impl Session {
                         continue;
                     }
                 }
-                servers.push(id);
-            } else {
-                unavailable.push((name.clone(), "not defined in the configuration".to_string()));
             }
+            self.servers[id].root_why = why;
+            // Settings files from the repository down to this root.
+            let root = self.servers[id].root.clone();
+            let top = crate::config::repository(&root).unwrap_or(&root);
+            let dirs: Vec<std::path::PathBuf> = root.ancestors().take_while(|d| d.starts_with(top)).filter(|d| self.watched.insert(d.join(".vscode"))).map(Path::to_path_buf).collect();
+            if !dirs.is_empty() {
+                crate::watch::watch_settings(dirs, self.events.clone());
+            }
+            servers.push(id);
         }
         let doc = Document {
             path: path.clone(),
@@ -757,6 +772,7 @@ impl Session {
             let s = &self.servers[*id];
             let encoding = if s.utf8 { "utf-8" } else { "utf-16" };
             let _ = writeln!(out, "server {}   state: {}   root: {}   positions: {encoding}   restarts: {}", s.name, s.state.name(), s.root.display(), s.restarts);
+            let _ = writeln!(out, "    root chosen by: {}", s.root_why);
         }
         for (name, reason) in &doc.unavailable {
             let _ = writeln!(out, "server {name}   NOT STARTED: {reason}");

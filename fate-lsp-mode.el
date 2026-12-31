@@ -71,6 +71,24 @@ the answer here: with Customize for all projects, or in the project's
                            (and (consp entry) (symbolp (car entry)) (stringp (cdr entry))))
                          value))))
 
+(defcustom fate-lsp-roots nil
+  "Directories that are project roots for every server, for when the
+default rule picks the wrong one.  Paths are relative to the repository
+root (the directory holding .git); set this in the repository's
+.dir-locals.el.  `fate-lsp-describe' shows each server's root and what
+chose it.  Read when a buffer is opened."
+  :type '(repeat string)
+  :safe (lambda (value) (and (listp value) (cl-every #'stringp value))))
+
+(defcustom fate-lsp-server-roots nil
+  "Project roots for single servers: an alist of (SERVER-NAME . DIRECTORY).
+Like `fate-lsp-roots', and wins over it for the server it names."
+  :type '(alist :key-type string :value-type string)
+  :safe (lambda (value)
+          (and (listp value)
+               (cl-every (lambda (entry) (and (consp entry) (stringp (car entry)) (stringp (cdr entry))))
+                         value))))
+
 (defcustom fate-lsp-format-on-save nil
   "Non-nil means format the buffer before each save."
   :type 'boolean)
@@ -280,8 +298,17 @@ The result is clamped to that line."
   "Send the whole buffer.
 Also the recovery path whenever an edit cannot be described incrementally."
   (setq fate-lsp--version 0 fate-lsp--before nil fate-lsp--completion nil)
-  (fate-lsp--send :m "open" :path fate-lsp--path
-                  :text (save-restriction (widen) (buffer-substring-no-properties (point-min) (point-max)))))
+  (let* ((base (or (locate-dominating-file default-directory ".git") default-directory))
+         (absolute (lambda (dir) (directory-file-name (file-local-name (expand-file-name dir base))))))
+    (apply #'fate-lsp--send :m "open" :path fate-lsp--path
+           :text (save-restriction (widen) (buffer-substring-no-properties (point-min) (point-max)))
+           (append
+            (when fate-lsp-roots
+              (list :roots (vconcat (mapcar absolute fate-lsp-roots))))
+            (when fate-lsp-server-roots
+              (list :server-roots (mapcan (lambda (entry)
+                                            (list (intern (concat ":" (car entry))) (funcall absolute (cdr entry))))
+                                          fate-lsp-server-roots)))))))
 
 (defun fate-lsp--before-change (beg end)
   (setq fate-lsp--before (list beg end (fate-lsp--pos beg) (fate-lsp--pos end))))

@@ -56,11 +56,11 @@ Servers and languages are defined in [languages.toml](languages.toml). Point
 [server.pyright]
 command = "basedpyright-langserver"
 args = ["--stdio"]
+roots = ["pyproject.toml"]   # see "Project roots"
 
 [[language]]
 name = "python"
 extensions = ["py", "pyi"]
-roots = ["pyproject.toml"]
 servers = ["pyright", { name = "ruff", only = ["diagnostics", "formatting"] }]
 ```
 
@@ -70,6 +70,43 @@ servers = ["pyright", { name = "ruff", only = ["diagnostics", "formatting"] }]
   why, and each server's recent log.
 - `FATE_LSP_TRACE=1`: every message to and from every server on stderr
   (buffer ` *fate-lsp stderr*`).
+
+## Project roots
+
+Each server has its own project root, found per file:
+
+1. Nothing above the repository is looked at. The repository is the nearest
+   directory upward that holds `.git`, as a directory or a file, so a
+   submodule is its own repository.
+2. A root pinned in `.dir-locals.el` that contains the file wins (below).
+3. Otherwise the server's marker files (`roots = [...]` in its definition)
+   are searched from the file up to the repository root, and the nearest
+   directory that has one is the root, or the outermost with
+   `root = "outermost"`.
+4. With no marker, the root is the repository root.
+5. A server with `requires-root = true` does not start without its marker.
+
+Outside any repository the nearest marker is used, else the file's own
+directory. One server process runs per server and root. `M-x
+fate-lsp-describe` shows each server's root and what chose it; nothing is
+ever asked.
+
+| Server | Markers | Which |
+|---|---|---|
+| rust-analyzer | `Cargo.toml` | outermost |
+| pyright, ruff | `pyproject.toml`, `pyrightconfig.json`, `setup.py` | nearest |
+| gopls | `go.work`, `go.mod` | nearest |
+| typescript-language-server, eslint | `package.json` | outermost |
+| clangd, css | none | repository root |
+
+To override, set these in the repository's `.dir-locals.el`, with paths
+relative to the repository root:
+
+    ((nil . ((fate-lsp-roots . ("services/api"))
+             (fate-lsp-server-roots . (("gopls" . "go"))))))
+
+`fate-lsp-roots` are roots for every server; `fate-lsp-server-roots` names
+one server and wins for it. Both are read when a buffer is opened.
 
 ## Settings
 
@@ -85,7 +122,7 @@ They are merged per file, later layers winning:
 
 1. `settings` in the server definition (`languages.toml`)
 2. `~/.config/fate-lsp/settings.json`, for all your projects
-3. `.vscode/settings.json`, from the project root down to the file (comments allowed)
+3. `.vscode/settings.json`, from the repository root down to the file (comments allowed)
 
 fate-lsp only reads these files. A package inside a repository can have its
 own `.vscode/settings.json`. `M-x fate-lsp-describe` lists what each server

@@ -221,7 +221,10 @@ def loaded():
 
 
 def rust(work):
-    project = os.path.join(work, "liveproject")
+    # A repository whose crate is in a subfolder.
+    repo = os.path.join(work, "repo")
+    project = os.path.join(repo, "liveproject")
+    os.makedirs(os.path.join(repo, ".git"))
     main, shapes = os.path.join(project, "src/main.rs"), os.path.join(project, "src/shapes.rs")
     write(os.path.join(project, "Cargo.toml"), '[package]\nname = "liveproject"\nversion = "0.1.0"\nedition = "2021"\n')
     write(main, MAIN)
@@ -232,6 +235,8 @@ def rust(work):
     wait("rust-analyzer ready", true("(live-ready)"), 120)
     wait("indexing starts", true("(live-busy)"), 60)
     wait("indexing ends", lambda: not true("(live-busy)")(), 180)
+    wait("the root is the crate's folder, found from the repository down", lambda: "root: %s " % project in report() and "root chosen by: outermost Cargo.toml" in report(), 0)
+    show(report(), ["server rust-analyzer", "root chosen by"])
     note("diagnostics shown by: " + ("Flycheck" if true("(live-in (bound-and-true-p flycheck-mode))")() else "Flymake"))
 
     # ---- hover and signature help, through ElDoc on idle
@@ -256,7 +261,8 @@ def rust(work):
         keys("RET")
     wait("M-? lists references in both files", lambda: all(n in (string('(live-text "*xref*")') or "") for n in ("main.rs", "shapes.rs", "Square::new(4)")))
     ev('(kill-buffer "*xref*")')
-    keys("C-M-.")
+    visit(main)
+    keys("C-x 1 C-M-.")
     answer("pattern", spell("Squar"))
     wait("C-M-. finds workspace symbols", lambda: "Square" in (string('(live-text "*xref*")') or "") or where().startswith("shapes.rs:5:"))
     show(string('(live-text "*xref*")') or "")
@@ -359,8 +365,8 @@ def rust(work):
     mark = command("fate-lsp-choose-formatter")
     answer("Format rust with", spell("rust-analyzer"))
     answer("Use rust-analyzer for", spell("this project"))
-    locals = os.path.join(project, ".dir-locals.el")
-    wait("the choice is saved in the project's .dir-locals.el", lambda: os.path.exists(locals) and "rust-analyzer" in read(locals))
+    locals = os.path.join(repo, ".dir-locals.el")
+    wait("the choice is saved in the repository's .dir-locals.el", lambda: os.path.exists(locals) and "rust-analyzer" in read(locals))
     show(read(locals) if os.path.exists(locals) else "")
     show(messages(mark), ["fate-lsp:"])
     wait("and nothing else was written", lambda: not os.path.exists(os.path.join(project, ".fate-lsp.json")) and not os.path.exists(os.path.join(work, "xdg/fate-lsp/settings.json")), 0)
@@ -388,13 +394,13 @@ def rust(work):
 
     # ---- settings, in the file VS Code uses
     before = number("(live-hints)")
-    settings = os.path.join(project, ".vscode/settings.json")
+    settings = os.path.join(repo, ".vscode/settings.json")
     os.makedirs(os.path.dirname(settings))
     visit(settings)
     ev("(live-in (insert %s))" % json.dumps('{"rust-analyzer.inlayHints.typeHints.enable": false}\n'))
     keys("C-x C-s C-x k RET")
     visit(main)
-    wait("saving .vscode/settings.json in Emacs removes type hints (%d before)" % before, lambda: 0 < before and number("(live-hints)") < before, 10)
+    wait("saving the repository's .vscode/settings.json in Emacs removes type hints (%d before)" % before, lambda: 0 < before and number("(live-hints)") < before, 10)
     note("hints now: %d" % number("(live-hints)"))
     show(report(), ["settings.json]", "formatter:"])
     write(settings, '{"rust-analyzer.inlayHints.typeHints.enable": true}\n')
@@ -435,10 +441,18 @@ def rust(work):
     command("fate-lsp-verify")
     wait("core text equals the buffer at the end", lambda: "in sync" in messages(mark))
 
+    # ---- a root pinned in .dir-locals.el
+    write(locals, '((nil . ((fate-lsp-roots . ("."))\n         (fate-lsp-formatters . ((rust-ts-mode . "rust-analyzer"))))))\n')
+    keys("C-x C-s C-x C-v RET")
+    time.sleep(1)
+    keys("M-x fate-lsp-mode RET")
+    wait("a root pinned in .dir-locals.el wins, with no question asked", lambda: not string("(live-prompt)") and "root: %s " % repo in report() and "root chosen by: pinned in .dir-locals.el" in report(), 20)
+    show(report(), ["server rust-analyzer", "root chosen by"])
+
 
 def servers_ready(what, seconds=120):
     wait(what, true("(live-ready)"), seconds)
-    show(report(), ["server "])
+    show(report(), ["server ", "root chosen by"])
 
 
 def discard():

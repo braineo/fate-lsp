@@ -10,7 +10,13 @@ pub type Pos = (u32, u32);
 #[derive(Deserialize, Debug)]
 #[serde(tag = "m", rename_all = "kebab-case")]
 pub enum FromEmacs {
-    Open { path: String, text: String },
+    Open {
+        path: String,
+        text: String,
+        /// Roots pinned in Emacs for this buffer's project.
+        #[serde(flatten)]
+        pins: crate::config::Pins,
+    },
     /// Settings files changed: re-read them and tell the servers.
     SettingsChanged,
     Change { path: String, version: i32, start: Pos, end: Pos, text: String },

@@ -183,6 +183,11 @@
     (should (equal (seq-take eldoc-documentation-functions 2)
                    '(fate-lsp-signature-eldoc fate-lsp-hover-eldoc)))))
 
+(ert-deftest fake-mode-has-a-keymap ()
+  "The map the manual tells users to bind keys in exists and is the mode's."
+  (should (keymapp fate-lsp-mode-map))
+  (should (eq fate-lsp-mode-map (alist-get 'fate-lsp-mode minor-mode-map-alist))))
+
 (ert-deftest fake-commands-are-offered-and-run ()
   (with-current-buffer (find-file-noselect fake-file)
     (unwind-protect

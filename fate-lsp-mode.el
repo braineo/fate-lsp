@@ -1034,6 +1034,9 @@ Done automatically when a settings file is saved from Emacs."
   (when (process-live-p fate-lsp--process) (delete-process fate-lsp--process))
   (fate-lsp--ensure))
 
+(defvar-keymap fate-lsp-mode-map
+  :doc "Keymap of `fate-lsp-mode'.  Empty: fate-lsp binds no keys.")
+
 ;;;###autoload
 (define-minor-mode fate-lsp-mode
   "Language server support that never blocks typing."

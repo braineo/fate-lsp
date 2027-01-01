@@ -34,9 +34,10 @@ only the handling of already-parsed messages.
 | `caps.rs`       | Capability registry: static capabilities plus dynamic registrations. |
 | `document.rs`   | Text (rope), versions, position conversion.                          |
 | `completion.rs` | Convert, filter, sort, merge and bound completion results.           |
-| `session.rs`    | Routing, coalescing, restart policy, the capability report.          |
+| `session.rs`    | The state of the actor, routing of events, what Emacs is sent and when. |
+| `session/*.rs`  | The rest of the actor, one file per part of LSP: `lifecycle`, `text_document_sync`, `diagnostics`, `completion`, `code_action`, `window`, …; `messages` takes what servers send, `describe` is the report. |
 | `session/language_features.rs` | The requests sent for the user: method, params and result of each. |
-| `session/requests.rs` | What holds for all of those: providers, cancelling, retrying, responses; edits and code actions. |
+| `session/requests.rs` | What holds for all of those: providers, cancelling, retrying, responses. |
 | `digest.rs`     | LSP results to editor-shaped values: locations, edits, symbols.      |
 | `config.rs`     | Servers, languages, per-language feature filters.                    |
 
@@ -204,7 +205,7 @@ A static file describes about half of real servers.
 ### Rules
 
 - An adapter is selected by a name in the server's configuration, not by
-  matching the server's name in `session.rs`. A fork or a renamed server
+  matching the server's name in the session. A fork or a renamed server
   (basedpyright, vtsls) reuses an adapter by naming it.
 - Adapters talk to Emacs only through generic, editor-shaped messages: show
   status text, show text in a buffer, open a URL, ask a question, offer a

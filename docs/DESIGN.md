@@ -382,8 +382,12 @@ which needs path mapping per server.
 | A server's own requests, settings shape or commands | An adapter: a file under `src/adapter/`, a line in `adapter::by_name`, and `adapter = "NAME"` in the server's definition. No Elisp. |
 | An LSP feature | A row in `caps.rs`, a parameter case and a digest case in `session/requests.rs`, and the Emacs function that shows the result. No new message types. |
 
-Features that are not request and answer (semantic tokens with deltas, watched
-files, code lens refresh) still need their own state in the session.
+Features that are not request and answer (watched files, code lens refresh)
+still need their own state in the session.
+
+Semantic tokens keep the numbers each server sent last, in the document, and
+ask only what changed since (`finish_tokens`). Emacs always gets all of them.
+When the edits do not fit or the server has forgotten, all are asked for again.
 
 ## Open design decisions
 

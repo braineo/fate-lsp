@@ -444,6 +444,7 @@ impl Session {
             raw_diagnostics: HashMap::new(),
             pulling: HashMap::new(),
             sent_diagnostics: vec![],
+            tokens: HashMap::new(),
         };
         // Say it once per server, not on every file; the report keeps the reason.
         for (name, reason) in &doc.unavailable {
@@ -1295,6 +1296,7 @@ impl Session {
                 doc.raw_diagnostics.remove(&(id, pulled));
             }
             doc.pulling.remove(&id);
+            doc.tokens.remove(&id);
             self.schedule_diagnostics(path);
         }
         self.parked.retain(|(server, _), _| *server != id);

@@ -14,6 +14,7 @@ name, encoding, log_path = sys.argv[1:4]
 log = open(log_path, "a", buffering=1)
 docs = {}
 pushed = set()
+tokens = {}  # uri -> (result id, numbers) last sent
 next_id = [0]
 
 
@@ -81,7 +82,7 @@ def handle(method, params):
         return {"capabilities": {
             "positionEncoding": encoding, "textDocumentSync": {"openClose": True, "change": 2, "save": {"includeText": True}},
             "hoverProvider": True,
-            "semanticTokensProvider": {"legend": {"tokenTypes": ["variable", "function"], "tokenModifiers": ["deprecated", "readonly"]}, "full": True},
+            "semanticTokensProvider": {"legend": {"tokenTypes": ["variable", "function"], "tokenModifiers": ["deprecated", "readonly"]}, "full": {"delta": True} if name != "lint" else True},
             "signatureHelpProvider": {"triggerCharacters": ["("], "retriggerCharacters": [","]}, "documentHighlightProvider": True, "documentSymbolProvider": True,
             "completionProvider": {"triggerCharacters": ["."], "allCommitCharacters": ["!"]}, "callHierarchyProvider": "callHierarchy" in params["capabilities"]["textDocument"],  # as typescript-language-server does
             **({"diagnosticProvider": {"interFileDependencies": False, "workspaceDiagnostics": False}} if name == "rusty" else {}), "documentFormattingProvider": True,
@@ -90,7 +91,29 @@ def handle(method, params):
     if method == "textDocument/semanticTokens/full":
         units = lambda s: len(s.encode()) if encoding == "utf-8" else len(s.encode("utf-16-le")) // 2
         # In fake-text: the variable (readonly), print (deprecated), its argument.
-        return {"data": [0, units("let "), units("żółw"), 0, 2, 1, 0, 5, 1, 1, 0, 6, units("żółw"), 0, 0]}
+        data = [0, units("let "), units("żółw"), 0, 2, 1, 0, 5, 1, 1, 0, 6, units("żółw"), 0, 0]
+        # And the first three columns of each line after those that starts with "fn".
+        last = 1
+        for n, line in enumerate(docs[uri].split("\n")):
+            if n > 1 and line.startswith("fn "):
+                data += [n - last, 0, 2, 1, 0]
+                last = n
+        next_id[0] += 1
+        tokens[uri] = ("t%d" % next_id[0], data)
+        return {"resultId": tokens[uri][0], "data": data}
+    if method == "textDocument/semanticTokens/full/delta":
+        # While LOG.tokens exists it holds what goes wrong: edits that do not fit, or an error.
+        wrong = os.path.exists(log_path + ".tokens") and open(log_path + ".tokens").read()
+        if wrong == "error":
+            raise ValueError("these tokens are gone")
+        if wrong or params["previousResultId"] != tokens[uri][0]:
+            return {"resultId": "x", "edits": [{"start": 9999, "deleteCount": 5}]}
+        old = tokens[uri][1]
+        full = handle("textDocument/semanticTokens/full", params)
+        new, same = full["data"], 0
+        while same < min(len(old), len(new)) and old[same] == new[same]:
+            same += 1
+        return {"resultId": full["resultId"], "edits": [{"start": same, "deleteCount": len(old) - same, "data": new[same:]}] if old != new else []}
     if method == "textDocument/signatureHelp":
         before = docs[uri].split("\n")[position["line"]][:offset(docs[uri].split("\n")[position["line"]], position["character"])]
         if before.count("(") <= before.count(")"):
@@ -256,7 +279,10 @@ def dispatch(message):
         if name == "broken" and method == "initialize":  # as typescript-language-server without TypeScript: refuses, and stays
             send({"id": message["id"], "error": {"code": -32603, "message": "nothing to work with"}})
         else:
-            send({"id": message["id"], "result": handle(method, params)})
+            try:
+                send({"id": message["id"], "result": handle(method, params)})
+            except ValueError as error:
+                send({"id": message["id"], "error": {"code": -32603, "message": str(error)}})
 
 
 while True:

@@ -325,13 +325,7 @@ pub fn inlay_hints(doc: &Document, parts: &[(Value, bool)]) -> Value {
 /// SemanticTokens as {types, modifiers, data}: the names of the server's
 /// legend, and five numbers a token: line, the byte columns where it starts
 /// and ends, the index of its type and the bits of its modifiers.
-pub fn semantic_tokens(doc: &Document, result: &Value, legend: &Value, utf8: bool) -> Value {
-    let numbers: Vec<u32> = result["data"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(|n| n.as_u64().unwrap_or(0).fit())
-        .collect();
+pub fn semantic_tokens(doc: &Document, numbers: &[u32], legend: &Value, utf8: bool) -> Value {
     let (mut line, mut start) = (0u32, 0u32);
     let mut data = Vec::with_capacity(numbers.len());
     for token in numbers.as_chunks::<5>().0 {
@@ -349,9 +343,59 @@ pub fn semantic_tokens(doc: &Document, result: &Value, legend: &Value, utf8: boo
     json!({"types": legend["tokenTypes"], "modifiers": legend["tokenModifiers"], "data": data})
 }
 
+/// The numbers of semantic tokens as the server sends them.
+pub fn token_numbers(data: &Value) -> Vec<u32> {
+    data.as_array()
+        .into_iter()
+        .flatten()
+        .map(|n| n.as_u64().unwrap_or(0).fit())
+        .collect()
+}
+
+/// `old` with the SemanticTokensEdits `edits` made, which all count from the
+/// start of `old`. None when they do not fit it.
+pub fn edit_tokens(old: &[u32], edits: &Value) -> Option<Vec<u32>> {
+    let mut edits: Vec<(usize, usize, &Value)> = edits
+        .as_array()?
+        .iter()
+        .map(|e| {
+            let number = |key: &str| usize::try_from(e[key].as_u64()?).ok();
+            Some((number("start")?, number("deleteCount")?, &e["data"]))
+        })
+        .collect::<Option<_>>()?;
+    edits.sort_by_key(|e| e.0); // stable: inserts at one place keep their order
+    let mut new = Vec::with_capacity(old.len());
+    let mut at = 0;
+    for (start, count, data) in edits {
+        new.extend(old.get(at..start)?);
+        new.extend(token_numbers(data));
+        at = start.checked_add(count)?;
+    }
+    new.extend(old.get(at..)?);
+    Some(new)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn token_edits() {
+        let edit = |edits| edit_tokens(&[0, 1, 2, 3, 4, 5], &edits);
+        // Both count from the old numbers, in whatever order they come.
+        let two =
+            json!([{"start": 4, "deleteCount": 1, "data": [9, 9]}, {"start": 0, "deleteCount": 2}]);
+        assert_eq!(edit(two), Some(vec![2, 3, 9, 9, 5]));
+        let end = json!([{"start": 6, "deleteCount": 0, "data": [6]}]);
+        assert_eq!(edit(end), Some(vec![0, 1, 2, 3, 4, 5, 6]));
+        assert_eq!(edit(json!([])), Some(vec![0, 1, 2, 3, 4, 5]));
+        // Past the end, overlapping, and no edits at all.
+        assert_eq!(edit(json!([{"start": 5, "deleteCount": 2}])), None);
+        assert_eq!(edit(json!([{"start": 7, "deleteCount": 0}])), None);
+        let overlap = json!([{"start": 0, "deleteCount": 3}, {"start": 2, "deleteCount": 1}]);
+        assert_eq!(edit(overlap), None);
+        assert_eq!(edit(Value::Null), None);
+    }
 
     #[test]
     fn columns_and_markup() {

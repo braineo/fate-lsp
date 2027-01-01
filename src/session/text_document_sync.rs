@@ -175,7 +175,7 @@ impl Session {
         }
         for (id, s, e) in ranges {
             let server = &self.servers[id];
-            let change = match server.caps.sync_kind() {
+            let change = match server.caps.sync_kind(&doc.language, path) {
                 2 => {
                     json!({"range": {"start": {"line": s.0, "character": s.1}, "end": {"line": e.0, "character": e.1}}, "text": text})
                 }
@@ -217,10 +217,9 @@ impl Session {
             return;
         };
         for id in &doc.opened_on {
-            let save = &self.servers[*id].caps.fixed["textDocumentSync"]["save"];
-            if !save.is_null() && save != &Value::Bool(false) {
+            if let Some(text) = self.servers[*id].caps.did_save(&doc.language, path) {
                 let mut params = json!({"textDocument": {"uri": doc.uri.as_str()}});
-                if save["includeText"] == true {
+                if text {
                     params["text"] = json!(doc.text.to_string());
                 }
                 self.servers[*id].notify("textDocument/didSave", params);

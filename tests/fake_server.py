@@ -122,6 +122,9 @@ def handle(method, params):
             send({"method": "custom/note", "params": {}})
             request("custom/ask", {})
             return {"contents": "%s talked" % name}
+        if line.startswith("QUESTION"):  # answers with what the client chose
+            actions = [] if "MUTE" in line else [{"title": "Yes", "data": {"n": 1}}, {"title": "No"}]
+            return {"contents": json.dumps(ask_client("window/showMessageRequest", {"type": 3, "message": "Restart?", "actions": actions}))}
         if line.startswith("CONFIG"):
             # "CONFIG a.b c" answers with what the client configures for those sections of this file.
             items = [{"scopeUri": uri, "section": section} for section in line.split()[1:]] or [{"scopeUri": uri}]

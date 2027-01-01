@@ -356,16 +356,17 @@ repository can set it. Server settings do not go here.
 
 ## Questions from a server
 
-Decided; not built. Today `window/showMessageRequest` is answered "dismissed"
-without asking. The message it needs exists: an adapter's question already
-goes to Emacs as `ask` and comes back as `answer`.
+`window/showMessageRequest` goes to Emacs as `ask`, as an adapter's question
+does, and comes back as `answer`. It is marked `unprompted`, because the user
+did nothing to cause it. Without actions it is shown as a message.
 
 A question is asked with `completing-read`, as Eglot does, once Emacs has
-been idle for about half a second, so the prompt does not open in the middle
-of a word.
+been idle for half a second and no other prompt is open, so it does not open
+in the middle of a word.
 Every question gets exactly one reply: the chosen option, or `null` when the
 prompt is cancelled, so the server is never left waiting. A server that
-still needs the answer asks again. No queue, no mode-line marker.
+still needs the answer asks again. The answer to a server that has exited
+since is dropped. No queue, no mode-line marker.
 
 ## Remote files
 
@@ -434,8 +435,8 @@ applied by Emacs, refused when the document has moved on, answered back for
 2. Done since: configuration answered per `scopeUri`, settings from files,
    a project root per server, server commands, the adapter interface with
    rust-analyzer and ESLint.
-3. Next, in this order: questions from a server (`window/showMessageRequest`
-   through `completing-read`); the adapter hooks not built yet (root,
+   Questions from a server.
+3. Next, in this order: the adapter hooks not built yet (root,
    initialize, client command, document, fix-up), driven by jdtls and then
    Kotlin; servers switched off per project; no start in remote buffers; a
    schema URL per server. Debugging a runnable needs a debugger client and

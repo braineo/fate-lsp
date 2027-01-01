@@ -208,7 +208,7 @@ impl Server {
                     "positionEncodings": ["utf-8", "utf-16"],
                     "staleRequestSupport": {"cancel": true, "retryOnContentModified": crate::session::RETRIED},
                 },
-                "window": {"workDoneProgress": true},
+                "window": {"workDoneProgress": true, "showMessage": {"messageActionItem": {"additionalPropertiesSupport": true}}},
                 "workspace": {
                     "applyEdit": true,
                     "workspaceEdit": {"documentChanges": true, "resourceOperations": ["create", "rename", "delete"], "failureHandling": "abort"},

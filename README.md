@@ -245,9 +245,12 @@ functions), Emacs 31.1 or later, and Python 3. `make` formats, lints
 [docs/DESIGN.md](docs/DESIGN.md) explains the structure, says what is built
 and what is not, and ends with the order of the next work.
 
-To release: set the same version in `Cargo.toml`, in the header of
-fate-lsp-mode.el and in its `fate-lsp-program-version`, and push the tag
-`vX.Y.Z`. Nothing is published when one of them differs from the tag.
+To release, on `master`, with [cargo-release](https://github.com/crate-ci/cargo-release)
+(`cargo install cargo-release`): `cargo release minor` shows what would
+change, and `cargo release minor --execute` sets the version in `Cargo.toml`
+and fate-lsp-mode.el, commits, and pushes the commit with its tag `vX.Y.Z`.
+Nothing is published when a version differs from the tag, and nothing goes to
+crates.io. If it stops before the commit, undo its changes before the next try.
 The release workflow builds the core for each system and publishes it with
 its checksums. Do this whenever the messages between Emacs and the core
 change, so that a downloaded core always matches its Lisp.

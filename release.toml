@@ -1,0 +1,13 @@
+# For cargo-release: bump the version wherever it is written, commit, tag and
+# push. The tag builds and publishes the cores (.github/workflows/release.yml).
+publish = false # not on crates.io
+allow-branch = ["master"]
+pre-release-commit-message = "chore: release {{version}}"
+tag-name = "v{{version}}"
+tag-message = "{{tag_name}}"
+# A dry run changes no file, so there is nothing to check.
+pre-release-hook = ["sh", "-c", "[ \"$DRY_RUN\" = true ] || tools/check-version.sh \"v$NEW_VERSION\""]
+pre-release-replacements = [
+  { file = "fate-lsp-mode.el", search = "(?m)^;; Version: .*$", replace = ";; Version: {{version}}", exactly = 1 },
+  { file = "fate-lsp-mode.el", search = "\\(defconst fate-lsp-program-version \"[^\"]+\"", replace = "(defconst fate-lsp-program-version \"{{version}}\"", exactly = 1 },
+]

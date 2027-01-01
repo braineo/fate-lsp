@@ -66,7 +66,7 @@ impl Session {
         for (name, reason) in &doc.unavailable {
             let _ = writeln!(out, "server {name}   NOT STARTED: {reason}");
         }
-        let _ = writeln!(out, "\n{:<20}provided by", "feature");
+        let _ = writeln!(out, "\n{:<22}provided by", "feature");
         // Diagnostics have a line of their own, for they can be pushed.
         for f in Feature::ALL.iter().filter(|f| **f != Feature::Diagnostics) {
             let providers: Vec<String> = doc
@@ -90,7 +90,7 @@ impl Session {
             } else {
                 providers.join(", ")
             };
-            let _ = writeln!(out, "{:<20}{who}", f.name());
+            let _ = writeln!(out, "{:<22}{who}", f.name());
         }
         let pushing: Vec<String> = doc
             .servers
@@ -112,7 +112,7 @@ impl Session {
             .collect();
         let _ = writeln!(
             out,
-            "{:<20}{}",
+            "{:<22}{}",
             Feature::Diagnostics.name(),
             if pushing.is_empty() {
                 "no server".to_string()

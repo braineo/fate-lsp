@@ -63,6 +63,11 @@ def rng(line_no, line, start, end):
     return {"start": {"line": line_no, "character": column(line, start)}, "end": {"line": line_no, "character": column(line, end)}}
 
 
+def whole(line, end):
+    """The range of the first `end` columns of a line that has no others but ASCII there."""
+    return {"start": {"line": line, "character": 0}, "end": {"line": line, "character": end}}
+
+
 def diagnostic(line, message):
     return {"range": {"start": {"line": line, "character": 0}, "end": {"line": line, "character": 3}}, "severity": 2, "message": message}
 
@@ -80,14 +85,18 @@ def handle(method, params):
     position = params.get("position") if isinstance(params, dict) else None
     if method == "initialize":
         return {"capabilities": {
-            "positionEncoding": encoding, "textDocumentSync": {"openClose": True, "change": 2, "save": {"includeText": True}},
+            "positionEncoding": encoding, "textDocumentSync": {"openClose": True, "change": 2, "save": {"includeText": True}, "willSaveWaitUntil": True},
             "hoverProvider": True,
             "semanticTokensProvider": {"legend": {"tokenTypes": ["variable", "function"], "tokenModifiers": ["deprecated", "readonly"]}, "full": True, "range": name == "lint"},
             "signatureHelpProvider": {"triggerCharacters": ["("], "retriggerCharacters": [","]}, "documentHighlightProvider": True, "documentSymbolProvider": True,
             "completionProvider": {"triggerCharacters": ["."], "allCommitCharacters": ["!"]}, "callHierarchyProvider": "callHierarchy" in params["capabilities"]["textDocument"],  # as typescript-language-server does
             **({"diagnosticProvider": {"interFileDependencies": False, "workspaceDiagnostics": False}} if name == "rusty" else {}), "documentFormattingProvider": True,
             "renameProvider": {"prepareProvider": True}, "referencesProvider": True, "codeActionProvider": True,
-            "documentLinkProvider": {}, "colorProvider": False,  # one nobody takes, one not offered
+            "typeHierarchyProvider": True, "foldingRangeProvider": True, "selectionRangeProvider": True,
+            "codeLensProvider": {"resolveProvider": True}, "documentLinkProvider": {"resolveProvider": True},
+            "documentOnTypeFormattingProvider": {"firstTriggerCharacter": "}", "moreTriggerCharacter": ["\n"]},
+            "workspace": {"fileOperations": {kind: {"filters": [{"scheme": "file", "pattern": {"glob": "**/*.fake", "matches": "file"}}]} for kind in ("willRename", "didRename")}},
+            "linkedEditingRangeProvider": {}, "colorProvider": False,  # one nobody takes, one not offered
             "executeCommandProvider": {"commands": ["fake.applyEdit", "fake.crash", "fake.silent"]}}}
     if method == "textDocument/semanticTokens/range" or method == "textDocument/semanticTokens/full" and many(uri):
         # The word a line of a document that has many starts with; a server sends only what was asked for.
@@ -123,6 +132,8 @@ def handle(method, params):
             send({"method": "custom/note", "params": {}})
             request("custom/ask", {})
             return {"contents": "%s talked" % name}
+        if line.startswith("SHOW"):  # "SHOW {params}" answers with what the client says
+            return {"contents": json.dumps(ask_client("window/showDocument", json.loads(line[4:])))}
         if line.startswith("QUESTION"):  # answers with what the client chose
             actions = [] if "MUTE" in line else [{"title": "Yes", "data": {"n": 1}}, {"title": "No"}]
             return {"contents": json.dumps(ask_client("window/showMessageRequest", {"type": 3, "message": "Restart?", "actions": actions}))}
@@ -180,6 +191,39 @@ def handle(method, params):
         if method.endswith("incomingCalls"):  # called twice from one caller
             return [{"from": item("caller", 0), "fromRanges": [at(1, 0, 1, 5), at(2, 0, 2, 4)]}]
         return [{"to": item("callee", 2), "fromRanges": [at(1, 0, 1, 5)]}]
+    if method in ("textDocument/prepareTypeHierarchy", "typeHierarchy/supertypes", "typeHierarchy/subtypes"):
+        item = lambda label, line: {"name": label, "kind": 5, "uri": uri or params["item"]["uri"], "range": whole(line, 4), "selectionRange": whole(line, 4)}
+        if method.endswith("prepareTypeHierarchy"):
+            return [item("here", position["line"])] if word_at(uri, position) else None
+        return [item("Above", 0)] if method.endswith("supertypes") else [item("Below", 2), item("Beside", 1)]
+    if method == "textDocument/codeLens":  # two at one place without a command, one with
+        return [{"range": whole(2, 4), "command": {"title": "says only", "command": ""}},
+                {"range": whole(0, 3), "data": [uri, "references"]}, {"range": whole(0, 3), "data": [uri, "run"]}]
+    if method == "codeLens/resolve":
+        uri, kind = params["data"]
+        at = {"uri": uri, "range": whole(1, 5)}
+        return dict(params, command={"title": "1 reference", "command": "editor.action.showReferences", "arguments": [uri, whole(0, 3)["start"], [at]]}
+                    if kind == "references" else {"title": "$(play) Insert", "command": "fake.applyEdit", "arguments": [uri]})
+    if method == "textDocument/foldingRange":
+        return [{"startLine": 1, "endLine": 2, "kind": "region"}, {"startLine": 0, "endLine": 2}, {"startLine": 1, "endLine": 1}]
+    if method == "textDocument/selectionRange":
+        word, n = word_at(uri, params["positions"][0]), params["positions"][0]["line"]
+        line = docs[uri].split("\n")[n]
+        outer = {"range": rng(n, line, 0, len(line))}
+        return [{"range": rng(n, *word), "parent": {"range": rng(n, *word), "parent": outer}} if word else outer]
+    if method == "textDocument/documentLink":
+        return [{"range": rng(n, l, m.start(), m.end()), "data": m.group()} for n, l in enumerate(docs[uri].split("\n")) for m in re.finditer(r"(https?|file|odd)://\S+", l)]
+    if method == "documentLink/resolve":
+        return dict(params, target=params["data"])
+    if method == "textDocument/onTypeFormatting":
+        start = {"line": position["line"], "character": 0}
+        return [{"range": {"start": start, "end": start}, "newText": "  "}]
+    if method == "textDocument/willSaveWaitUntil":
+        lines = docs[uri].split("\n")
+        return [{"range": rng(n, l, l.index("TRIM"), l.index("TRIM") + 4), "newText": ""} for n, l in enumerate(lines) if "TRIM" in l]
+    if method == "workspace/willRenameFiles":
+        new = params["files"][0]["newUri"].rpartition("/")[2]
+        return {"changes": {params["files"][0]["oldUri"]: [{"range": whole(0, 0), "newText": "// now %s\n" % new}]}}
     if method == "textDocument/diagnostic":
         return {"kind": "full", "items": [diagnostic(1, "pulled")]}
     if method == "textDocument/documentSymbol":
@@ -275,7 +319,7 @@ def dispatch(message):
     elif method and "id" in message:
         if name == "broken" and method == "initialize":  # as typescript-language-server without TypeScript: refuses, and stays
             send({"id": message["id"], "error": {"code": -32603, "message": "nothing to work with"}})
-        elif method in ("textDocument/documentHighlight", "workspace/executeCommand") and os.path.exists(log_path + ".busy"):  # as rust-analyzer while it loads a project again
+        elif method in ("textDocument/documentHighlight", "codeLens/resolve", "workspace/executeCommand") and os.path.exists(log_path + ".busy"):  # as rust-analyzer while it loads a project again
             send({"id": message["id"], "error": {"code": -32801, "message": "content modified"}})
         else:
             send({"id": message["id"], "result": handle(method, params)})

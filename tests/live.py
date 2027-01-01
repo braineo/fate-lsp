@@ -6,7 +6,7 @@ are run by queueing their keys (M-x ... RET, M-., C-x C-s), text is typed key
 by key, prompts are answered with keys, and Emacs is idle between steps as it
 is for a person. Nothing is stubbed. Needs rust-analyzer and cargo.
 
-usage: tests/live.py [SECTION...]       sections: rust (default), web
+usage: tests/live.py [SECTION...]       sections: rust (default), structure, web
 Environment:
   LIVE_LOAD_PATH   directories of Corfu and Flycheck, colon separated; without
                    them the popup checks fail and diagnostics use Flymake
@@ -17,7 +17,7 @@ and it closes itself after LIVE_LIFETIME seconds (default 420) even if
 this script is killed. A failed check prints what Emacs was showing.
 
 `web` needs LIVE_WEB (see its docstring) and LIVE_CONFIG, a languages.toml.
-For `rust`, a small cargo project is created in a temporary directory, with its own
+For `rust` and `structure`, a small cargo project is created in a temporary directory, with its own
 XDG_CONFIG_HOME, so nothing of yours is read or written.
 """
 import json, os, shutil, subprocess, sys, tempfile, time
@@ -580,6 +580,120 @@ def rust(work):
     keys("M-x fate-lsp-mode RET")
     wait("a root pinned in .dir-locals.el wins, with no question asked", lambda: not string("(live-prompt)") and "root: %s " % repo in report() and "root chosen by: pinned in .dir-locals.el" in report(), 20)
     show(report(), ["server rust-analyzer", "root chosen by"])
+
+
+TREE = """use crate::other::helper;
+
+pub trait Base {}
+pub trait Shape: Base {
+    fn area(&self) -> u32;
+}
+pub struct Square {
+    side: u32,
+}
+impl Base for Square {}
+impl Shape for Square {
+    fn area(&self) -> u32 {
+        helper(self.side * self.side)
+    }
+}
+
+mod other;
+
+fn main() {
+    println!("{}", Square { side: 3 }.area());
+}
+
+#[test]
+fn passes() {
+    assert_eq!(1, 1);
+}
+"""
+
+
+def structure(work):
+    """Code lenses, folding, selecting, supertypes, formatting while typing, renaming a file."""
+    project = os.path.join(work, "tree")
+    os.makedirs(os.path.join(project, ".git"))
+    main, other = os.path.join(project, "src/main.rs"), os.path.join(project, "src/other.rs")
+    write(os.path.join(project, "Cargo.toml"), '[package]\nname = "tree"\nversion = "0.1.0"\nedition = "2021"\n')
+    write(main, TREE)
+    write(other, "pub fn helper(n: u32) -> u32 {\n    n\n}\n")
+    write(os.path.join(work, "xdg/fate-lsp/settings.json"), '{"rust-analyzer.lens.references.adt.enable": true}\n')
+    visit(main)
+    keys("M-x fate-lsp-mode RET M-x fate-lsp-code-lens-mode RET")
+    wait("rust-analyzer ready", true("(live-ready)"), 120)
+    loaded()
+
+    lenses = lambda: string(r"""(live-in (mapconcat (lambda (o) (format "%d:%s" (line-number-at-pos (overlay-start o)) (string-trim (overlay-get o 'before-string)))) (sort (seq-filter (lambda (o) (overlay-get o 'fate-lsp-lens)) (overlays-in (point-min) (point-max))) :key #'overlay-start) "\\n"))""") or ""
+    wait("code lenses above their lines, with no key pressed", lambda: "Run" in lenses() and "implementation" in lenses(), 20)
+    show(lenses())
+    goto("struct Squ", 2)
+    command("fate-lsp-run-code-lens")
+    prompt("Code lens")
+    choices = string("(live-choices)") or ""
+    show(choices)
+    keys(spell(next((c for c in choices.split("\n") if "implementation" in c), "")) + " RET")
+    wait("a lens lists the implementations", lambda: "impl Shape for Square" in (string('(live-text "*xref*")') or ""))
+    ev('(when (get-buffer "*xref*") (kill-buffer "*xref*"))')
+    visit(main)
+    keys("C-x 1")
+    goto("fn passes", 2)
+    command("fate-lsp-run-code-lens")   # the only one of its line: no question
+    wait("a lens runs the test", lambda: "test passes ... ok" in (string('(live-text "*compilation*")') or ""), 90)
+    visit(main)
+    keys("C-x 1")
+
+    hidden = lambda text: true("(live-in (save-excursion (goto-char (point-min)) (search-forward %s) (and (invisible-p (1- (point))) t)))" % json.dumps(text))
+    goto("self.side * ")
+    command("fate-lsp-fold-toggle")
+    wait("the function around point is folded", lambda: hidden("helper(self")() and not hidden("fn area(&self) -> u32 {")())
+    note("at: " + where())
+    command("fate-lsp-fold-toggle")
+    wait("and unfolded", lambda: not hidden("helper(self")())
+    command("fate-lsp-fold-all")
+    wait("everything is folded", lambda: hidden("println")() and hidden("side: u32")())
+    command("fate-lsp-unfold-all")
+
+    selected = lambda: string("(live-in (and (use-region-p) (buffer-substring-no-properties (region-beginning) (region-end))))") or ""
+    goto("self.side * self.si")
+    ev('(progn (keymap-global-set "<f5>" #\'fate-lsp-expand-selection) (keymap-global-set "<f6>" #\'fate-lsp-shrink-selection))')
+    for text in ("side", "self.side", "self.side * self.side"):
+        keys("<f5>")
+        wait("selected: " + text, lambda: selected() == text)
+    keys("<f6>")
+    wait("selected again: self.side", lambda: selected() == "self.side")
+    keys("C-g")
+
+    if true('(live-in (fate-lsp--feature-p "type-hierarchy"))')():
+        goto("struct Squ", 2)
+        command("fate-lsp-supertypes")
+        wait("supertypes of a struct", lambda: "Shape" in (string('(live-text "*fate-lsp calls*")') or ""))
+        keys("q")
+        visit(main)
+    else:
+        note("no type hierarchy from this server")
+
+    ev("(setq fate-lsp-format-on-type t)")
+    goto("println")
+    keys("C-e RET")
+    type_("String::new()")
+    keys("RET")
+    type_(".")                          # the answer is dropped when more is typed at once
+    wait("a dot typed on a line of its own is indented by the server", lambda: "String::new()\n        ." in buffer())
+    ev("(setq fate-lsp-format-on-type nil)")
+    visit(other)
+    keys("M-x fate-lsp-mode RET")
+    time.sleep(2)
+    command("fate-lsp-rename-file")
+    prompt("Rename to")
+    keys("C-a C-k %s RET" % spell(os.path.join(project, "src/renamed.rs")))
+    wait("the file is renamed and the buffer follows", lambda: os.path.exists(os.path.join(project, "src/renamed.rs")) and not os.path.exists(other) and where().startswith("renamed.rs:"))
+    visit(main)
+    wait("what refers to it is changed", lambda: "mod renamed;" in buffer() and "crate::renamed::helper" in buffer())
+    command("fate-lsp-verify")
+    wait("core text equals the buffer at the end", lambda: "in sync" in messages())
+    discard()
 
 
 def servers_ready(what, seconds=120):

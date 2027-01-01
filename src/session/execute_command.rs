@@ -67,9 +67,24 @@ impl Session {
         if command.is_null() {
             return self.finish(id, json!(true));
         }
-        let params = json!({"command": command["command"], "arguments": command["arguments"]});
+        let name = command["command"].as_str().unwrap_or_default();
+        let arguments = &command["arguments"];
+        let effects = match name {
+            // A lens that only says something, such as "0 references".
+            "" => Some(vec![]),
+            // VS Code's own, which typescript-language-server names.
+            "editor.action.showReferences" => {
+                Some(vec![crate::adapter::Effect::Goto(arguments[2].clone())])
+            }
+            _ => self.servers[server].adapter.client_command(name, arguments),
+        };
+        if let Some(effects) = effects {
+            self.effects(server, effects);
+            return self.finish(id, json!(true));
+        }
+        let params = json!({"command": name, "arguments": arguments});
         let request = Request::ExecuteCommand {
-            command: command["command"].as_str().unwrap_or_default().into(),
+            command: name.into(),
             title: None,
         };
         self.send_to(server, id, request, path, vec![params]);

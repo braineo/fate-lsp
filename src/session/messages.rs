@@ -50,6 +50,9 @@ impl Session {
         if method == "window/showMessageRequest" {
             return self.show_message_request(id, request, params);
         }
+        if method == "window/showDocument" {
+            return self.show_document(id, request, params);
+        }
         if method == "workspace/configuration" {
             // Each item is answered for the file it names: settings can differ
             // between the packages of one repository.
@@ -88,6 +91,7 @@ impl Session {
             "window/workDoneProgress/create"
             | "workspace/diagnostic/refresh"
             | "workspace/inlayHint/refresh"
+            | "workspace/codeLens/refresh"
             | "workspace/semanticTokens/refresh" => Ok(Value::Null),
             "client/registerCapability" => {
                 server.caps.register(params);
@@ -130,9 +134,14 @@ impl Session {
             // An answer on its way may be from before.
             self.cancel_semantic_tokens();
         }
+        if method == "workspace/codeLens/refresh" {
+            self.forget_lenses();
+        }
         match method {
             // Emacs asks again for whatever it draws from servers' answers.
-            "workspace/inlayHint/refresh" | "workspace/semanticTokens/refresh" => self.schedule(
+            "workspace/inlayHint/refresh"
+            | "workspace/codeLens/refresh"
+            | "workspace/semanticTokens/refresh" => self.schedule(
                 "refresh:inlay-hint".into(),
                 MESSAGE_DELAY,
                 ToEmacs::Refresh { kind: "inlay-hint" },
@@ -223,11 +232,15 @@ impl Session {
                         &mut crate::results::Texts::new(&self.docs),
                         &[Response {
                             server,
+                            nth: 0,
                             result: value,
                             utf8: self.servers[server].utf8,
                         }],
                     );
-                    self.send(ToEmacs::Goto { places });
+                    self.send(ToEmacs::Goto {
+                        places,
+                        focus: true,
+                    });
                 }
                 Effect::Message { level, text } => {
                     self.message(level, format!("{}: {text}", self.servers[server].name));

@@ -31,12 +31,21 @@ pub(super) struct PendingRequest {
     method: &'static str,
     /// What each server was sent, to retry it.
     params: Vec<(usize, Value)>,
-    waiting: Vec<(usize, i64)>,
+    waiting: Vec<Waiting>,
     /// Requests to retry, still in `waiting`, and when.
-    retries: Vec<(Instant, usize, i64)>,
+    retries: Vec<(Instant, Waiting)>,
     tried: u32,
-    /// One entry per server that has responded.
+    /// One entry per response: which of `params` it is about, and what it says.
     responses: Vec<(usize, Result<Value, String>)>,
+}
+
+/// A request without a response so far.
+#[derive(Clone, Copy, PartialEq)]
+struct Waiting {
+    server: usize,
+    request: i64,
+    /// Which of the params it was sent with.
+    nth: usize,
 }
 
 /// How long to wait before retrying a request a busy server refused, and how often.
@@ -91,7 +100,10 @@ impl Session {
             .partition(|r| which(r));
         self.requests = kept;
         for pending in cancelled {
-            for (server, request) in pending.waiting {
+            for Waiting {
+                server, request, ..
+            } in pending.waiting
+            {
                 self.servers[server].cancel(request);
             }
             self.fail(pending.id, why);
@@ -106,6 +118,12 @@ impl Session {
 
     pub(super) fn cancel_requests_of(&mut self, path: &str) {
         self.cancel_requests("the buffer was closed", |r| r.path == path);
+    }
+
+    pub(super) fn cancel_code_lenses(&mut self) {
+        self.cancel_requests("superseded", |r| {
+            r.asked == discriminant(&Request::CodeLens)
+        });
     }
 
     pub(super) fn cancel_semantic_tokens(&mut self) {
@@ -133,7 +151,9 @@ impl Session {
         // What the user has set going is left to finish.
         if !matches!(
             request,
-            Request::CodeActionResolve { .. } | Request::ExecuteCommand { .. }
+            Request::CodeActionResolve { .. }
+                | Request::ExecuteCommand { .. }
+                | Request::RunCodeLens { .. }
         ) {
             self.cancel_requests("superseded", |r| r.asked == asked && r.path == path);
         }
@@ -151,6 +171,15 @@ impl Session {
             Request::ExecuteCommand { command, .. } => {
                 return self.run_user_command(id, path, command, start);
             }
+            Request::RunCodeLens { index, title } => {
+                return self.run_code_lens(id, path, index, &title);
+            }
+            // The lenses of this text are known: those now in view get a command.
+            Request::CodeLens if doc.lenses.as_ref().is_some_and(|(v, _)| *v == version) => {
+                return self.resolve_code_lenses(id, path, start.zip(end));
+            }
+            Request::Supertypes => Request::PrepareTypeHierarchy { supertypes: true },
+            Request::Subtypes => Request::PrepareTypeHierarchy { supertypes: false },
             Request::IncomingCalls => Request::PrepareCallHierarchy { incoming: true },
             Request::OutgoingCalls => Request::PrepareCallHierarchy { incoming: false },
             request => request,
@@ -182,7 +211,11 @@ impl Session {
             providers.truncate(1);
         }
         let doc = &self.docs[&path];
-        let range = start.zip(end);
+        // A link is looked for at one place.
+        let range = match request {
+            Request::DocumentLink => start.map(|at| (at, at)),
+            _ => start.zip(end),
+        };
         let (server, _, options) = &providers[0];
         // Emacs asks for the lines it shows. A server that can gives no more
         // than those; what one that cannot has said is kept for the next ones.
@@ -224,13 +257,17 @@ impl Session {
     fn send_request(&mut self, params: Vec<(usize, Value)>) {
         let pending = self.requests.last_mut().expect("just added");
         let id = pending.id;
-        for (server, params) in &params {
+        for (nth, (server, params)) in params.iter().enumerate() {
             let request = self.servers[*server].request(
                 pending.method,
                 params.clone(),
                 Pending::Request { id },
             );
-            pending.waiting.push((*server, request));
+            pending.waiting.push(Waiting {
+                server: *server,
+                request,
+                nth,
+            });
         }
         pending.params = params;
     }
@@ -252,16 +289,24 @@ impl Session {
         let Some(pending) = self.requests.iter_mut().find(|r| r.id == id) else {
             return;
         };
+        let Some(waiting) = pending
+            .waiting
+            .iter()
+            .copied()
+            .find(|w| (w.server, w.request) == (server, request))
+        else {
+            return;
+        };
         let error = &message["error"];
         // The text is the same, as an edit would have cancelled the request.
         if is_busy(error) && !pending.request.has_effects() && pending.tried < MAX_RETRIES {
             pending.tried += 1;
             pending
                 .retries
-                .push((Instant::now() + RETRY_DELAY, server, request));
+                .push((Instant::now() + RETRY_DELAY, waiting));
             return;
         }
-        pending.waiting.retain(|w| *w != (server, request));
+        pending.waiting.retain(|w| *w != waiting);
         let response = if error.is_null() {
             Ok(message["result"].take())
         } else {
@@ -272,7 +317,7 @@ impl Session {
             self.servers[server].log(format!("{} failed: {text}", pending.method));
             Err(text)
         };
-        pending.responses.push((server, response));
+        pending.responses.push((waiting.nth, response));
         self.finish_if_answered(id);
     }
 
@@ -280,18 +325,19 @@ impl Session {
     pub(super) fn retry_due(&self) -> Option<Instant> {
         self.requests
             .iter()
-            .flat_map(|r| r.retries.iter().map(|(at, ..)| *at))
+            .flat_map(|r| r.retries.iter().map(|(at, _)| *at))
             .min()
     }
 
     pub(super) fn send_retries(&mut self, now: Instant) {
         for pending in &mut self.requests {
-            for (_, server, old) in pending.retries.extract_if(.., |(at, ..)| *at <= now) {
-                let sent = pending.params.iter().find(|(s, _)| *s == server);
-                let slot = pending.waiting.iter_mut().find(|w| **w == (server, old));
+            for (_, old) in pending.retries.extract_if(.., |(at, _)| *at <= now) {
+                let Waiting { server, nth, .. } = old;
+                let sent = pending.params.get(nth);
+                let slot = pending.waiting.iter_mut().find(|w| **w == old);
                 // Not if the server has died since.
                 if let (Some((_, params)), Some(slot)) = (sent, slot) {
-                    slot.1 = self.servers[server].request(
+                    slot.request = self.servers[server].request(
                         pending.method,
                         params.clone(),
                         Pending::Request { id: pending.id },
@@ -305,11 +351,12 @@ impl Session {
     pub(super) fn requests_lost_server(&mut self, server: usize) {
         let mut ids = vec![];
         for pending in &mut self.requests {
-            let before = pending.waiting.len();
-            pending.waiting.retain(|(s, _)| *s != server);
-            if pending.waiting.len() < before {
-                let error = Err("the server exited".to_string());
-                pending.responses.push((server, error));
+            let lost = pending.waiting.extract_if(.., |w| w.server == server);
+            let before = pending.responses.len();
+            pending
+                .responses
+                .extend(lost.map(|w| (w.nth, Err("the server exited".to_string()))));
+            if pending.responses.len() > before {
                 ids.push(pending.id);
             }
         }
@@ -328,17 +375,18 @@ impl Session {
         };
         let mut pending = self.requests.remove(index);
         let mut answers = std::mem::take(&mut pending.responses);
-        if let Some(doc) = self.docs.get(&pending.path) {
-            // Merge in the order the language lists its servers, not arrival order.
-            answers.sort_by_key(|(server, _)| doc.servers.iter().position(|s| s == server));
-        }
+        // Merge in the order they were sent, which is that of the language's
+        // servers, not arrival order.
+        answers.sort_by_key(|(nth, _)| *nth);
         let mut error = None;
         let mut responses = vec![];
-        for (server, answer) in answers {
+        for (nth, answer) in answers {
+            let server = pending.params[nth].0;
             match answer {
                 Ok(Value::Null) => {}
                 Ok(result) => responses.push(Response {
                     server,
+                    nth,
                     result,
                     utf8: self.servers[server].utf8,
                 }),
@@ -346,7 +394,13 @@ impl Session {
             }
         }
         match error {
-            Some(error) if responses.is_empty() => self.fail(id, error),
+            // A lens without its command is left out; the others are shown.
+            Some(error)
+                if responses.is_empty()
+                    && !matches!(pending.request, Request::CodeLensResolve { .. }) =>
+            {
+                self.fail(id, error);
+            }
             _ => self.handle_result(pending, responses),
         }
     }
@@ -380,7 +434,9 @@ impl Session {
             Request::SemanticTokens => first.map_or(Value::Null, |r| {
                 self.semantic_tokens(&path, pending.range, r)
             }),
-            Request::Formatting(_) | Request::RangeFormatting(_) => {
+            Request::Formatting(_)
+            | Request::RangeFormatting(_)
+            | Request::OnTypeFormatting { .. } => {
                 features::formatting(&mut texts, &path, &responses)
             }
             Request::PrepareRename => {
@@ -409,6 +465,61 @@ impl Session {
                 };
                 return self.send_to(*server, id, request, path, items);
             }
+            Request::PrepareTypeHierarchy { supertypes } => {
+                let items: Vec<Value> = responses
+                    .iter()
+                    .flat_map(Response::items)
+                    .map(|item| json!({"item": item}))
+                    .collect();
+                let Some(Response { server, .. }) = first.filter(|_| !items.is_empty()) else {
+                    return self.finish(id, Value::Null); // not a type
+                };
+                let request = if supertypes {
+                    Request::Supertypes
+                } else {
+                    Request::Subtypes
+                };
+                return self.send_to(*server, id, request, path, items);
+            }
+            Request::Supertypes | Request::Subtypes => features::types(&mut texts, &responses),
+            Request::CodeLens => {
+                self.keep_code_lenses(&path, responses);
+                return self.resolve_code_lenses(id, path, pending.range);
+            }
+            Request::CodeLensResolve { indices } => {
+                return self.code_lenses_resolved(id, &path, &indices, responses);
+            }
+            Request::FoldingRange => features::folding_ranges(&responses),
+            Request::SelectionRange => first
+                .zip(doc)
+                .map_or(json!([]), |(r, doc)| features::selection_ranges(doc, r)),
+            Request::DocumentLink => {
+                let found = doc.zip(pending.range).and_then(|(doc, (at, _))| {
+                    responses.iter().find_map(|r| {
+                        let link = features::link_at(r, doc.to_lsp(at, r.utf8))?;
+                        Some((r.server, link.clone()))
+                    })
+                });
+                let Some((server, link)) = found else {
+                    return self.finish(id, Value::Null);
+                };
+                if link["target"].is_null() {
+                    let request = Request::DocumentLinkResolve { server };
+                    return self.send_to(server, id, request, path, vec![link]);
+                }
+                return self.follow_link(id, server, &link);
+            }
+            Request::DocumentLinkResolve { server } => {
+                let link = first.map_or(Value::Null, |r| r.result.clone());
+                return self.follow_link(id, server, &link);
+            }
+            Request::WillSaveWaitUntil => features::will_save(&mut texts, &path, &responses),
+            Request::WillRenameFiles { .. } => {
+                match features::will_rename(&mut texts, &responses) {
+                    Ok(value) => value,
+                    Err(problem) => return self.fail(id, problem),
+                }
+            }
             Request::IncomingCalls => features::calls(&mut texts, &responses, true),
             Request::OutgoingCalls => features::calls(&mut texts, &responses, false),
             Request::CodeAction(args) => {
@@ -426,6 +537,7 @@ impl Session {
                     "edits": results::text_edits(&mut texts, &path, &item["additionalTextEdits"], self.servers[server].utf8),
                 })
             }
+            Request::RunCodeLens { .. } => Value::Null, // goes on as ExecuteCommand
             Request::ExecuteCommand { title, .. } => {
                 let text = first.and_then(|r| r.result.as_str());
                 if let (Some(title), Some(text)) = (title, text.filter(|t| !t.trim().is_empty())) {
@@ -447,6 +559,33 @@ impl Session {
             }
         };
         self.finish(id, value);
+    }
+
+    /// Go where a link leads.
+    fn follow_link(&mut self, id: u64, server: usize, link: &Value) {
+        match link["target"].as_str() {
+            None => self.fail(id, "the server does not say where this link leads"),
+            Some(target) if self.show_uri(server, target, &Value::Null, true) => {
+                self.finish(id, json!(true));
+            }
+            Some(target) => self.fail(id, format!("no way to open {target}")),
+        }
+    }
+
+    /// Ask for the commands of the lenses at `indices`, for an answer to
+    /// what Emacs asked with `CodeLens`.
+    pub(super) fn send_lens_requests(
+        &mut self,
+        id: u64,
+        path: String,
+        indices: Vec<usize>,
+        params: Vec<(usize, Value)>,
+    ) {
+        self.requests.push(PendingRequest {
+            asked: discriminant(&Request::CodeLens),
+            ..PendingRequest::new(id, Request::CodeLensResolve { indices }, path)
+        });
+        self.send_request(params);
     }
 
     fn semantic_tokens(

@@ -40,8 +40,8 @@ Requests each client sent during that session:
 | `textDocument/diagnostic` | 8 | 4 | both pull after edits and on refresh |
 | `textDocument/prepareRename` | 1 | 0 | implemented since this run |
 | `textDocument/semanticTokens/*` | 5 | 0 | implemented since this run |
-| `textDocument/codeLens` | 5 | 0 | not supported |
-| `textDocument/foldingRange` | 4 | 0 | not supported |
+| `textDocument/codeLens` | 5 | 0 | implemented since this run |
+| `textDocument/foldingRange` | 4 | 0 | implemented since this run; asked for by the folding commands only |
 | `workspace/didChangeConfiguration` | 12 | 1 | VS Code resends on every settings event |
 | `$/cancelRequest` | 12-17 | 0 | nothing was typed during fate-lsp's run; edits cancel in-flight requests in both |
 
@@ -62,10 +62,13 @@ The VS Code extensions for those add client-side logic of their own.
 | Watched files | servers that register watchers hear about files created, changed or deleted on disk, matched against their globs; version-control-ignored directories and `node_modules` are not watched |
 | Rename | `prepareRename` first; the server's placeholder is the default name |
 | Format on save | optional, with a timeout after which the file is saved unformatted (VS Code: 750 ms, the same default) |
+| Save | `willSaveWaitUntil` edits are applied first, with the same timeout; the first server that has any is taken |
+| Code lens | resolved when in view, kept while the text is the same, asked for again on `workspace/codeLens/refresh`; commands the editor must run itself (`editor.action.showReferences`, rust-analyzer's) are run by the core and its adapters |
+| `window/showDocument` | a file is shown, a page is opened in the browser, and the server is told whether it was |
 | Document highlight | occurrences of the symbol at point, when idle (`fate-lsp-highlight-mode`) |
 | Code actions | literal actions, lazy `codeAction/resolve`, edit first and command second, disabled actions hidden |
 | Server commands | the server's `executeCommandProvider` list, static and registered later, can be run by the user (`fate-lsp-run-command`); in VS Code each extension wraps its server's commands in Command Palette entries and builds their arguments in its own code, here a server definition names the argument shape |
-| Server extensions | in VS Code each server ships an extension that runs its own code in the editor; here that code is an adapter in the core, limited to status, show text, open a page and go to a place. Built: rust-analyzer (its own requests as commands, `experimental/serverStatus`) and ESLint (`workspace/configuration` per file, `eslint/openDoc`, `eslint/status`, `eslint/confirmESLintExecution` approved as for any server) |
+| Server extensions | in VS Code each server ships an extension that runs its own code in the editor; here that code is an adapter in the core, limited to status, show text, open a page, go to a place, ask, and run a command line the user chose. Built: rust-analyzer (its own requests as commands, `experimental/serverStatus`) and ESLint (`workspace/configuration` per file, `eslint/openDoc`, `eslint/status`, `eslint/confirmESLintExecution` approved as for any server) |
 | Errors | `RequestCancelled` and `ContentModified` are dropped silently |
 | Restart | restarted after a crash; given up after 5 crashes in 3 minutes; not restarted when `initialize` fails |
 | Exit | `shutdown`, then `exit`, then killed after 2 seconds |
@@ -81,6 +84,11 @@ The VS Code extensions for those add client-side logic of their own.
 | Semantic highlighting | on; the whole file, then deltas and ranges | `fate-lsp-semantic-tokens-mode`; the lines in view and as many around them, asked for when typing pauses and when others are scrolled to; from a server without ranges the whole file, which the core keeps. While the text is newer than the tokens, changed lines keep the major mode's colours. Token types the mode already colours well (keywords, strings, comments, numbers) are left to it |
 | Code actions | requested on every cursor move, a light bulb where there are any | requested by `fate-lsp-code-actions`. The mark in the fringe is for quick fixes only, asked for when Emacs is idle and only on a line with a diagnostic; none in a terminal |
 | Code actions on save | `editor.codeActionsOnSave`, off by default | `fate-lsp-code-actions-on-save`, off by default; they run before the format, each waiting `fate-lsp-format-on-save-timeout` at most |
+| Code lens | on | `fate-lsp-code-lens-mode`, off until turned on |
+| Folding | marks in the margin, ranges kept current | commands only; ranges asked for when one is run |
+| Links | underlined, followed by a click | followed by `fate-lsp-open-link`, not underlined |
+| Format while typing | `editor.formatOnType`, off by default | `fate-lsp-format-on-type`, off by default |
+| Renaming a file | from the explorer; asks before updating imports | `fate-lsp-rename-file`; the edits are made in buffers and left unsaved |
 | Document symbols | kept current for the outline | requested when Imenu is used |
 | Noisy servers | every `$/progress` and message reaches the UI thread | coalesced in the core; logs stay out of Emacs |
 | Completion filtering | in the editor, on the full list | in the core; Emacs receives at most 100 ranked items |
@@ -96,18 +104,18 @@ The VS Code extensions for those add client-side logic of their own.
 
 Ordered by how much a user would notice.
 
-1. `willSaveWaitUntil`.
-2. Code lens, folding ranges, type hierarchy, document links, on-type formatting, selection ranges.
+1. Colours beside colour values, linked editing, inline completion.
    `M-x fate-lsp-describe` lists these as not supported when a server
    offers them.
-3. `window/showDocument`.
-4. Completion: VS Code's scoring is approximated (first character must
+2. Diagnostics of the whole workspace, when a server has to be asked for them.
+3. Completion: VS Code's scoring is approximated (first character must
    match; consecutive characters and word starts score higher), not copied.
 
 Known limits of what exists: for directories created after start, only the
 project root's `.gitignore` is consulted; buffers visiting files under a
-renamed directory do not follow it; `willRenameFiles` and the other file
-operation notifications are not sent.
+renamed directory do not follow it; servers are asked and told about a rename
+made with `fate-lsp-rename-file` only, not about one made in Dired or by a
+server's own edit, and not about files created or deleted.
 
 ## Seen in a live Emacs session
 

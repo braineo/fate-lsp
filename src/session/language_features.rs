@@ -6,7 +6,7 @@ use std::collections::HashSet;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
-use crate::caps::Feature;
+use crate::caps::{self, Feature};
 use crate::document::Document;
 use crate::results::{self, Fit, Response, Texts};
 use crate::wire::Pos;
@@ -53,6 +53,42 @@ pub(super) enum Request {
     },
     IncomingCalls,
     OutgoingCalls,
+    #[serde(skip)]
+    PrepareTypeHierarchy {
+        /// Which types are asked for next: those above, or else those below.
+        supertypes: bool,
+    },
+    Supertypes,
+    Subtypes,
+    /// Those of the document; those in the range have their command.
+    CodeLens,
+    #[serde(skip)]
+    CodeLensResolve {
+        /// Which of the document's lenses, for each of the params.
+        indices: Vec<usize>,
+    },
+    RunCodeLens {
+        index: usize,
+        /// What it says, to be sure it is the one meant.
+        title: String,
+    },
+    FoldingRange,
+    SelectionRange,
+    /// Follow the link at a position.
+    DocumentLink,
+    #[serde(skip)]
+    DocumentLinkResolve {
+        server: usize,
+    },
+    OnTypeFormatting {
+        character: String,
+        #[serde(flatten)]
+        options: Map<String, Value>,
+    },
+    WillSaveWaitUntil,
+    WillRenameFiles {
+        to: String,
+    },
     CompletionItemResolve {
         label: String,
         #[serde(skip)]
@@ -118,8 +154,21 @@ impl Request {
             Request::RangeFormatting(_) => Feature::RangeFormatting,
             Request::PrepareRename | Request::Rename { .. } => Feature::Rename,
             Request::PrepareCallHierarchy { .. } => Feature::CallHierarchy,
+            Request::PrepareTypeHierarchy { .. } => Feature::TypeHierarchy,
+            Request::CodeLens => Feature::CodeLens,
+            Request::FoldingRange => Feature::FoldingRange,
+            Request::SelectionRange => Feature::SelectionRange,
+            Request::DocumentLink => Feature::DocumentLink,
+            Request::OnTypeFormatting { .. } => Feature::OnTypeFormatting,
+            Request::WillSaveWaitUntil => Feature::WillSaveWaitUntil,
+            Request::WillRenameFiles { .. } => Feature::WillRenameFiles,
             Request::IncomingCalls
             | Request::OutgoingCalls
+            | Request::Supertypes
+            | Request::Subtypes
+            | Request::CodeLensResolve { .. }
+            | Request::RunCodeLens { .. }
+            | Request::DocumentLinkResolve { .. }
             | Request::CodeActionResolve { .. }
             | Request::CompletionItemResolve { .. }
             | Request::ExecuteCommand { .. }
@@ -139,9 +188,16 @@ impl Request {
             Request::PrepareRename => "textDocument/prepareRename",
             Request::IncomingCalls => "callHierarchy/incomingCalls",
             Request::OutgoingCalls => "callHierarchy/outgoingCalls",
+            Request::Supertypes => "typeHierarchy/supertypes",
+            Request::Subtypes => "typeHierarchy/subtypes",
+            Request::CodeLensResolve { .. } => "codeLens/resolve",
+            Request::DocumentLinkResolve { .. } => "documentLink/resolve",
             Request::CodeActionResolve { .. } => "codeAction/resolve",
             Request::CompletionItemResolve { .. } => "completionItem/resolve",
-            Request::ExecuteCommand { .. } => "workspace/executeCommand",
+            // A lens that is run is a command of the server.
+            Request::ExecuteCommand { .. } | Request::RunCodeLens { .. } => {
+                "workspace/executeCommand"
+            }
             Request::Custom { method, .. } => method,
             _ => self.feature().expect("the others have one").method(),
         }
@@ -162,6 +218,11 @@ impl Request {
                 | Request::InlayHint
                 | Request::WorkspaceSymbol { .. }
                 | Request::DocumentHighlight
+                | Request::CodeLens
+                | Request::FoldingRange
+                | Request::DocumentLink
+                | Request::WillSaveWaitUntil
+                | Request::WillRenameFiles { .. }
         )
     }
 
@@ -194,7 +255,8 @@ impl Request {
             | Request::TypeDefinition
             | Request::Implementation
             | Request::DocumentHighlight
-            | Request::PrepareCallHierarchy { .. } => at_position(),
+            | Request::PrepareCallHierarchy { .. }
+            | Request::PrepareTypeHierarchy { .. } => at_position(),
             Request::PrepareRename => {
                 // Without it the server has no opinion: go ahead.
                 return (to.options["prepareProvider"] == true).then(at_position);
@@ -210,7 +272,25 @@ impl Request {
                 "context",
                 json!({"triggerKind": 1, "isRetrigger": false}),
             ),
-            Request::DocumentSymbol => json!({"textDocument": document}),
+            Request::DocumentSymbol
+            | Request::CodeLens
+            | Request::FoldingRange
+            | Request::DocumentLink => json!({"textDocument": document}),
+            Request::SelectionRange => {
+                json!({"textDocument": document, "positions": [to.start()]})
+            }
+            Request::OnTypeFormatting { character, options } => {
+                let params = with(at_position(), "ch", json!(character));
+                with(params, "options", json!(options))
+            }
+            // Reason 1: the user saves, not a timer.
+            Request::WillSaveWaitUntil => json!({"textDocument": document, "reason": 1}),
+            Request::WillRenameFiles { to: new } => {
+                let wanted = caps::operation_matches(to.options, &to.doc.path, false);
+                return wanted
+                    .then(|| super::text_document_sync::renamed(&to.doc.path, new))
+                    .flatten();
+            }
             Request::WorkspaceSymbol { query } => json!({"query": query}),
             Request::InlayHint => json!({"textDocument": document, "range": to.range()}),
             Request::SemanticTokens => {
@@ -233,6 +313,11 @@ impl Request {
             // What they are about comes from the server.
             Request::IncomingCalls
             | Request::OutgoingCalls
+            | Request::Supertypes
+            | Request::Subtypes
+            | Request::CodeLensResolve { .. }
+            | Request::RunCodeLens { .. }
+            | Request::DocumentLinkResolve { .. }
             | Request::CodeActionResolve { .. }
             | Request::CompletionItemResolve { .. }
             | Request::ExecuteCommand { .. }
@@ -263,6 +348,10 @@ pub fn retried_methods() -> Vec<&'static str> {
             "callHierarchy/incomingCalls",
             "callHierarchy/outgoingCalls",
             "codeAction/resolve",
+            "codeLens/resolve",
+            "documentLink/resolve",
+            "typeHierarchy/subtypes",
+            "typeHierarchy/supertypes",
             "completionItem/resolve",
             "textDocument/prepareRename",
             "textDocument/semanticTokens/full",
@@ -421,6 +510,92 @@ pub(super) fn rename(texts: &mut Texts, responses: &[Response]) -> Result<Value,
     Ok(results::workspace_edit(texts, result, *utf8))
 }
 
+/// The first server that has edits is taken: those of another are for the
+/// text without them.
+// shortcut: so the edits of a second server are not made; ask again after
+// the first ones, as VS Code does, if two servers ever have some.
+pub(super) fn will_save(texts: &mut Texts, path: &str, responses: &[Response]) -> Value {
+    responses
+        .iter()
+        .find(|r| r.items().next().is_some())
+        .map_or(Value::Null, |r| {
+            formatting(texts, path, std::slice::from_ref(r))
+        })
+}
+
+/// What a rename of a file changes in others, of the first server that knows.
+pub(super) fn will_rename(texts: &mut Texts, responses: &[Response]) -> Result<Value, String> {
+    for r in responses {
+        texts.check_current(&r.result)?;
+        let edit = results::workspace_edit(texts, &r.result, r.utf8);
+        if edit["changes"].as_array().is_some_and(|c| !c.is_empty()) {
+            return Ok(edit);
+        }
+    }
+    Ok(Value::Null)
+}
+
+/// FoldingRange[] as [[first line, last line]], each once.
+pub(super) fn folding_ranges(responses: &[Response]) -> Value {
+    let mut ranges: Vec<(u64, u64)> = responses
+        .iter()
+        .flat_map(Response::items)
+        .filter_map(|r| Some((r["startLine"].as_u64()?, r["endLine"].as_u64()?)))
+        .filter(|(start, end)| start < end)
+        .collect();
+    ranges.sort_unstable();
+    ranges.dedup();
+    json!(ranges)
+}
+
+/// The ranges around a position as [[start, end]], from the innermost out.
+pub(super) fn selection_ranges(doc: &Document, response: &Response) -> Value {
+    let at = |p: &Value| {
+        let number = |key: &str| p[key].as_u64().unwrap_or(0).fit();
+        doc.from_lsp(number("line"), number("character"), response.utf8)
+    };
+    let mut out = vec![];
+    let mut next = &response.result[0];
+    while next["range"].is_object() {
+        let range = (at(&next["range"]["start"]), at(&next["range"]["end"]));
+        if out.last() != Some(&range) {
+            out.push(range);
+        }
+        next = &next["parent"];
+    }
+    json!(out)
+}
+
+/// The link at `position`, which is in the server's own columns.
+pub(super) fn link_at(response: &Response, position: (u32, u32)) -> Option<&Value> {
+    let key = |p: &Value| (p["line"].as_u64(), p["character"].as_u64());
+    let position = (Some(position.0.into()), Some(position.1.into()));
+    response.items().find(|link| {
+        key(&link["range"]["start"]) <= position && position <= key(&link["range"]["end"])
+    })
+}
+
+/// Of `TypeHierarchyItem[]`: where each type is, in the shape of `calls`.
+pub(super) fn types(texts: &mut Texts, responses: &[Response]) -> Value {
+    let mut seen = HashSet::new();
+    let mut out = vec![];
+    for response in responses {
+        for item in response.items() {
+            let Some(path) = results::path_of(&item["uri"]) else {
+                continue;
+            };
+            let mut place = texts.place(&path, &item["selectionRange"]["start"], response.utf8);
+            let at = (place["line"].as_u64(), place["col"].as_u64());
+            if seen.insert((path, at)) {
+                place["def"] = json!(at);
+                place["name"] = item["name"].clone();
+                out.push(place);
+            }
+        }
+    }
+    Value::Array(out)
+}
+
 /// Of `CallHierarchyIncomingCall[]`, or else `CallHierarchyOutgoingCall[]`.
 pub(super) fn calls(texts: &mut Texts, responses: &[Response], incoming: bool) -> Value {
     let mut seen = HashSet::new();
@@ -463,11 +638,12 @@ mod tests {
 
     #[test]
     fn every_feature_has_a_request() {
-        let args = json!({"query": "", "name": "", "tabSize": 2});
+        let args = json!({"query": "", "name": "", "tabSize": 2, "character": "}", "to": "/b"});
         for feature in Feature::ALL {
             let request = match feature {
                 Feature::Completion | Feature::Diagnostics => continue, // not asked for by Emacs as such
                 Feature::CallHierarchy => Request::PrepareCallHierarchy { incoming: true },
+                Feature::TypeHierarchy => Request::PrepareTypeHierarchy { supertypes: true },
                 _ => request(feature.name(), Value::Null)
                     .or_else(|_| request(feature.name(), args.clone()))
                     .unwrap(),

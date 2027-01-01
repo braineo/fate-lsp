@@ -1,8 +1,8 @@
 name: Release
 
 # A tag vX.Y.Z builds the core for each system and publishes it, with a
-# checksum, as the release `fate-lsp-download-server' fetches. The tag
-# must match `fate-lsp-server-version' in fate-lsp-mode.el.
+# checksum, as the release `fate-lsp-download-program' fetches. The tag
+# must match `fate-lsp-program-version' in fate-lsp-mode.el.
 on:
   push:
     tags:

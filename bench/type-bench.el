@@ -208,7 +208,7 @@ SINCE is when the prefix was finished.  Give up after half a second and type it.
   ("fate"
    (add-to-list 'load-path (getenv "FATE_DIR"))
    (require 'fate-lsp-mode)
-   (setq fate-lsp-server-path (expand-file-name "target/release/fate-lsp" (getenv "FATE_DIR")))
+   (setq fate-lsp-program (expand-file-name "target/release/fate-lsp" (getenv "FATE_DIR")))
    (b-corfu)
    (fate-lsp-mode 1))
   ("lsp-bridge"

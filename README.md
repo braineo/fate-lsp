@@ -60,9 +60,9 @@ VS Code.
 The core is a Rust program. The first time the mode starts it offers to
 download the prebuilt one for your system from the GitHub release (Linux
 and macOS, x86_64 and aarch64), checked against its published checksum;
-`M-x fate-lsp-download-server` does the same. To build it yourself, run
+`M-x fate-lsp-download-program` does the same. To build it yourself, run
 `cargo build --release` in the package directory, or set
-`fate-lsp-server-path` to any build.
+`fate-lsp-program` to any build.
 
 Completion candidates arrive asynchronously. With Corfu (`corfu-auto`) the
 popup is refreshed when they land; other frontends pick them up
@@ -246,7 +246,7 @@ functions), Emacs 31.1 or later, and Python 3. `make` formats, lints
 and what is not, and ends with the order of the next work.
 
 To release: set the same version in `Cargo.toml` and in
-`fate-lsp-server-version` (fate-lsp-mode.el), and push the tag `vX.Y.Z`.
+`fate-lsp-program-version` (fate-lsp-mode.el), and push the tag `vX.Y.Z`.
 The release workflow builds the core for each system and publishes it with
 its checksums. Do this whenever the messages between Emacs and the core
 change, so that a downloaded core always matches its Lisp.

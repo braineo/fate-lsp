@@ -13,7 +13,7 @@
 ;;; Commentary:
 
 ;; A thin client for the `fate-lsp' core.  Emacs only reports buffer events
-;; and renders digested results; it never waits for a language server.
+;; and renders the results; it never waits for a language server.
 ;;
 ;;   (add-hook 'rust-ts-mode-hook #'fate-lsp-mode)
 ;;
@@ -619,7 +619,7 @@ for them briefly, giving up as soon as the user types."
       (if-let* ((waiting (assoc label fate-lsp--resolving)))
           (when callback (push callback (cdr waiting)))
         (push (list label callback) fate-lsp--resolving)
-        (fate-lsp--request "resolve"
+        (fate-lsp--request "completion-item-resolve"
                            (lambda (value _error)
                              (push (cons label value) fate-lsp--resolved)
                              (let ((waiting (assoc label fate-lsp--resolving)))
@@ -1016,9 +1016,7 @@ They are all that touch the text from BEG to END."
                                             unless (= x y) return (> x y)))))
       (save-excursion
         ;; Keeps point and markers sensible when a formatter replaces a lot.
-        (if (>= emacs-major-version 31)
-            (replace-region-contents beg end text)
-          (replace-region-contents beg end (lambda () text)))))
+        (replace-region-contents beg end text)))
     (undo-amalgamate-change-group group)))
 
 (defun fate-lsp--apply-file-operation (change)
@@ -1272,6 +1270,7 @@ documentation is shown by `fate-lsp-hover', in a popup."
 
 (declare-function posframe-show "ext:posframe")
 (declare-function posframe-hide "ext:posframe")
+(declare-function posframe-poshandler-point-bottom-left-corner-upward "ext:posframe")
 (defvar fate-lsp--hover-text nil "What the popup of `fate-lsp-hover' shows.")
 
 (defun fate-lsp--hover-hide ()
@@ -2625,7 +2624,7 @@ Return how that gap is shown."
   (forward-line -1)
   (while (not (looking-at "feature "))
     (let ((mark (cond ((re-search-forward "no server$" (pos-eol) t) (propertize "  · " 'face 'shadow))
-                      ((re-search-forward "not implemented" (pos-eol) t) (propertize "  ○ " 'face 'warning))
+                      ((re-search-forward "not supported" (pos-eol) t) (propertize "  ○ " 'face 'warning))
                       (t (propertize "  ✓ " 'face 'success)))))
       (put-text-property (pos-bol) (pos-eol) 'line-prefix mark)
       (if (string-search "✓" mark)
@@ -2860,7 +2859,7 @@ Interactively, choose among the commands this buffer's servers offer;
         (region (use-region-p))
         request silence)
     (setq request
-          (apply #'fate-lsp--request "run-command"
+          (apply #'fate-lsp--request "execute-command"
            (lambda (_value failure)
              (cancel-timer silence)
              (message (if failure "fate-lsp: %s: %s" "fate-lsp: ran %s") (plist-get command :title) failure))

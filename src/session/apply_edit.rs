@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use serde_json::{Value, json};
 
 use super::Session;
-use crate::digest::{self, Texts};
+use crate::results::{self, Texts};
 use crate::wire::ToEmacs;
 
 /// An edit Emacs has been asked to apply, and what happens once it answers.
@@ -25,7 +25,7 @@ pub(super) type Applies = HashMap<u64, Apply>;
 
 impl Session {
     /// workspace/applyEdit: the answer goes back once Emacs has tried.
-    pub(super) fn server_apply_edit(&mut self, server: usize, request: &Value, params: &Value) {
+    pub(super) fn apply_edit(&mut self, server: usize, request: &Value, params: &Value) {
         if Texts::new(&self.docs)
             .check_current(&params["edit"])
             .is_err()
@@ -35,21 +35,21 @@ impl Session {
                 Ok(json!({"applied": false, "failureReason": "document changed"})),
             );
         }
-        let edit = digest::workspace_edit(
+        let edit = results::workspace_edit(
             &mut Texts::new(&self.docs),
             &params["edit"],
             self.servers[server].utf8,
         );
-        self.next_apply += 1;
+        self.next_id += 1;
         self.applies.insert(
-            self.next_apply,
+            self.next_id,
             Apply::ServerRequest {
                 server,
                 request: request.clone(),
             },
         );
         self.send(ToEmacs::ApplyEdit {
-            id: self.next_apply,
+            id: self.next_id,
             label: params["label"]
                 .as_str()
                 .unwrap_or(&self.servers[server].name)

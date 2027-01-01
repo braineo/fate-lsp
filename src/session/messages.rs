@@ -8,7 +8,7 @@ use url::Url;
 
 use super::window::Question;
 use super::{MESSAGE_DELAY, Session};
-use crate::digest::{Fit, Response};
+use crate::results::{Fit, Response};
 use crate::server::Pending;
 use crate::wire::ToEmacs;
 
@@ -45,10 +45,10 @@ impl Session {
 
     fn server_request(&mut self, id: usize, method: &str, request: &Value, params: &Value) {
         if method == "workspace/applyEdit" {
-            return self.server_apply_edit(id, request, params);
+            return self.apply_edit(id, request, params);
         }
         if method == "window/showMessageRequest" {
-            return self.server_question(id, request, params);
+            return self.show_message_request(id, request, params);
         }
         if method == "workspace/configuration" {
             // Each item is answered for the file it names: settings can differ
@@ -58,7 +58,7 @@ impl Session {
                 .into_iter()
                 .flatten()
                 .map(|item| {
-                    let scope = crate::digest::path_of(&item["scopeUri"]);
+                    let scope = crate::results::path_of(&item["scopeUri"]);
                     let tree = self.resolved_settings(id, scope.as_deref());
                     let section = item["section"].as_str().unwrap_or("");
                     match crate::settings::section(&tree, section) {
@@ -219,8 +219,8 @@ impl Session {
                 }),
                 Effect::OpenUrl(url) => self.send(ToEmacs::OpenUrl { url }),
                 Effect::Goto(value) => {
-                    let places = crate::digest::locations(
-                        &mut crate::digest::Texts::new(&self.docs),
+                    let places = crate::results::locations(
+                        &mut crate::results::Texts::new(&self.docs),
                         &[Response {
                             server,
                             result: value,

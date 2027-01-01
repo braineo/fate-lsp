@@ -8,8 +8,8 @@ use tokio::time::Instant;
 
 use super::Session;
 use crate::caps::{DIAGNOSTICS, PULL_DIAGNOSTICS};
-use crate::digest::Fit;
 use crate::document::Document;
+use crate::results::Fit;
 use crate::server::Pending;
 use crate::wire::{Diag, ToEmacs};
 
@@ -37,9 +37,10 @@ impl Session {
                 .as_array()
                 .is_some_and(|d| !d.is_empty())
             {
-                self.parked.insert(key, params["diagnostics"].clone());
+                self.unopened_diagnostics
+                    .insert(key, params["diagnostics"].clone());
             } else {
-                self.parked.remove(&key);
+                self.unopened_diagnostics.remove(&key);
             }
             return;
         };

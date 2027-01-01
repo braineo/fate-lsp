@@ -6,7 +6,7 @@ use super::Session;
 use super::apply_edit::Apply;
 use super::language_features::Request;
 use crate::caps::feature;
-use crate::digest::{self, Response, Texts};
+use crate::results::{self, Response, Texts};
 use crate::wire::ToEmacs;
 
 impl Session {
@@ -72,10 +72,10 @@ impl Session {
         if let Err(problem) = texts.check_current(edit) {
             return self.fail(id, problem);
         }
-        let converted = digest::workspace_edit(&mut texts, edit, self.servers[server].utf8);
-        self.next_apply += 1;
+        let converted = results::workspace_edit(&mut texts, edit, self.servers[server].utf8);
+        self.next_id += 1;
         self.applies.insert(
-            self.next_apply,
+            self.next_id,
             Apply::Action {
                 id,
                 path,
@@ -84,7 +84,7 @@ impl Session {
             },
         );
         self.send(ToEmacs::ApplyEdit {
-            id: self.next_apply,
+            id: self.next_id,
             label: action["title"]
                 .as_str()
                 .unwrap_or("code action")

@@ -52,7 +52,7 @@ pub struct Session {
     out: UnboundedSender<String>,
     servers: Vec<Server>,
     docs: HashMap<String, Document>,
-    round: Option<completion::Round>,
+    completion: Option<completion::Completion>,
     /// Servers whose failure to start has already been shown to the user.
     reported: std::collections::HashSet<String>,
     /// Coalescing outbox: one pending message per key, newest wins.
@@ -67,14 +67,14 @@ pub struct Session {
     /// Pushed diagnostics of files that are not open, by server and URI. A
     /// server says them once (rust-analyzer: cargo's), so they are kept for
     /// when the file is opened.
-    parked: HashMap<(usize, String), Value>,
+    unopened_diagnostics: HashMap<(usize, String), Value>,
     requests: Vec<requests::PendingRequest>,
     /// The code actions last listed for Emacs, by index.
     actions: Vec<(usize, Value)>,
     applies: apply_edit::Applies,
-    next_apply: u64,
+    next_id: u64,
     /// Questions Emacs has been asked: id -> (server, what the answer is for).
-    asks: HashMap<u64, (usize, window::Question)>,
+    questions: HashMap<u64, (usize, window::Question)>,
     /// Project roots with a watcher thread.
     watched: std::collections::HashSet<std::path::PathBuf>,
     /// File changes not yet reported to servers, and when they will be.
@@ -95,19 +95,19 @@ impl Session {
             out,
             servers: vec![],
             docs: HashMap::new(),
-            round: None,
+            completion: None,
             reported: HashSet::default(),
             outbox: HashMap::new(),
             diagnostics_due: HashMap::new(),
             progress: BTreeMap::new(),
             sent_progress: vec![],
             pulls: HashMap::new(),
-            parked: HashMap::new(),
+            unopened_diagnostics: HashMap::new(),
             requests: vec![],
             actions: vec![],
             applies: HashMap::new(),
-            next_apply: 0,
-            asks: HashMap::new(),
+            next_id: 0,
+            questions: HashMap::new(),
             watched: HashSet::default(),
             file_changes: HashMap::new(),
             files_due: None,
@@ -186,7 +186,7 @@ impl Session {
             }) => self.request(id, path, version, &kind, start, end, args),
             Event::Emacs(FromEmacs::Applied { id, ok }) => self.applied(id, ok),
             Event::Emacs(FromEmacs::Answer { id, choice }) => {
-                match self.asks.remove(&id) {
+                match self.questions.remove(&id) {
                     Some((server, window::Question::Adapter(mut choices))) => {
                         if let Some(chosen) = choice.filter(|c| *c < choices.len()) {
                             self.effects(server, choices.swap_remove(chosen));

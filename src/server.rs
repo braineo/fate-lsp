@@ -208,7 +208,7 @@ impl Server {
                     "positionEncodings": ["utf-8", "utf-16"],
                     "staleRequestSupport": {"cancel": true, "retryOnContentModified": crate::session::retried_methods()},
                 },
-                "window": {"workDoneProgress": true, "showMessage": {"messageActionItem": {"additionalPropertiesSupport": true}}},
+                "window": {"workDoneProgress": true, "showDocument": {"support": true}, "showMessage": {"messageActionItem": {"additionalPropertiesSupport": true}}},
                 "workspace": {
                     "applyEdit": true,
                     "workspaceEdit": {"documentChanges": true, "resourceOperations": ["create", "rename", "delete"], "failureHandling": "abort"},
@@ -219,10 +219,12 @@ impl Server {
                     "didChangeWatchedFiles": {"dynamicRegistration": true, "relativePatternSupport": true},
                     "diagnostics": {"refreshSupport": true},
                     "inlayHint": {"refreshSupport": true},
+                    "codeLens": {"refreshSupport": true},
+                    "fileOperations": {"dynamicRegistration": true, "willRename": true, "didRename": true},
                     "semanticTokens": {"refreshSupport": true},
                 },
                 "textDocument": {
-                    "synchronization": {"dynamicRegistration": true, "didSave": true},
+                    "synchronization": {"dynamicRegistration": true, "didSave": true, "willSaveWaitUntil": true},
                     "completion": {
                         "dynamicRegistration": true,
                         "contextSupport": true,
@@ -249,6 +251,12 @@ impl Server {
                     "references": {"dynamicRegistration": true},
                     // typescript-language-server offers it only to a client that says so.
                     "callHierarchy": {"dynamicRegistration": true},
+                    "typeHierarchy": {"dynamicRegistration": true},
+                    "codeLens": {"dynamicRegistration": true, "resolveSupport": {"properties": ["command"]}},
+                    "foldingRange": {"dynamicRegistration": true, "lineFoldingOnly": true},
+                    "selectionRange": {"dynamicRegistration": true},
+                    "documentLink": {"dynamicRegistration": true},
+                    "onTypeFormatting": {"dynamicRegistration": true},
                     "documentSymbol": {"dynamicRegistration": true, "hierarchicalDocumentSymbolSupport": true},
                     "codeAction": {
                         "dynamicRegistration": true,

@@ -40,6 +40,11 @@ pub enum FromEmacs {
     Save {
         path: String,
     },
+    /// The user has renamed a file, after `will-rename-files`.
+    Renamed {
+        from: String,
+        to: String,
+    },
     Complete {
         path: String,
         version: i32,
@@ -161,6 +166,9 @@ pub enum ToEmacs {
         /// Characters after which a signature is asked for.
         #[serde(rename = "signature-triggers")]
         signature_triggers: Vec<String>,
+        /// Characters after which the text is to be formatted.
+        #[serde(rename = "on-type-triggers")]
+        on_type_triggers: Vec<String>,
         commands: Vec<CommandInfo>,
     },
     Completion {
@@ -220,6 +228,8 @@ pub enum ToEmacs {
     /// Places to go to: one is visited, several are listed.
     Goto {
         places: Value,
+        /// Emacs goes there; otherwise it only shows the place.
+        focus: bool,
     },
     Describe {
         path: String,

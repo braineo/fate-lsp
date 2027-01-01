@@ -506,7 +506,7 @@ class Core(unittest.TestCase):
         self.assertIsNone(self.wait(lambda m: m["m"] == "status", timeout=0.3))
         self.change([0, 0], [1, 0], "")
         report = self.describe(file)
-        self.assertIn("    adapter: eslint\n    says: warning, warning\n    offered, not supported: documentLinkProvider\n    not handled (an adapter would have to): custom/ask (request), custom/note\n", report)
+        self.assertIn("    adapter: eslint\n    says: warning, warning\n    offered, not supported: linkedEditingRangeProvider\n    not handled (an adapter would have to): custom/ask (request), custom/note\n", report)
         self.assertIn("rust-analyzer.expandMacro   \"Expand macro recursively\"   from the adapter, needs: position", report)
         self.assertIn("server bad   NOT STARTED: no adapter named `nope` (there are: rust-analyzer, eslint)", report)
         # ESLint's settings: built from the user's `eslint.*` keys the way the
@@ -532,7 +532,7 @@ class Core(unittest.TestCase):
         self.assertEqual(self.ask("rename", [1, 8], args={}).get("error"), "rename: missing field `name`")
 
     def test_offers_nobody_takes_are_reported(self):
-        self.assertIn("    offered, not supported: documentLinkProvider\n", self.describe(self.path))
+        self.assertIn("    offered, not supported: linkedEditingRangeProvider\n", self.describe(self.path))
 
     def test_prepare_rename(self):
         # On the second "żółw" of line 1: its range and text come back in byte columns.
@@ -735,6 +735,100 @@ class Core(unittest.TestCase):
         write(self.user_settings, '{"py.mode": ')
         self.assertEqual(self.config("py.mode"), ["default"])
         self.assertTrue(self.wait(lambda m: m["m"] == "message" and "settings ignored" in m["text"]))
+
+    def test_code_lenses_get_their_commands_in_view(self):
+        lenses = self.ask("code-lens", [0, 0], [1, 0])["value"]
+        # Two servers; both lenses of line 0 have their own command, and icons are left out.
+        self.assertEqual([(l["line"], l["title"]) for l in lenses], [(0, "1 reference"), (0, "Insert")] * 2 + [(2, "says only")] * 2)
+        self.assertEqual(len(self.logged("codeLens/resolve")), 4)
+        # Nothing is asked again for the same text.
+        self.assertEqual(self.ask("code-lens", [0, 0], [3, 0])["value"], lenses)
+        self.assertEqual((len(self.logged("textDocument/codeLens")), len(self.logged("codeLens/resolve"))), (2, 4))
+        # A command the client runs, one the server runs, and one that is none.
+        run = lambda lens: self.ask("run-code-lens", args={"index": lens["index"], "title": lens["title"]})
+        self.assertIsNone(run(lenses[0]).get("error"))
+        places = self.wait(lambda m: m["m"] == "goto")
+        self.assertEqual(([(p["line"], p["path"]) for p in places["places"]], places["focus"]), ([(1, self.path)], True))
+        self.assertIsNone(run(lenses[4]).get("error"))
+        self.assertEqual(self.logged("workspace/executeCommand", timeout=0.1), [])
+        self.assertIsNone(run(lenses[3]).get("error"))
+        self.assertEqual(self.wait(lambda m: m["m"] == "apply-edit")["label"], "fake")
+        self.assertEqual(run(dict(lenses[0], title="2 references")).get("error"), "the code lenses have changed")
+        self.change([2, 0], [2, 0], "x")
+        self.assertEqual(run(lenses[0]).get("error"), "the code lenses have changed")
+
+    def test_each_of_several_questions_to_a_server_is_retried(self):
+        write(self.log + ".busy")
+        self.ask("code-lens", [0, 0], [1, 0], wait=False)
+        self.assertTrue(self.logged("codeLens/resolve", "two"))
+        os.remove(self.log + ".busy")
+        lenses = self.result(self.ids)["value"]
+        self.assertEqual([l["title"] for l in lenses if l["line"] == 0], ["1 reference", "Insert"] * 2)
+
+    def test_rust_lens_commands_are_advertised(self):
+        file = os.path.join(self.dir, "a.adp")
+        write(file, TEXT)
+        self.open(file, TEXT)
+        commands = self.logged("initialize", "rusty")[0]["params"]["capabilities"]["experimental"]["commands"]["commands"]
+        self.assertEqual(commands, ["rust-analyzer.runSingle", "rust-analyzer.showReferences"])
+
+    def test_type_hierarchy(self):
+        names = lambda kind, at: [(p["name"], p["line"], p["def"], p["text"]) for p in self.ask(kind, at)["value"] or []]
+        self.assertEqual(names("supertypes", [1, 2]), [("Above", 0, [0, 0], "let żółw = 1;")])
+        self.assertEqual([n[0] for n in names("subtypes", [1, 2])], ["Below", "Beside"])
+        self.assertEqual(names("subtypes", [0, 12]), [])  # on "=": not a type
+
+    def test_folding_and_selection(self):
+        self.assertEqual(self.ask("folding-range")["value"], [[0, 2], [1, 2]])
+        # The word, once, then its line, in byte columns.
+        self.assertEqual(self.ask("selection-range", [1, 8])["value"], [[[1, 6], [1, 13]], [[1, 0], [1, 25]]])
+
+    def test_links_are_followed(self):
+        other = os.path.join(self.dir, "other.fake")
+        write(other, "one\ntwo\n")
+        self.change([0, 0], [0, 0], "żó https://example.invalid/x file://%s#L2,3 odd://y\n" % other)
+        self.assertIs(self.ask("document-link", [0, 10])["value"], True)
+        self.assertEqual(self.wait(lambda m: m["m"] == "open-url")["url"], "https://example.invalid/x")
+        self.assertIs(self.ask("document-link", [0, 40])["value"], True)
+        place = self.wait(lambda m: m["m"] == "goto")["places"][0]
+        self.assertEqual((place["path"], place["line"], place["col"]), (other, 1, 2))
+        end = len("żó https://example.invalid/x file://%s#L2,3 odd://y" % other) + 2
+        self.assertEqual(self.ask("document-link", [0, end])["error"], "no way to open odd://y")
+        self.assertIsNone(self.ask("document-link", [0, 1])["value"])
+
+    def test_a_server_shows_a_document(self):
+        for params, success in (({"uri": "https://example.invalid/", "external": True}, True), ({"uri": "odd://x"}, False),
+                                ({"uri": "file://" + self.path, "selection": {"start": {"line": 2, "character": 1}, "end": {"line": 2, "character": 3}}}, True)):
+            self.change([0, 0], [1, 0], "SHOW %s\n" % json.dumps(params))
+            self.assertIn('{"success": %s}' % json.dumps(success), self.ask("hover", [0, 1])["value"])
+        self.assertEqual(self.wait(lambda m: m["m"] == "open-url")["url"], "https://example.invalid/")
+        shown = self.wait(lambda m: m["m"] == "goto")
+        self.assertEqual((shown["places"][0]["line"], shown["places"][0]["col"], shown["focus"]), (2, 1, False))
+
+    def test_formatting_while_typing_and_edits_before_a_save(self):
+        self.send(m="open", path=self.path, text=TEXT)
+        self.assertEqual(self.wait(lambda m: m["m"] == "buffer" and m["on-type-triggers"])["on-type-triggers"], ["}", "\n"])
+        edit = self.ask("on-type-formatting", [1, 13], args={"character": "}", "tabSize": 2, "insertSpaces": True})["value"]
+        self.assertEqual(edit["changes"], [{"path": self.path, "edits": [{"start": [1, 0], "end": [1, 0], "text": "  "}]}])
+        sent = self.logged("textDocument/onTypeFormatting")
+        self.assertEqual([(m["params"]["ch"], m["params"]["options"]) for m in sent], [("}", {"tabSize": 2, "insertSpaces": True})])
+        self.assertIsNone(self.ask("will-save-wait-until")["value"])
+        self.change([2, 0], [2, 0], "żTRIM")
+        # The same edit of both servers is made once.
+        self.assertEqual(self.ask("will-save-wait-until")["value"]["changes"], [{"path": self.path, "edits": [{"start": [2, 2], "end": [2, 6], "text": ""}]}])
+        self.assertEqual(self.logged("textDocument/willSaveWaitUntil")[0]["params"]["reason"], 1)
+
+    def test_servers_are_told_of_a_renamed_file(self):
+        new = os.path.join(self.dir, "b.fake")
+        edit = self.ask("will-rename-files", args={"to": new})["value"]
+        self.assertEqual(edit["changes"], [{"path": self.path, "edits": [{"start": [0, 0], "end": [0, 0], "text": "// now b.fake\n"}]}])
+        self.send(**{"m": "renamed", "from": self.path, "to": new})
+        self.assertEqual(self.logged("workspace/didRenameFiles", "two")[0]["params"]["files"], [{"oldUri": "file://" + self.path, "newUri": "file://" + new}])
+        # Of a file no filter names, nobody is asked.
+        file = os.path.join(self.dir, "a.adp")
+        write(file)
+        self.open(file, "")
+        self.assertIsNone(self.ask("will-rename-files", args={"to": file + "x"})["value"])
 
     def test_shutdown_then_exit(self):
         self.core.stdin.close()

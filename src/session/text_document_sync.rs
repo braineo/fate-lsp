@@ -28,6 +28,7 @@ impl Session {
                 features: vec![],
                 triggers: vec![],
                 signature_triggers: vec![],
+                on_type_triggers: vec![],
                 commands: vec![],
             });
             return;
@@ -102,6 +103,7 @@ impl Session {
             edited_at: None,
             hold: Duration::ZERO,
             tokens: None,
+            lenses: None,
         };
         // Say it once per server, not on every file; the report keeps the reason.
         for (name, reason) in &doc.unavailable {
@@ -227,4 +229,30 @@ impl Session {
         }
         self.schedule_pull(path);
     }
+
+    /// workspace/didRenameFiles, to every server that wants to know.
+    pub(super) fn did_rename(&self, from: &str, to: &str) {
+        let Some(params) = renamed(from, to) else {
+            return;
+        };
+        let folder = Path::new(to).is_dir();
+        for server in self.servers.iter().filter(|s| s.state == State::Ready) {
+            let wanted = server
+                .caps
+                .options_of(
+                    "/workspace/fileOperations/didRename",
+                    "workspace/didRenameFiles",
+                )
+                .any(|options| crate::caps::operation_matches(options, from, folder));
+            if wanted {
+                server.notify("workspace/didRenameFiles", params.clone());
+            }
+        }
+    }
+}
+
+/// `RenameFilesParams` for one file.
+pub(super) fn renamed(from: &str, to: &str) -> Option<Value> {
+    let uri = |path| Url::from_file_path(path).ok().map(String::from);
+    Some(json!({"files": [{"oldUri": uri(from)?, "newUri": uri(to)?}]}))
 }

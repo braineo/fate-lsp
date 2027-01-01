@@ -19,6 +19,7 @@ Status: early, usable. With several servers per language:
 | Documentation of the thing at point | `fate-lsp-hover`: a popup at point, drawn with [posframe](https://github.com/tumashu/posframe); a window in a terminal |
 | Signature help | one line in the echo area (ElDoc) with the parameter being typed highlighted. With `fate-lsp-signature-popup`: a popup above the call, opened by `(` or `,`, with the parameter's and the function's documentation; `M-n`/`M-p` go through overloads while it is shown |
 | Who calls a function, what it calls | `fate-lsp-incoming-calls`, `fate-lsp-outgoing-calls`: a tree in a side window, each function over the lines that call. `TAB` unfolds a function to its own callers, `SPC` shows a line, `RET` goes there, `t` turns callers into callees |
+| What a type derives from, what derives from it | `fate-lsp-supertypes`, `fate-lsp-subtypes`: the same tree |
 | Definition, references, workspace symbols | Xref (`M-.`, `M-?`, `xref-find-apropos`) |
 | Peek: references, and definitions when there are several, in a panel under the line of point, with the source around the chosen place | `fate-lsp-peek`, on. `M-n`/`M-p` choose, `RET` goes there, `M-RET` in another window, `C-o` hands the places to `xref-show-xrefs-function`, any other key closes |
 | Implementation, type definition, declaration | `fate-lsp-find-implementation`, `-type-definition`, `-declaration` |
@@ -26,10 +27,17 @@ Status: early, usable. With several servers per language:
 | Document symbols | Imenu; `fate-lsp-symbol-trail` for a breadcrumb |
 | Rename, format, code actions | `fate-lsp-rename`, `fate-lsp-format-buffer`, `fate-lsp-format-region`, `fate-lsp-code-actions` |
 | Inlay hints | `fate-lsp-inlay-hints-mode` |
+| Code lens: references, implementations, "Run Test" above a definition | `fate-lsp-code-lens-mode`; a click runs one, or `fate-lsp-run-code-lens` for those of the line |
+| Folding | `fate-lsp-fold-toggle`, `fate-lsp-fold-all`, `fate-lsp-unfold-all` |
+| Select the expression at point, then what is around it | `fate-lsp-expand-selection`, `fate-lsp-shrink-selection` |
+| Links in the text | `fate-lsp-open-link` |
 | Semantic highlighting | `fate-lsp-semantic-tokens-mode`; faces in `fate-lsp-semantic-token-faces` |
 | Unused code faded, deprecated code struck out | drawn with the diagnostics (`fate-lsp-unnecessary`, `fate-lsp-deprecated` faces) |
 | Occurrences of the symbol at point | `fate-lsp-highlight-mode` |
 | Format on save | `fate-lsp-format-on-save` |
+| Format while typing | `fate-lsp-format-on-type`, off |
+| Rename the file, with the imports that name it | `fate-lsp-rename-file` |
+| Edits a server wants made before a save | made when a server offers them, within `fate-lsp-format-on-save-timeout` |
 | Code actions on save (organise imports, fix all) | `fate-lsp-code-actions-on-save`, a list of kinds such as `("source.organizeImports")` |
 | A mark in the fringe where the line of point has a quick fix | `fate-lsp-quick-fix-hint`, on |
 | Files changed outside Emacs | reported to servers automatically |
@@ -183,14 +191,14 @@ command = "..."
 
 | Adapter | What it adds |
 |---|---|
-| `rust-analyzer` | commands: run a test or binary at point (chosen from a prompt, run with `compile`), expand macro, open documentation, parent module, open Cargo.toml, status, reload workspace, rebuild proc macros; the server's health in the mode line |
+| `rust-analyzer` | code lenses that run a test or binary and list implementations; commands: run a test or binary at point (chosen from a prompt, run with `compile`), expand macro, open documentation, parent module, open Cargo.toml, status, reload workspace, rebuild proc macros; the server's health in the mode line |
 | `eslint` | the settings object the VS Code extension sends, built from the same `eslint.*` keys (`eslint.format.enable`, `eslint.run`, `eslint.workingDirectories` and the rest), per file; "Show documentation" opens the rule's page; the server's status; only "fix all" is offered as a command |
 
 An adapter can only ask Emacs for six things: show a server's status (`LSP!`
 in the mode line, with the text in its tooltip), show text in a
 buffer, open a page, go to a place, ask the user to choose, and run a
 command line in a compilation buffer. A command line is only ever run as a
-choice the user made from a prompt. Adding a server adds no Elisp.
+choice the user made: from a prompt, or by running a code lens or code action. Adding a server adds no Elisp.
 
 What the adapters and the built-in definitions say about each server was
 checked against that server's VS Code extension or its own source, not
@@ -277,7 +285,8 @@ rust-analyzer on a project you point it at, and
 `tests/live.py` drives a real Emacs frame from outside, through emacsclient:
 commands are run by their keys, text is typed key by key, prompts are
 answered with keys, and real servers answer. Section `rust` creates a small
-cargo project and covers every feature against rust-analyzer; section `web`
+cargo project and covers most features against rust-analyzer; `structure`
+does so for code lens, folding, selection and file renames; section `web`
 does the same for TypeScript with ESLint, CSS and Python in a repository you
 name, without saving anything there. See its docstring. Run it after every
 change a person would see: batch tests have passed while the feature did

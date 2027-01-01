@@ -116,6 +116,8 @@ pub fn markup(contents: &Value) -> String {
 /// What a server responded with, and not null.
 pub struct Response {
     pub server: usize,
+    /// Which of the params sent it is about, when there were several.
+    pub nth: usize,
     pub result: Value,
     /// Its positions count UTF-8 bytes.
     pub utf8: bool,

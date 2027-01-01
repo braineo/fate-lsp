@@ -18,6 +18,7 @@ use crate::wire::{FromEmacs, ToEmacs};
 mod apply_edit;
 mod capabilities;
 mod code_action;
+mod code_lens;
 mod completion;
 mod configuration;
 mod describe;
@@ -165,6 +166,7 @@ impl Session {
             }) => self.change(&path, version, start, end, &text),
             Event::Emacs(FromEmacs::Close { path }) => self.close(&path),
             Event::Emacs(FromEmacs::Save { path }) => self.save(&path),
+            Event::Emacs(FromEmacs::Renamed { from, to }) => self.did_rename(&from, &to),
             Event::Emacs(FromEmacs::Complete {
                 path,
                 version,

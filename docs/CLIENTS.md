@@ -48,13 +48,13 @@ only translates JSON outside Emacs.
 | Symbols of the workspace                    | yes     | yes      | yes        | yes      | yes       | yes       |
 | Occurrences of the symbol at point          | yes     | yes      | yes        | yes      | yes       | yes       |
 | Call hierarchy                              | yes     | yes      | yes        | part     | yes       | no        |
-| Type hierarchy                              | yes     | no       | no         | part     | yes       | no        |
+| Type hierarchy                              | yes     | yes      | no         | part     | yes       | no        |
 | Inlay hints                                 | yes     | yes      | yes        | yes      | yes       | yes       |
 | Semantic highlighting                       | yes     | yes      | yes        | yes      | yes       | no        |
-| Code lens                                   | yes     | no       | no         | yes      | no        | no        |
-| Folding ranges                              | yes     | no       | no         | part     | no        | no        |
-| Selection ranges (expand selection)         | yes     | no       | no         | yes      | no        | no        |
-| Document links                              | yes     | no       | no         | yes      | no        | no        |
+| Code lens                                   | yes     | yes      | no         | yes      | no        | no        |
+| Folding ranges                              | yes     | yes      | no         | part     | no        | no        |
+| Selection ranges (expand selection)         | yes     | yes      | no         | yes      | no        | no        |
+| Document links                              | yes     | yes      | no         | yes      | no        | no        |
 | Colours shown beside colour values          | yes     | no       | no         | yes      | no        | no        |
 | Breadcrumb of the symbol at point           | yes     | yes      | no         | yes      | no        | no        |
 
@@ -79,11 +79,13 @@ only translates JSON outside Emacs.
 | Format the file                           | yes     | yes      | yes        | yes      | yes   | yes       |
 | Format a region                           | yes     | yes      | yes        | yes      | yes   | no        |
 | Format on save                            | yes     | yes      | no         | yes      | part  | part      |
-| Format while typing                       | yes     | no       | no         | yes      | yes   | no        |
+| Format while typing                       | yes     | yes      | no         | yes      | yes   | no        |
 | Linked editing (both HTML tags at once)   | yes     | no       | no         | yes      | no    | no        |
 | Edits that create, rename or delete files | yes     | yes      | yes        | yes      | yes   | yes       |
-| Servers told when you rename a file       | yes     | no       | yes        | yes      | no    | no        |
+| Servers told when you rename a file       | yes     | yes      | yes        | yes      | no    | no        |
 
+- fate-lsp tells servers of files renamed with `fate-lsp-rename-file`, not
+  of those renamed in Dired.
 - Eglot asks before applying an edit, showing it as a diff, when
   `eglot-confirm-server-edits` says so.
 - Format on save in Eglot and lsp-proxy is a hook you add yourself; lsp-mode's
@@ -134,11 +136,8 @@ only translates JSON outside Emacs.
 
 ## What fate-lsp lacks that another Emacs client has
 
-In the order they would be missed: code lens (lsp-mode), type hierarchy
-(Eglot), formatting while typing (lsp-mode, Eglot), telling servers
-of renamed files (lsp-mode, lsp-bridge), remote files, folding and selection
-ranges, document links, colours, linked editing and inline completion
-(lsp-mode).
+In the order they would be missed: remote files (lsp-mode, Eglot, lsp-bridge,
+lsp-proxy), colours, linked editing and inline completion (lsp-mode).
 
 What it has that none of them do: commit characters, and code actions on
 save for any server and any kind.

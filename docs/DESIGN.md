@@ -232,7 +232,7 @@ each. Built for rust-analyzer and ESLint.
 | Settings | the server asks for configuration | the object the ESLint extension builds, per file | yes |
 | Server request | a non-standard request arrives | `eslint/openDoc`; Vue `tsserver/request` | yes |
 | Server notification | a non-standard notification arrives | `eslint/status`, `experimental/serverStatus` | yes |
-| Client command | an action or lens names a command the client runs | rust-analyzer run test, `java.apply.workspaceEdit` | no |
+| Client command | an action or lens names a command the client runs | rust-analyzer run test, `java.apply.workspaceEdit` | yes |
 | User commands | listed per buffer, run on demand | rust-analyzer expand macro, run what is at point | yes |
 | Document | a location has a non-file URI | `jdt:`, `kls:`, `deno:` | no |
 | Fix-up | a result is converted | rust-analyzer completion labels | no |
@@ -240,7 +240,7 @@ each. Built for rust-analyzer and ESLint.
 Messages an adapter may send to Emacs, and nothing else: status (text and
 severity per server), show text (title, text, language), open URL, go to a
 place, ask (question and choices, answered back), run a command line with
-`compile` (only as a choice the user made). Not built: open a server-held
+`compile` (only as a choice the user made, from a prompt or by running a lens or action). Not built: open a server-held
 document by name.
 
 What an adapter encodes about its server is checked against the server's VS
@@ -398,7 +398,10 @@ which needs path mapping per server.
 | An LSP feature | A line in `features!` in `caps.rs`, a variant of `Request` in `session/language_features.rs`, for which the compiler then asks the params and the result, and the Emacs function that shows it. No new message types. |
 
 Features that are not request and answer (semantic tokens with deltas, watched
-files, code lens refresh) still need their own state in the session.
+files, code lenses) still need their own state in the session. The lenses of
+a document are kept per text version (`session/code_lens.rs`) and resolved
+when they come into view; Emacs names one by its index and title, so a lens
+that has since moved is never run by mistake.
 
 ## Open design decisions
 
@@ -438,9 +441,12 @@ applied by Emacs, refused when the document has moved on, answered back for
 2. Done since: configuration answered per `scopeUri`, settings from files,
    a project root per server, server commands, the adapter interface with
    rust-analyzer and ESLint.
-   Questions from a server.
+   Questions from a server. Code lens with the client command hook, type
+   hierarchy, folding, selection ranges, document links, formatting while
+   typing, edits before a save, `window/showDocument`, and servers asked and
+   told when a file is renamed.
 3. Next, in this order: the adapter hooks not built yet (root,
-   initialize, client command, document, fix-up), driven by jdtls and then
+   initialize, document, fix-up), driven by jdtls and then
    Kotlin; servers switched off per project; no start in remote buffers; a
    schema URL per server. Debugging a runnable needs a debugger client and
    is not planned here. Then the rest of the "Missing" list in

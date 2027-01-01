@@ -92,7 +92,7 @@ impl Session {
             let note = if f.implemented || providers.is_empty() {
                 ""
             } else {
-                "   [not implemented in fate-lsp yet]"
+                "   [not supported by fate-lsp]"
             };
             let _ = writeln!(out, "{:<20}{who}{note}", f.name);
         }

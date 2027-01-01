@@ -39,9 +39,9 @@ Requests each client sent during that session:
 | `textDocument/documentSymbol` | 3 | 1 | outline and breadcrumbs; fate-lsp asks when Imenu is used |
 | `textDocument/diagnostic` | 8 | 4 | both pull after edits and on refresh |
 | `textDocument/prepareRename` | 1 | 0 | implemented since this run |
-| `textDocument/semanticTokens/*` | 5 | 0 | not implemented |
-| `textDocument/codeLens` | 5 | 0 | not implemented |
-| `textDocument/foldingRange` | 4 | 0 | not implemented |
+| `textDocument/semanticTokens/*` | 5 | 0 | implemented since this run |
+| `textDocument/codeLens` | 5 | 0 | not supported |
+| `textDocument/foldingRange` | 4 | 0 | not supported |
 | `workspace/didChangeConfiguration` | 12 | 1 | VS Code resends on every settings event |
 | `$/cancelRequest` | 12-17 | 0 | nothing was typed during fate-lsp's run; edits cancel in-flight requests in both |
 
@@ -53,7 +53,7 @@ The VS Code extensions for those add client-side logic of their own.
 | Area | Behaviour |
 |---|---|
 | Positions | UTF-8 when the server accepts it, UTF-16 otherwise |
-| Sync | incremental or full as the server asks; `didSave` with text when asked |
+| Sync | incremental or full as the server asks; `didSave`, also when registered later, with text when asked |
 | Completion | request at the start of a word and on trigger characters, keep that request while the word is typed on and filter its answer, ask again when the list is incomplete, fuzzy match on `filterText`, order by match quality then `sortText`, resolve the selected item, apply additional edits (auto-import) after accepting, even when they arrive late |
 | Diagnostics | pushed and pulled; stale versions dropped; pull again on `workspace/diagnostic/refresh` and on `ServerCancelled` |
 | Several servers | hover, definitions, references, code actions, inlay hints and diagnostics are merged from all servers |
@@ -96,10 +96,9 @@ The VS Code extensions for those add client-side logic of their own.
 
 Ordered by how much a user would notice.
 
-1. `willSaveWaitUntil`, and code actions on save (organize imports, fix
-   all).
+1. `willSaveWaitUntil`.
 2. Code lens, folding ranges, type hierarchy, document links, on-type formatting, selection ranges.
-   `M-x fate-lsp-describe` lists these as not implemented when a server
+   `M-x fate-lsp-describe` lists these as not supported when a server
    offers them.
 3. `window/showDocument`.
 4. Completion: VS Code's scoring is approximated (first character must

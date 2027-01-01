@@ -14,7 +14,7 @@ use tokio::time::Instant;
 
 use super::Session;
 use super::language_features::{self as features, Recipient, Request};
-use crate::digest::{self, Response, Texts};
+use crate::results::{self, Response, Texts};
 use crate::server::Pending;
 use crate::wire::{Pos, ToEmacs};
 
@@ -189,8 +189,8 @@ impl Session {
             && let Some((from, version, tokens)) = &doc.tokens
             && (from, *version) == (server, doc.version)
         {
-            let tokens = digest::tokens_between(tokens, first.0, last.0);
-            return self.finish(id, digest::with_legend(tokens, &options["legend"]));
+            let tokens = results::tokens_between(tokens, first.0, last.0);
+            return self.finish(id, results::with_legend(tokens, &options["legend"]));
         }
         let method = request.method(options, range);
         let params: Vec<(usize, Value)> = providers
@@ -360,20 +360,22 @@ impl Session {
         let mut texts = Texts::new(&self.docs);
         let value = match request {
             Request::Hover => features::hover(&responses),
-            Request::SignatureHelp => first.map_or(Value::Null, |r| digest::signature(&r.result)),
+            Request::SignatureHelp => first.map_or(Value::Null, |r| results::signature(&r.result)),
             Request::Definition
             | Request::Declaration
             | Request::TypeDefinition
-            | Request::Implementation => digest::locations(&mut texts, &responses),
+            | Request::Implementation => results::locations(&mut texts, &responses),
             Request::References => features::references(&mut texts, &path, &responses),
             Request::DocumentHighlight => doc.map_or(json!([]), |doc| {
                 features::document_highlight(doc, &responses)
             }),
             Request::DocumentSymbol => first.zip(doc).map_or(json!([]), |(r, doc)| {
-                digest::symbols(doc, &r.result, r.utf8)
+                results::symbols(doc, &r.result, r.utf8)
             }),
             Request::WorkspaceSymbol { .. } => features::workspace_symbol(&mut texts, &responses),
-            Request::InlayHint => doc.map_or(json!([]), |doc| digest::inlay_hints(doc, &responses)),
+            Request::InlayHint => {
+                doc.map_or(json!([]), |doc| results::inlay_hints(doc, &responses))
+            }
             Request::SemanticTokens => first.map_or(Value::Null, |r| {
                 self.semantic_tokens(&path, pending.range, r)
             }),
@@ -418,9 +420,9 @@ impl Session {
             Request::CompletionItemResolve { server, item, .. } => {
                 let item = first.map_or(&item, |r| &r.result);
                 json!({
-                    "doc": digest::markup(&item["documentation"]),
+                    "doc": results::markup(&item["documentation"]),
                     "detail": item["detail"],
-                    "edits": digest::text_edits(&mut texts, &path, &item["additionalTextEdits"], self.servers[server].utf8),
+                    "edits": results::text_edits(&mut texts, &path, &item["additionalTextEdits"], self.servers[server].utf8),
                 })
             }
             Request::ExecuteCommand { title, .. } => {
@@ -461,10 +463,10 @@ impl Session {
             .into_iter()
             .find(|(server, ..)| *server == response.server)
             .map_or(Value::Null, |(_, _, options)| options);
-        let tokens = digest::semantic_tokens(doc, &response.result, response.utf8);
+        let tokens = results::semantic_tokens(doc, &response.result, response.utf8);
         let (first, last) = range.map_or((0, u32::MAX), |(start, end)| (start.0, end.0));
-        let shown = digest::tokens_between(&tokens, first, last);
-        let value = digest::with_legend(shown, &options["legend"]);
+        let shown = results::tokens_between(&tokens, first, last);
+        let value = results::with_legend(shown, &options["legend"]);
         // Nothing at all is what a server still loading says.
         let all = range.is_some() && !features::gives_ranges(&options);
         if all && !tokens.is_empty() {

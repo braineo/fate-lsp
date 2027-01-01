@@ -151,7 +151,7 @@ pub fn interests<'a>(registrations: impl Iterator<Item = &'a Value>, root: &Path
             } else {
                 &pattern["baseUri"]["uri"]
             };
-            match (crate::digest::path_of(uri), pattern["pattern"].as_str()) {
+            match (crate::results::path_of(uri), pattern["pattern"].as_str()) {
                 (Some(base), Some(glob)) => (PathBuf::from(base), glob),
                 _ => continue,
             }

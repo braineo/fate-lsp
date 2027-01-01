@@ -42,10 +42,10 @@ impl Session {
         unprompted: bool,
         then: Question,
     ) {
-        self.next_apply += 1;
-        self.asks.insert(self.next_apply, (server, then));
+        self.next_id += 1;
+        self.questions.insert(self.next_id, (server, then));
         self.send(ToEmacs::Ask {
-            id: self.next_apply,
+            id: self.next_id,
             question,
             choices,
             unprompted,
@@ -53,7 +53,7 @@ impl Session {
     }
 
     /// window/showMessageRequest: the answer goes back once the user has chosen.
-    pub(super) fn server_question(&mut self, id: usize, request: &Value, params: &Value) {
+    pub(super) fn show_message_request(&mut self, id: usize, request: &Value, params: &Value) {
         let actions: Vec<Value> = params["actions"]
             .as_array()
             .into_iter()

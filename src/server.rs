@@ -37,7 +37,7 @@ pub enum Pending {
     Initialize,
     Completion,
     Diagnostics { path: String, version: i32 },
-    Job { id: u64 },
+    Request { id: u64 },
     Shutdown,
 }
 
@@ -206,7 +206,7 @@ impl Server {
             "capabilities": {
                 "general": {
                     "positionEncodings": ["utf-8", "utf-16"],
-                    "staleRequestSupport": {"cancel": true, "retryOnContentModified": crate::session::retried()},
+                    "staleRequestSupport": {"cancel": true, "retryOnContentModified": crate::session::retried_methods()},
                 },
                 "window": {"workDoneProgress": true, "showMessage": {"messageActionItem": {"additionalPropertiesSupport": true}}},
                 "workspace": {

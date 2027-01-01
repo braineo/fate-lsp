@@ -1144,7 +1144,7 @@ is configured: (:options NAMES :current NAME :language LANGUAGE)."
   "Choose which server formats buffers of this major mode, and remember it."
   (interactive)
   (fate-lsp--choose-formatter
-   (plist-get (fate-lsp--request-sync "formatters" :args (fate-lsp--format-options)) :choose)))
+   (plist-get (fate-lsp--request-sync "formatting" :args `(:choose t ,@(fate-lsp--format-options))) :choose)))
 
 (defun fate-lsp--format (kind &rest keys)
   "Send the formatting request KIND with KEYS and apply its answer.

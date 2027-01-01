@@ -1,40 +1,43 @@
-//! Requests Emacs makes on the user's behalf: hover, navigation, rename,
-//! formatting, code actions, symbols, inlay hints, completion resolve.
+//! Requests fate-lsp sends for the user, whatever their method: to which
+//! servers, cancelling and retrying them, and waiting for the responses.
 //!
-//! Each becomes a `Job`: one LSP request per chosen server, answered to Emacs
-//! with a single digested `result` once every server has replied. Editing the
-//! buffer cancels the jobs computed for the old text.
+//! Each goes to one or more servers and is answered to Emacs with a single
+//! `result` once all of them have responded. Editing the buffer cancels the
+//! requests made for the old text.
 
-use crate::digest::Fit;
 use std::collections::HashMap;
+use std::mem::{Discriminant, discriminant};
 use std::time::Duration;
 
+use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::time::Instant;
 
 use super::Session;
-use super::kinds::{self, At, Cx, Next, Row};
+use super::language_features::{self as features, Recipient, Request};
 use crate::caps::feature;
-use crate::digest::{self, Texts};
+use crate::digest::{self, Response, Texts};
 use crate::server::Pending;
 use crate::wire::{Pos, ToEmacs};
 
-pub(super) struct Job {
+/// A request some servers have yet to respond to.
+pub(super) struct PendingRequest {
     id: u64,
-    kind: String,
-    /// The kind, when it is one of `KINDS`.
-    row: Option<&'static Row>,
-    pub(super) path: String,
-    args: Value,
+    request: Request,
+    /// What Emacs asked for, which can take several requests.
+    asked: Discriminant<Request>,
+    path: String,
+    /// What Emacs asks about, if not about all of the document.
+    range: Option<(Pos, Pos)>,
+    method: &'static str,
+    /// What each server was sent, to retry it.
+    params: Vec<(usize, Value)>,
     waiting: Vec<(usize, i64)>,
-    method: String,
-    /// What each server was asked, to retry it.
-    requests: Vec<(usize, Value)>,
     /// Requests to retry, still in `waiting`, and when.
     retries: Vec<(Instant, usize, i64)>,
     tried: u32,
-    /// One entry per server that has answered.
-    parts: Vec<(usize, Result<Value, String>)>,
+    /// One entry per server that has responded.
+    responses: Vec<(usize, Result<Value, String>)>,
 }
 
 /// An edit Emacs has been asked to apply, and what happens once it answers.
@@ -50,45 +53,6 @@ pub(super) enum Apply {
     },
 }
 
-/// Requests sent to every provider and merged; the others go to the first
-/// provider in the language's server list.
-fn merged(kind: &str) -> bool {
-    matches!(
-        kind,
-        "definition"
-            | "declaration"
-            | "type-definition"
-            | "implementation"
-            | "references"
-            | "code-action"
-            | "inlay-hint"
-            | "workspace-symbol"
-            | "document-highlight"
-    )
-}
-
-/// Jobs whose answer does not describe the text they were asked about.
-fn survives_edits(kind: &str) -> bool {
-    matches!(
-        kind,
-        "command" | "user-command" | "workspace-symbol" | "resolve"
-    )
-}
-
-fn position(p: (u32, u32)) -> Value {
-    json!({"line": p.0, "character": p.1})
-}
-
-/// What a server is told about formatting: Emacs's options without the
-/// name of the server it chose.
-fn format_options(args: &Value) -> Value {
-    let mut options = args.clone();
-    if let Some(map) = options.as_object_mut() {
-        map.remove("server");
-    }
-    options
-}
-
 /// How long to wait before retrying a request a busy server refused, and how often.
 const RETRY_DELAY: Duration = Duration::from_millis(500);
 const MAX_RETRIES: u32 = 20;
@@ -99,47 +63,22 @@ fn is_busy(error: &Value) -> bool {
     matches!(error["code"].as_i64(), Some(-32802 | -32801))
 }
 
-/// What servers are told of that: the methods of `KINDS`, which are all
-/// questions, and of the other jobs that `acts` leaves.
-pub fn retried() -> Vec<&'static str> {
-    kinds::methods().chain(RETRIED.iter().copied()).collect()
-}
-
-const RETRIED: &[&str] = &[
-    "codeAction/resolve",
-    "completionItem/resolve",
-    "textDocument/codeAction",
-    "textDocument/declaration",
-    "textDocument/definition",
-    "textDocument/documentHighlight",
-    "textDocument/documentSymbol",
-    "textDocument/formatting",
-    "textDocument/implementation",
-    "textDocument/inlayHint",
-    "textDocument/rangeFormatting",
-    "textDocument/references",
-    "textDocument/semanticTokens/full",
-    "textDocument/semanticTokens/range",
-    "textDocument/signatureHelp",
-    "textDocument/typeDefinition",
-    "workspace/symbol",
-];
-
-/// Jobs that do something, which may have been done in part.
-fn acts(kind: &str) -> bool {
-    matches!(kind, "command" | "user-command" | "adapter-command")
-}
-
-impl Job {
-    pub(super) fn is_about(&self, kind: &str) -> bool {
-        self.kind == kind
+impl PendingRequest {
+    fn new(id: u64, request: Request, path: String) -> PendingRequest {
+        PendingRequest {
+            id,
+            asked: discriminant(&request),
+            method: request.method(&Value::Null, None),
+            request,
+            path,
+            range: None,
+            params: vec![],
+            waiting: vec![],
+            retries: vec![],
+            tried: 0,
+            responses: vec![],
+        }
     }
-}
-
-/// The lines `args` ask the semantic tokens of; all of them without any.
-fn lines(args: &Value) -> (u32, u32) {
-    let line = |n: usize, all: u32| args["lines"][n].as_u64().map_or(all, Fit::fit);
-    (line(0, 0), line(1, u32::MAX))
 }
 
 impl Session {
@@ -159,23 +98,33 @@ impl Session {
         });
     }
 
-    /// Stop the jobs matching `which`; Emacs is told so its callbacks do not leak.
-    pub(super) fn cancel_jobs(&mut self, why: &str, which: impl Fn(&Job) -> bool) {
-        let (stopped, kept) = std::mem::take(&mut self.jobs)
+    /// Cancel the requests matching `which`; Emacs is told so its callbacks do not leak.
+    fn cancel_requests(&mut self, why: &str, which: impl Fn(&PendingRequest) -> bool) {
+        let (cancelled, kept) = std::mem::take(&mut self.requests)
             .into_iter()
-            .partition(|j| which(j));
-        self.jobs = kept;
-        for job in stopped {
-            for (server, request) in job.waiting {
+            .partition(|r| which(r));
+        self.requests = kept;
+        for pending in cancelled {
+            for (server, request) in pending.waiting {
                 self.servers[server].cancel(request);
             }
-            self.fail(job.id, why);
+            self.fail(pending.id, why);
         }
     }
 
-    pub(super) fn cancel_jobs_for_edit(&mut self, path: &str) {
-        self.cancel_jobs("superseded by an edit", |j| {
-            j.path == path && !survives_edits(&j.kind)
+    pub(super) fn cancel_requests_for_edit(&mut self, path: &str) {
+        self.cancel_requests("superseded by an edit", |r| {
+            r.path == path && !r.request.survives_edits()
+        });
+    }
+
+    pub(super) fn cancel_requests_of(&mut self, path: &str) {
+        self.cancel_requests("the buffer was closed", |r| r.path == path);
+    }
+
+    pub(super) fn cancel_semantic_tokens(&mut self) {
+        self.cancel_requests("superseded", |r| {
+            matches!(r.request, Request::SemanticTokens)
         });
     }
 
@@ -185,211 +134,118 @@ impl Session {
         id: u64,
         path: String,
         version: i32,
-        kind: String,
+        kind: &str,
         start: Option<Pos>,
         end: Option<Pos>,
-        mut args: Value,
+        args: Value,
     ) {
-        self.cancel_jobs("superseded", |j| j.kind == kind && j.path == path);
+        let request = match Request::deserialize(json!({"kind": kind, "args": args})) {
+            Ok(request) => request,
+            Err(problem) => return self.fail(id, format!("{kind}: {problem}")),
+        };
+        let asked = discriminant(&request);
+        // What the user has set going is left to finish.
+        if !matches!(
+            request,
+            Request::CodeActionResolve { .. } | Request::ExecuteCommand { .. }
+        ) {
+            self.cancel_requests("superseded", |r| r.asked == asked && r.path == path);
+        }
         let Some(doc) = self.docs.get(&path) else {
             return self.fail(id, "this buffer has no language server");
         };
-        match kind.as_str() {
-            "resolve" => return self.resolve_completion(id, path, &args),
+        let request = match request {
+            Request::CompletionItemResolve { label, .. } => {
+                return self.resolve_completion(id, path, label);
+            }
             _ if doc.version != version => return self.fail(id, "superseded by an edit"),
-            "execute-action" => return self.execute_action(id, path, &args),
-            "run-command" => return self.run_user_command(id, path, &args, start),
-            _ => {}
-        }
-        if let Some(row) = kinds::find(&kind) {
-            return self.request_row(row, id, path, start, &args);
+            Request::CodeActionResolve { index, .. } => {
+                return self.execute_action(id, path, index);
+            }
+            Request::ExecuteCommand { command, .. } => {
+                return self.run_user_command(id, path, command, start);
+            }
+            Request::IncomingCalls => Request::PrepareCallHierarchy { incoming: true },
+            Request::OutgoingCalls => Request::PrepareCallHierarchy { incoming: false },
+            request => request,
+        };
+        let Some(feature) = request.feature() else {
+            return self.fail(id, format!("{kind}: not a request for Emacs to make"));
+        };
+        let mut providers = self.providers(doc, feature);
+        if providers.is_empty() {
+            return self.fail(id, format!("no server provides {feature} here"));
         }
         // Formatting is done by one server, and which one is the user's choice.
-        let mut formatter = None;
-        if matches!(
-            kind.as_str(),
-            "formatting" | "range-formatting" | "formatters"
-        ) {
-            let feature = if kind == "formatters" {
-                "formatting"
-            } else {
-                kind.as_str()
-            };
-            let (language, candidates) = (
-                doc.language.clone(),
-                self.providers(doc, feature)
-                    .iter()
-                    .map(|p| p.0)
-                    .collect::<Vec<_>>(),
-            );
+        if let Request::Formatting(args) | Request::RangeFormatting(args) = &request {
+            let language = doc.language.clone();
+            let candidates: Vec<usize> = providers.iter().map(|p| p.0).collect();
             match self.formatter(
                 &path,
                 &language,
                 &candidates,
-                args["server"].as_str(),
-                kind == "formatters",
+                args.server.as_deref(),
+                args.choose,
             ) {
-                Ok(server) => formatter = server,
+                Ok(server) => providers.retain(|p| p.0 == server),
                 Err(Ok(choice)) => return self.finish(id, choice),
                 Err(Err(problem)) => return self.fail(id, problem),
             }
         }
-        let doc = &self.docs[&path];
-        let Some(feat) = crate::caps::FEATURES
-            .iter()
-            .find(|f| f.name == kind && f.implemented)
-        else {
-            return self.fail(id, format!("unknown request `{kind}`"));
-        };
-        let mut providers = self.providers(doc, feat.name);
-        if providers.is_empty() {
-            return self.fail(id, format!("no server provides {} here", feat.name));
-        }
-        if formatter.is_some() {
-            providers.retain(|p| Some(p.0) == formatter);
-        }
-        if !merged(&kind) {
+        if !request.is_for_all_providers() {
             providers.truncate(1);
         }
+        let doc = &self.docs[&path];
+        let range = start.zip(end);
+        let (server, _, options) = &providers[0];
         // Emacs asks for the lines it shows. A server that can gives no more
         // than those; what one that cannot has said is kept for the next ones.
-        let mut some_lines = false;
-        if kind == "semantic-tokens"
-            && let (Some(first), Some(last)) = (start, end)
+        if let (Request::SemanticTokens, Some((first, last))) = (&request, range)
+            && let Some((from, version, tokens)) = &doc.tokens
+            && (from, *version) == (server, doc.version)
         {
-            let (server, _, options) = &providers[0];
-            if let Some((from, version, tokens)) = &doc.tokens
-                && (from, *version) == (server, doc.version)
-            {
-                let tokens = digest::tokens_between(tokens, first.0, last.0);
-                return self.finish(id, digest::with_legend(tokens, &options["legend"]));
-            }
-            some_lines = options["range"] == true || options["range"].is_object();
-            args = json!({"lines": [first.0, last.0], "some": some_lines});
+            let tokens = digest::tokens_between(tokens, first.0, last.0);
+            return self.finish(id, digest::with_legend(tokens, &options["legend"]));
         }
-        let method = if some_lines {
-            "textDocument/semanticTokens/range"
-        } else if kind == "semantic-tokens" {
-            // shortcut: no deltas: they made no answer come sooner.
-            "textDocument/semanticTokens/full"
-        } else {
-            feat.method
-        };
-        let mut requests = vec![];
-        for (server, _, _) in providers {
-            let utf8 = self.servers[server].utf8;
-            let at = |p: Option<Pos>| position(doc.to_lsp(p.unwrap_or((0, 0)), utf8));
-            let range = json!({"start": at(start), "end": at(end.or(start))});
-            let mut params = json!({"textDocument": {"uri": doc.uri.as_str()}});
-            match kind.as_str() {
-                "semantic-tokens" if some_lines => params["range"] = range,
-                "document-symbol" | "semantic-tokens" => {}
-                "workspace-symbol" => {
-                    params = json!({"query": args["query"].as_str().unwrap_or_default()});
-                }
-                "formatting" => params["options"] = format_options(&args),
-                "range-formatting" => {
-                    params["options"] = format_options(&args);
-                    params["range"] = range;
-                }
-                "inlay-hint" => params["range"] = range,
-                "code-action" => {
-                    // ponytail: diagnostics keep the range the server last reported;
-                    // they are not shifted by edits made since.
-                    let overlapping: Vec<&Value> = [false, true]
-                        .iter()
-                        .filter_map(|pulled| doc.raw_diagnostics.get(&(server, *pulled)))
-                        .flatten()
-                        .filter(|d| {
-                            let key = |p: &Value| (p["line"].as_u64(), p["character"].as_u64());
-                            key(&d["range"]["start"]) <= key(&range["end"])
-                                && key(&d["range"]["end"]) >= key(&range["start"])
-                        })
-                        .collect();
-                    let mut context = json!({"diagnostics": overlapping, "triggerKind": 1});
-                    if args["only"].is_array() {
-                        context["only"] = args["only"].clone();
-                    }
-                    params["range"] = range;
-                    params["context"] = context;
-                }
-                _ => {
-                    params["position"] = at(start);
-                    match kind.as_str() {
-                        "references" => params["context"] = json!({"includeDeclaration": true}),
-                        "signature-help" => {
-                            params["context"] = json!({"triggerKind": 1, "isRetrigger": false});
-                        }
-                        _ => {}
-                    }
-                }
-            }
-            requests.push((server, params));
-        }
-        self.start_job(id, kind, path, args, method, requests);
-    }
-
-    fn request_row(
-        &mut self,
-        row: &'static Row,
-        id: u64,
-        path: String,
-        start: Option<Pos>,
-        args: &Value,
-    ) {
-        let doc = &self.docs[&path];
-        let mut providers = self.providers(doc, row.feature);
-        if providers.is_empty() {
-            return self.fail(id, format!("no server provides {} here", row.feature));
-        }
-        if !row.merged {
-            providers.truncate(1);
-        }
-        let mut requests = vec![];
-        for (server, _, options) in &providers {
-            let at = At {
-                doc,
-                pos: start.unwrap_or((0, 0)),
-                utf8: self.servers[*server].utf8,
-                options,
-            };
-            match (row.params)(&at, args) {
-                Ok(params) => requests.extend(params.map(|p| (*server, p))),
-                Err(problem) => return self.fail(id, problem),
-            }
-        }
-        self.start_row(row, id, path, requests);
-    }
-
-    fn start_row(
-        &mut self,
-        row: &'static Row,
-        id: u64,
-        path: String,
-        requests: Vec<(usize, Value)>,
-    ) {
-        if requests.is_empty() {
+        let method = request.method(options, range);
+        let params: Vec<(usize, Value)> = providers
+            .iter()
+            .filter_map(|(server, _, options)| {
+                let params = request.params(&Recipient {
+                    server: *server,
+                    utf8: self.servers[*server].utf8,
+                    options,
+                    doc,
+                    start: start.unwrap_or((0, 0)),
+                    range,
+                });
+                Some((*server, params?))
+            })
+            .collect();
+        if params.is_empty() {
             return self.finish(id, Value::Null); // nobody to ask
         }
-        self.start_job(id, row.name, path, Value::Null, row.method, requests);
-        self.jobs.last_mut().expect("just started").row = Some(row);
+        self.requests.push(PendingRequest {
+            asked,
+            range,
+            method,
+            ..PendingRequest::new(id, request, path)
+        });
+        self.send_request(params);
     }
 
-    /// The server that formats `path`, out of `candidates`. `chosen` is the
-    /// one Emacs is configured with, if any. `Err(Ok(..))` asks Emacs to let
+    /// The server that formats `path`, out of `candidates`, which are not
+    /// empty. `chosen` is the one Emacs is configured with, if any; with
+    /// `choose` the choice is offered even so. `Err(Ok(..))` asks Emacs to let
     /// the user choose; `Err(Err(..))` says why nobody will format.
-    /// With `ask`, the choice is offered even when it is already made.
     pub(super) fn formatter(
         &mut self,
         path: &str,
         language: &str,
         candidates: &[usize],
         chosen: Option<&str>,
-        ask: bool,
-    ) -> Result<Option<usize>, Result<Value, String>> {
-        let Some(first) = candidates.first() else {
-            return Ok(None);
-        }; // reported as "no server provides"
+        choose: bool,
+    ) -> Result<usize, Result<Value, String>> {
         let names: Vec<&str> = candidates
             .iter()
             .map(|id| self.servers[*id].name.as_str())
@@ -397,16 +253,16 @@ impl Session {
         let choice = Err(Ok(
             json!({"choose": {"options": names, "current": chosen, "language": language}}),
         ));
-        if ask {
+        if choose {
             return choice;
         }
         if let Some(name) = chosen {
             let found = candidates.iter().find(|id| self.servers[**id].name == name);
-            return found.map(|id| Some(*id)).ok_or_else(|| Err(format!("the formatter is set to \"{name}\", which does not offer formatting here; the servers that do: {}", names.join(", "))));
+            return found.copied().ok_or_else(|| Err(format!("the formatter is set to \"{name}\", which does not offer formatting here; the servers that do: {}", names.join(", "))));
         }
         // VS Code's own setting, for projects that are already set up for it.
         // One that names something else (Prettier is not a language server) is ignored.
-        let tree = self.settings_tree(*first, Some(path));
+        let tree = self.settings_tree(candidates[0], Some(path));
         let block = &tree[format!("[{language}]")]["editor"]["defaultFormatter"];
         if let Some(extension) = block
             .as_str()
@@ -415,331 +271,292 @@ impl Session {
                 .iter()
                 .find(|id| self.servers[**id].config.vscode_extension.as_deref() == Some(extension))
         {
-            return Ok(Some(*id));
+            return Ok(*id);
         }
         if candidates.len() == 1 {
-            Ok(Some(*first))
+            Ok(candidates[0])
         } else {
             choice
         }
     }
 
-    fn start_job(
-        &mut self,
-        id: u64,
-        kind: impl Into<String>,
-        path: String,
-        args: Value,
-        method: &str,
-        requests: Vec<(usize, Value)>,
-    ) {
-        let waiting = requests
-            .iter()
-            .map(|(server, params)| {
-                (
-                    *server,
-                    self.servers[*server].request(method, params.clone(), Pending::Job { id }),
-                )
-            })
-            .collect();
-        self.jobs.push(Job {
-            id,
-            kind: kind.into(),
-            row: None,
-            path,
-            args,
-            waiting,
-            method: method.to_string(),
-            requests,
-            retries: vec![],
-            tried: 0,
-            parts: vec![],
-        });
+    /// Send the request last added to `requests` to these servers.
+    fn send_request(&mut self, params: Vec<(usize, Value)>) {
+        let pending = self.requests.last_mut().expect("just added");
+        let id = pending.id;
+        for (server, params) in &params {
+            let request = self.servers[*server].request(
+                pending.method,
+                params.clone(),
+                Pending::Request { id },
+            );
+            pending.waiting.push((*server, request));
+        }
+        pending.params = params;
     }
 
-    pub(super) fn job_response(&mut self, server: usize, request: i64, id: u64, message: &Value) {
-        let Some(job) = self.jobs.iter_mut().find(|j| j.id == id) else {
+    /// Go on with a request to `server`, about something it gave.
+    fn send_to(
+        &mut self,
+        server: usize,
+        id: u64,
+        request: Request,
+        path: String,
+        params: Vec<Value>,
+    ) {
+        self.requests.push(PendingRequest::new(id, request, path));
+        self.send_request(params.into_iter().map(|p| (server, p)).collect());
+    }
+
+    pub(super) fn response(&mut self, server: usize, request: i64, id: u64, message: &Value) {
+        let Some(pending) = self.requests.iter_mut().find(|r| r.id == id) else {
             return;
         };
         let error = &message["error"];
-        // The text is the same, as an edit would have ended the job.
-        if is_busy(error) && !acts(&job.kind) && job.tried < MAX_RETRIES {
-            job.tried += 1;
-            job.retries
+        // The text is the same, as an edit would have cancelled the request.
+        if is_busy(error) && !pending.request.has_effects() && pending.tried < MAX_RETRIES {
+            pending.tried += 1;
+            pending
+                .retries
                 .push((Instant::now() + RETRY_DELAY, server, request));
             return;
         }
-        job.waiting.retain(|w| *w != (server, request));
-        let part = if error.is_null() {
+        pending.waiting.retain(|w| *w != (server, request));
+        let response = if error.is_null() {
             Ok(message["result"].clone())
         } else {
             let text = error["message"]
                 .as_str()
                 .unwrap_or("request failed")
                 .to_string();
-            self.servers[server].log(format!("{} failed: {text}", job.kind));
+            self.servers[server].log(format!("{} failed: {text}", pending.method));
             Err(text)
         };
-        job.parts.push((server, part));
-        self.finish_job_if_done(id);
+        pending.responses.push((server, response));
+        self.finish_if_answered(id);
     }
 
     /// When the next request is retried.
     pub(super) fn retry_due(&self) -> Option<Instant> {
-        self.jobs
+        self.requests
             .iter()
-            .flat_map(|j| j.retries.iter().map(|(at, ..)| *at))
+            .flat_map(|r| r.retries.iter().map(|(at, ..)| *at))
             .min()
     }
 
     pub(super) fn send_retries(&mut self, now: Instant) {
-        for job in &mut self.jobs {
-            for (_, server, old) in job.retries.extract_if(.., |(at, ..)| *at <= now) {
-                let asked = job.requests.iter().find(|(s, _)| *s == server);
-                let slot = job.waiting.iter_mut().find(|w| **w == (server, old));
+        for pending in &mut self.requests {
+            for (_, server, old) in pending.retries.extract_if(.., |(at, ..)| *at <= now) {
+                let sent = pending.params.iter().find(|(s, _)| *s == server);
+                let slot = pending.waiting.iter_mut().find(|w| **w == (server, old));
                 // Not if the server has died since.
-                if let (Some((_, params)), Some(slot)) = (asked, slot) {
-                    let pending = Pending::Job { id: job.id };
-                    slot.1 = self.servers[server].request(&job.method, params.clone(), pending);
+                if let (Some((_, params)), Some(slot)) = (sent, slot) {
+                    slot.1 = self.servers[server].request(
+                        pending.method,
+                        params.clone(),
+                        Pending::Request { id: pending.id },
+                    );
                 }
             }
         }
     }
 
-    /// A server died: its outstanding answers will never come.
-    pub(super) fn jobs_lost_server(&mut self, server: usize) {
-        let ids: Vec<u64> = self
-            .jobs
-            .iter()
-            .filter(|j| j.waiting.iter().any(|(s, _)| *s == server))
-            .map(|j| j.id)
-            .collect();
+    /// A server died: its outstanding responses will never come.
+    pub(super) fn requests_lost_server(&mut self, server: usize) {
+        let mut ids = vec![];
+        for pending in &mut self.requests {
+            let before = pending.waiting.len();
+            pending.waiting.retain(|(s, _)| *s != server);
+            if pending.waiting.len() < before {
+                let error = Err("the server exited".to_string());
+                pending.responses.push((server, error));
+                ids.push(pending.id);
+            }
+        }
         for id in ids {
-            let job = self
-                .jobs
-                .iter_mut()
-                .find(|j| j.id == id)
-                .expect("listed above");
-            job.waiting.retain(|(s, _)| *s != server);
-            job.parts
-                .push((server, Err("the server exited".to_string())));
-            self.finish_job_if_done(id);
+            self.finish_if_answered(id);
         }
     }
 
-    fn finish_job_if_done(&mut self, id: u64) {
+    fn finish_if_answered(&mut self, id: u64) {
         let Some(index) = self
-            .jobs
+            .requests
             .iter()
-            .position(|j| j.id == id && j.waiting.is_empty())
+            .position(|r| r.id == id && r.waiting.is_empty())
         else {
             return;
         };
-        let mut job = self.jobs.remove(index);
-        if let Some(doc) = self.docs.get(&job.path) {
+        let mut pending = self.requests.remove(index);
+        let mut answers = std::mem::take(&mut pending.responses);
+        if let Some(doc) = self.docs.get(&pending.path) {
             // Merge in the order the language lists its servers, not arrival order.
-            job.parts
-                .sort_by_key(|(server, _)| doc.servers.iter().position(|s| s == server));
+            answers.sort_by_key(|(server, _)| doc.servers.iter().position(|s| s == server));
         }
-        let mut errors = vec![];
-        // (server, result, server uses UTF-8 positions)
-        let mut parts: Vec<(usize, Value, bool)> = vec![];
-        for (server, part) in job.parts {
-            match part {
-                Ok(value) if !value.is_null() => {
-                    parts.push((server, value, self.servers[server].utf8));
-                }
-                Ok(_) => {}
-                Err(e) => errors.push(e),
+        let mut error = None;
+        let mut responses = vec![];
+        for (server, answer) in answers {
+            match answer {
+                Ok(Value::Null) => {}
+                Ok(result) => responses.push(Response {
+                    server,
+                    result,
+                    utf8: self.servers[server].utf8,
+                }),
+                Err(e) => error = error.or(Some(e)),
             }
         }
-        if parts.is_empty() && !errors.is_empty() {
-            return self.fail(id, errors.remove(0));
+        match error {
+            Some(error) if responses.is_empty() => self.fail(id, error),
+            _ => self.handle_result(pending, &responses),
         }
-        if let Some(row) = job.row {
-            let cx = Cx {
-                texts: Texts::new(&self.docs),
-                path: &job.path,
-            };
-            return match ((row.digest)(cx, &parts), row.then) {
-                (Ok(Next::Done(value)), _) => self.finish(id, value),
-                (Ok(Next::Ask(questions)), Some(then)) => {
-                    let server = parts.first().map_or(0, |part| part.0);
-                    let requests = questions.into_iter().map(|q| (server, q)).collect();
-                    self.start_row(then, id, job.path, requests);
-                }
-                (Ok(Next::Ask(_)), None) => unreachable!("{} has no THEN", row.name),
-                (Err(problem), _) => self.fail(id, problem),
-            };
-        }
-        let pairs: Vec<(Value, bool)> = parts
-            .iter()
-            .map(|(_, value, utf8)| (value.clone(), *utf8))
-            .collect();
-        let first = parts.first();
+    }
+
+    /// Every server has responded: tell Emacs, or go on to what is next.
+    fn handle_result(&mut self, pending: PendingRequest, responses: &[Response]) {
+        let PendingRequest {
+            id, request, path, ..
+        } = pending;
+        let first = responses.first();
+        let doc = self.docs.get(&path);
         let mut texts = Texts::new(&self.docs);
-        let value = match job.kind.as_str() {
-            "signature-help" => first.map_or(Value::Null, |(_, v, _)| digest::signature(v)),
-            "definition" | "declaration" | "type-definition" | "implementation" => {
-                digest::locations(&mut texts, &pairs)
+        let value = match request {
+            Request::Hover => features::hover(responses),
+            Request::SignatureHelp => first.map_or(Value::Null, |r| digest::signature(&r.result)),
+            Request::Definition
+            | Request::Declaration
+            | Request::TypeDefinition
+            | Request::Implementation => digest::locations(&mut texts, responses),
+            Request::References => features::references(&mut texts, &path, responses),
+            Request::DocumentHighlight => doc.map_or(json!([]), |doc| {
+                features::document_highlight(doc, responses)
+            }),
+            Request::DocumentSymbol => first.zip(doc).map_or(json!([]), |(r, doc)| {
+                digest::symbols(doc, &r.result, r.utf8)
+            }),
+            Request::WorkspaceSymbol { .. } => features::workspace_symbol(&mut texts, responses),
+            Request::InlayHint => doc.map_or(json!([]), |doc| digest::inlay_hints(doc, responses)),
+            Request::SemanticTokens => first.map_or(Value::Null, |r| {
+                self.semantic_tokens(&path, pending.range, r)
+            }),
+            Request::Formatting(_) | Request::RangeFormatting(_) => {
+                features::formatting(&mut texts, &path, responses)
             }
-            "references" => {
-                let mut places = digest::locations(&mut texts, &pairs);
-                // Servers send the files in any order, and not the same each time.
-                if let Some(places) = places.as_array_mut() {
-                    places.sort_by_cached_key(|p| {
-                        let path = p["path"].as_str().unwrap_or("").to_string();
-                        let at = (p["line"].as_u64(), p["col"].as_u64());
-                        (path != job.path, path, at)
-                    });
+            Request::PrepareRename => {
+                match features::prepare_rename(&mut texts, &path, responses) {
+                    Ok(value) => value,
+                    Err(problem) => return self.fail(id, problem),
                 }
-                places
             }
-            "document-symbol" => match (first, self.docs.get(&job.path)) {
-                (Some((_, v, utf8)), Some(doc)) => digest::symbols(doc, v, *utf8),
-                _ => json!([]),
+            Request::Rename { .. } => match features::rename(&mut texts, responses) {
+                Ok(value) => value,
+                Err(problem) => return self.fail(id, problem),
             },
-            "workspace-symbol" => {
-                let mut out = vec![];
-                for (_, result, utf8) in &parts {
-                    for symbol in result.as_array().into_iter().flatten() {
-                        let Some(path) = digest::path_of(&symbol["location"]["uri"]) else {
-                            continue;
-                        };
-                        let mut place =
-                            texts.place(&path, &symbol["location"]["range"]["start"], *utf8);
-                        place["name"] = symbol["name"].clone();
-                        place["container"] = symbol["containerName"].clone();
-                        out.push(place);
-                    }
-                }
-                Value::Array(out)
-            }
-            "document-highlight" => {
-                let mut seen = std::collections::HashSet::new();
-                let mut out = vec![];
-                if let Some(doc) = self.docs.get(&job.path) {
-                    for (_, result, utf8) in &parts {
-                        for h in result.as_array().into_iter().flatten() {
-                            let at = |p: &Value| {
-                                doc.from_lsp(
-                                    p["line"].as_u64().unwrap_or(0).fit(),
-                                    p["character"].as_u64().unwrap_or(0).fit(),
-                                    *utf8,
-                                )
-                            };
-                            let (start, end) = (at(&h["range"]["start"]), at(&h["range"]["end"]));
-                            if seen.insert((start, end)) {
-                                out.push(json!({"start": start, "end": end, "kind": h["kind"].as_u64().unwrap_or(1)}));
-                            }
-                        }
-                    }
-                }
-                Value::Array(out)
-            }
-            "inlay-hint" => self
-                .docs
-                .get(&job.path)
-                .map_or(json!([]), |doc| digest::inlay_hints(doc, &pairs)),
-            "semantic-tokens" => match (first, self.docs.get(&job.path)) {
-                (Some((server, result, utf8)), Some(doc)) => {
-                    // The numbers in the answer index the names the server gave at start.
-                    let legend = self
-                        .providers(doc, "semantic-tokens")
-                        .into_iter()
-                        .find(|(id, _, _)| id == server)
-                        .map_or(Value::Null, |(_, _, options)| options["legend"].clone());
-                    let tokens = digest::semantic_tokens(doc, result, *utf8);
-                    let (first, last) = lines(&job.args);
-                    let shown = digest::tokens_between(&tokens, first, last);
-                    let value = digest::with_legend(shown, &legend);
-                    // Nothing at all is what a server still loading says.
-                    if job.args["some"] == false && !tokens.is_empty() {
-                        let (server, version) = (*server, doc.version);
-                        if let Some(doc) = self.docs.get_mut(&job.path) {
-                            doc.tokens = Some((server, version, tokens));
-                        }
-                    }
-                    return self.finish(id, value);
-                }
-                _ => Value::Null,
-            },
-            "formatting" | "range-formatting" => match first {
-                Some((_, edits, utf8)) => {
-                    json!({"changes": [{"path": job.path, "edits": digest::text_edits(&mut texts, &job.path, edits, *utf8)}]})
-                }
-                None => Value::Null,
-            },
-            "code-action" => {
-                let actions: Vec<(usize, Value)> = parts
+            Request::PrepareCallHierarchy { incoming } => {
+                let items: Vec<Value> = responses
                     .iter()
-                    .flat_map(|(server, result, _)| {
-                        result
-                            .as_array()
-                            .into_iter()
-                            .flatten()
-                            .map(|a| (*server, a.clone()))
-                    })
-                    .filter(|(_, action)| action["disabled"].is_null())
+                    .flat_map(Response::items)
+                    .map(|item| json!({"item": item}))
                     .collect();
-                let listed = actions
-                    .iter()
-                    .enumerate()
-                    .map(|(index, (server, a))| json!({"index": index, "title": a["title"], "kind": a["kind"], "preferred": a["isPreferred"] == true, "server": self.servers[*server].name}))
-                    .collect();
-                // A look (the hint that a fix exists) must not replace the
-                // actions the user is choosing from: they are run by index.
-                if job.args["peek"] != true {
-                    self.actions = actions;
-                }
-                listed
+                let Some(Response { server, .. }) = first.filter(|_| !items.is_empty()) else {
+                    return self.finish(id, Value::Null); // nothing here that calls
+                };
+                let request = if incoming {
+                    Request::IncomingCalls
+                } else {
+                    Request::OutgoingCalls
+                };
+                return self.send_to(*server, id, request, path, items);
             }
-            "action-resolve" => {
-                let server = job.args["server"].as_u64().unwrap_or(0).fit();
-                let action = first.map_or(job.args["action"].clone(), |(_, v, _)| v.clone());
-                return self.apply_action(id, job.path, server, &action);
+            Request::IncomingCalls => features::calls(&mut texts, responses, true),
+            Request::OutgoingCalls => features::calls(&mut texts, responses, false),
+            Request::CodeAction(args) => {
+                self.list_actions(responses, args.is_some_and(|args| args.peek))
             }
-            "command" => json!(true),
-            "user-command" => {
-                if let Some(text) = first
-                    .and_then(|(_, v, _)| v.as_str())
-                    .filter(|t| !t.trim().is_empty())
-                {
+            Request::CodeActionResolve { server, action, .. } => {
+                let action = first.map_or(&action, |r| &r.result);
+                return self.apply_action(id, path, server, action);
+            }
+            Request::CompletionItemResolve { server, item, .. } => {
+                let item = first.map_or(&item, |r| &r.result);
+                json!({
+                    "doc": digest::markup(&item["documentation"]),
+                    "detail": item["detail"],
+                    "edits": digest::text_edits(&mut texts, &path, &item["additionalTextEdits"], self.servers[server].utf8),
+                })
+            }
+            Request::ExecuteCommand { title, .. } => {
+                let text = first.and_then(|r| r.result.as_str());
+                if let (Some(title), Some(text)) = (title, text.filter(|t| !t.trim().is_empty())) {
                     self.send(ToEmacs::ShowText {
-                        title: job.args["title"].as_str().unwrap_or("command").to_string(),
+                        title,
                         text: text.to_string(),
                         language: "",
                     });
                 }
                 json!(true)
             }
-            "adapter-command" => {
-                let server: usize = job.args["server"].as_u64().unwrap_or(0).fit();
-                let value = first.map_or(Value::Null, |(_, v, _)| v.clone());
-                let effects = self.servers[server]
-                    .adapter
-                    .result(job.args["command"].as_str().unwrap_or_default(), &value);
+            Request::Custom {
+                server, command, ..
+            } => {
+                let result = first.map_or(&Value::Null, |r| &r.result);
+                let effects = self.servers[server].adapter.result(&command, result);
                 self.effects(server, effects);
                 json!(true)
             }
-            "resolve" => {
-                let item = first.map_or(job.args["item"].clone(), |(_, v, _)| v.clone());
-                let utf8 = job.args["utf8"] == true;
-                json!({
-                    "doc": digest::markup(&item["documentation"]),
-                    "detail": item["detail"],
-                    "edits": digest::text_edits(&mut texts, &job.path, &item["additionalTextEdits"], utf8),
-                })
-            }
-            other => return self.fail(id, format!("unknown request `{other}`")),
         };
         self.finish(id, value);
     }
 
+    fn semantic_tokens(
+        &mut self,
+        path: &str,
+        range: Option<(Pos, Pos)>,
+        response: &Response,
+    ) -> Value {
+        let Some(doc) = self.docs.get(path) else {
+            return Value::Null;
+        };
+        // The numbers in the result index the names the server gave at start.
+        let options = self
+            .providers(doc, "semantic-tokens")
+            .into_iter()
+            .find(|(server, ..)| *server == response.server)
+            .map_or(Value::Null, |(_, _, options)| options);
+        let tokens = digest::semantic_tokens(doc, &response.result, response.utf8);
+        let (first, last) = range.map_or((0, u32::MAX), |(start, end)| (start.0, end.0));
+        let shown = digest::tokens_between(&tokens, first, last);
+        let value = digest::with_legend(shown, &options["legend"]);
+        // Nothing at all is what a server still loading says.
+        let all = range.is_some() && !features::gives_ranges(&options);
+        if all && !tokens.is_empty() {
+            let kept = Some((response.server, doc.version, tokens));
+            self.docs.get_mut(path).expect("found above").tokens = kept;
+        }
+        value
+    }
+
+    fn list_actions(&mut self, responses: &[Response], peek: bool) -> Value {
+        let actions: Vec<(usize, Value)> = responses
+            .iter()
+            .flat_map(|r| r.items().map(|a| (r.server, a.clone())))
+            .filter(|(_, action)| action["disabled"].is_null())
+            .collect();
+        let listed = actions
+            .iter()
+            .enumerate()
+            .map(|(index, (server, a))| json!({"index": index, "title": a["title"], "kind": a["kind"], "preferred": a["isPreferred"] == true, "server": self.servers[*server].name}))
+            .collect();
+        // A look (the hint that a fix exists) must not replace the
+        // actions the user is choosing from: they are run by index.
+        if !peek {
+            self.actions = actions;
+        }
+        listed
+    }
+
     // ---- completion resolve
 
-    fn resolve_completion(&mut self, id: u64, path: String, args: &Value) {
-        let label = args["label"].as_str().unwrap_or_default();
+    fn resolve_completion(&mut self, id: u64, path: String, label: String) {
         let candidate = self
             .round
             .as_ref()
@@ -754,35 +571,28 @@ impl Session {
             return self.fail(id, "no such completion candidate");
         };
         let (server, item) = (candidate.server, candidate.raw.clone());
-        let args = json!({"item": item, "utf8": self.servers[server].utf8});
         let resolves = self.servers[server]
             .caps
             .provides(feature(crate::caps::COMPLETION), "", "")
             .is_some_and(|(_, o)| o["resolveProvider"] == true);
-        let requests = if resolves && self.servers[server].state == crate::server::State::Ready {
-            vec![(server, item)]
+        let params = if resolves && self.servers[server].state == crate::server::State::Ready {
+            vec![item.clone()]
         } else {
             vec![]
         };
-        self.start_job(
-            id,
-            "resolve",
-            path,
-            args,
-            "completionItem/resolve",
-            requests,
-        );
-        self.finish_job_if_done(id);
+        let request = Request::CompletionItemResolve {
+            label,
+            server,
+            item,
+        };
+        self.send_to(server, id, request, path, params);
+        self.finish_if_answered(id); // with what is known, if nobody was asked
     }
 
     // ---- code actions: resolve, then edit, then command
 
-    fn execute_action(&mut self, id: u64, path: String, args: &Value) {
-        let Some((server, action)) = args["index"]
-            .as_u64()
-            .and_then(|i| self.actions.get(Fit::<usize>::fit(i)))
-            .cloned()
-        else {
+    fn execute_action(&mut self, id: u64, path: String, index: usize) {
+        let Some((server, action)) = self.actions.get(index).cloned() else {
             return self.fail(id, "no such code action");
         };
         let lazy = action["edit"].is_null() && !action["command"].is_string();
@@ -791,15 +601,13 @@ impl Session {
             .provides(feature("code-action"), "", "")
             .is_some_and(|(_, o)| o["resolveProvider"] == true);
         if lazy && resolves {
-            let args = json!({"server": server, "action": action});
-            self.start_job(
-                id,
-                "action-resolve",
-                path,
-                args,
-                "codeAction/resolve",
-                vec![(server, action)],
-            );
+            let params = vec![action.clone()];
+            let request = Request::CodeActionResolve {
+                index,
+                server,
+                action,
+            };
+            self.send_to(server, id, request, path, params);
         } else {
             self.apply_action(id, path, server, &action);
         }
@@ -842,10 +650,9 @@ impl Session {
     }
 
     /// A command from the buffer's list, run by the user.
-    fn run_user_command(&mut self, id: u64, path: String, args: &Value, start: Option<Pos>) {
+    fn run_user_command(&mut self, id: u64, path: String, name: String, start: Option<Pos>) {
         use crate::config::Arguments;
         let doc = &self.docs[&path];
-        let name = args["command"].as_str().unwrap_or_default();
         let Some(info) = self.commands(doc).into_iter().find(|c| c.id == name) else {
             return self.fail(id, format!("no server offers the command `{name}` here"));
         };
@@ -858,25 +665,23 @@ impl Session {
             return;
         };
         // An adapter's command is a request of the server's own.
-        let utf8 = self.servers[server].utf8;
+        let (line, character) = doc.to_lsp(start.unwrap_or((0, 0)), self.servers[server].utf8);
         let target = crate::adapter::Target {
             uri: doc.uri.as_str(),
-            start: position(doc.to_lsp(start.unwrap_or((0, 0)), utf8)),
+            start: json!({"line": line, "character": character}),
         };
-        if let Some((method, params)) = self.servers[server].adapter.run(name, &target) {
-            return self.start_job(
-                id,
-                "adapter-command",
-                path,
-                json!({"server": server, "command": name}),
+        if let Some((method, params)) = self.servers[server].adapter.run(&name, &target) {
+            let request = Request::Custom {
                 method,
-                vec![(server, params)],
-            );
+                server,
+                command: name,
+            };
+            return self.send_to(server, id, request, path, vec![params]);
         }
         let shape = self.servers[server]
             .config
             .commands
-            .get(name)
+            .get(&name)
             .map_or_default(|c| c.arguments);
         let arguments = match shape {
             Arguments::None => json!([]),
@@ -886,14 +691,12 @@ impl Session {
             Arguments::TextDocument => json!([{"textDocument": {"uri": doc.uri.as_str()}}]),
         };
         // Run by the user, so text it answers with is for the user to read.
-        self.start_job(
-            id,
-            "user-command",
-            path,
-            json!({"title": info.title}),
-            "workspace/executeCommand",
-            vec![(server, json!({"command": name, "arguments": arguments}))],
-        );
+        let params = json!({"command": name, "arguments": arguments});
+        let request = Request::ExecuteCommand {
+            command: name,
+            title: Some(info.title),
+        };
+        self.send_to(server, id, request, path, vec![params]);
     }
 
     fn run_command(&mut self, id: u64, path: String, server: usize, command: &Value) {
@@ -901,14 +704,11 @@ impl Session {
             return self.finish(id, json!(true));
         }
         let params = json!({"command": command["command"], "arguments": command["arguments"]});
-        self.start_job(
-            id,
-            "command",
-            path,
-            Value::Null,
-            "workspace/executeCommand",
-            vec![(server, params)],
-        );
+        let request = Request::ExecuteCommand {
+            command: command["command"].as_str().unwrap_or_default().into(),
+            title: None,
+        };
+        self.send_to(server, id, request, path, vec![params]);
     }
 
     // ---- workspace edits

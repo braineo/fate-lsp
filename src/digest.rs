@@ -113,15 +113,30 @@ pub fn markup(contents: &Value) -> String {
     }
 }
 
+/// What a server responded with, and not null.
+pub struct Response {
+    pub server: usize,
+    pub result: Value,
+    /// Its positions count UTF-8 bytes.
+    pub utf8: bool,
+}
+
+impl Response {
+    /// The items of a result that is a list.
+    pub fn items(&self) -> impl Iterator<Item = &Value> {
+        self.result.as_array().into_iter().flatten()
+    }
+}
+
 /// Location, Location[] or LocationLink[] from any number of servers.
-pub fn locations(texts: &mut Texts, parts: &[(Value, bool)]) -> Value {
+pub fn locations(texts: &mut Texts, responses: &[Response]) -> Value {
     let mut seen = std::collections::HashSet::new();
     let mut out = vec![];
-    for (result, utf8) in parts {
-        let items = match result {
-            Value::Array(items) => items.clone(),
-            Value::Object(_) => vec![result.clone()],
-            _ => vec![],
+    for response in responses {
+        let items = match &response.result {
+            Value::Array(items) => items.as_slice(),
+            result @ Value::Object(_) => std::slice::from_ref(result),
+            _ => &[],
         };
         for item in items {
             let (uri, range) = if item["targetUri"].is_string() {
@@ -130,7 +145,7 @@ pub fn locations(texts: &mut Texts, parts: &[(Value, bool)]) -> Value {
                 (&item["uri"], &item["range"])
             };
             let Some(path) = path_of(uri) else { continue };
-            let place = texts.place(&path, &range["start"], *utf8);
+            let place = texts.place(&path, &range["start"], response.utf8);
             if seen.insert((path, place["line"].as_u64(), place["col"].as_u64())) {
                 out.push(place);
             }
@@ -315,10 +330,10 @@ fn one_signature(sig: &Value, result: &Value) -> Value {
 }
 
 /// InlayHint[] as [{pos, text, left, right}].
-pub fn inlay_hints(doc: &Document, parts: &[(Value, bool)]) -> Value {
+pub fn inlay_hints(doc: &Document, responses: &[Response]) -> Value {
     let mut out = vec![];
-    for (result, utf8) in parts {
-        for hint in result.as_array().into_iter().flatten() {
+    for response in responses {
+        for hint in response.items() {
             let text = match &hint["label"] {
                 Value::String(s) => s.clone(),
                 Value::Array(parts) => parts.iter().filter_map(|p| p["value"].as_str()).collect(),
@@ -326,7 +341,7 @@ pub fn inlay_hints(doc: &Document, parts: &[(Value, bool)]) -> Value {
             };
             let p = &hint["position"];
             out.push(json!({
-                "pos": doc.from_lsp(p["line"].as_u64().unwrap_or(0).fit(), p["character"].as_u64().unwrap_or(0).fit(), *utf8),
+                "pos": doc.from_lsp(p["line"].as_u64().unwrap_or(0).fit(), p["character"].as_u64().unwrap_or(0).fit(), response.utf8),
                 "text": text,
                 "left": hint["paddingLeft"].as_bool().unwrap_or(false),
                 "right": hint["paddingRight"].as_bool().unwrap_or(false),

@@ -199,6 +199,7 @@ LEVEL is 1 for an error, 2 for a warning; a server that is fine is absent.")
 (defvar-local fate-lsp--completion nil "(START-MARKER . CANDIDATES) from the latest response.")
 (defvar-local fate-lsp--diagnostics nil "Those of all servers.")
 (defvar-local fate-lsp--diagnostics-of nil "Alist of (SERVER . DIAGNOSTICS).")
+(defvar-local fate-lsp--view nil "The first line in view, as the core knows it.")
 (defvar-local fate-lsp--report-fn nil)
 (defvar-local fate-lsp--resolved nil "Label -> resolved completion details for the current candidates.")
 (defvar-local fate-lsp--resolving nil "Label -> callbacks waiting for its details.")
@@ -449,10 +450,13 @@ For commands the user invoked and is waiting on; never for typing."
        (with-current-buffer buffer (fate-lsp--completion-arrived msg)))
       ("diagnostics"
        (with-current-buffer buffer
-         (pcase-dolist (`(,server ,items) (plist-get msg :changed))
-           (setf (alist-get server fate-lsp--diagnostics-of nil 'remove #'equal) items))
-         (setq fate-lsp--diagnostics (apply #'append (mapcar #'cdr fate-lsp--diagnostics-of)))
-         (fate-lsp--diagnostics-arrived)))
+         (let* ((lines (plist-get msg :lines))
+                (there (lambda (d) (<= (car lines) (car (plist-get d :start)) (1- (cadr lines))))))
+           (pcase-dolist (`(,server ,items) (plist-get msg :changed))
+             (cl-symbol-macrolet ((old (alist-get server fate-lsp--diagnostics-of nil 'remove #'equal)))
+               (setf old (if lines (append items (cl-remove-if there old)) items))))
+           (setq fate-lsp--diagnostics (apply #'append (mapcar #'cdr fate-lsp--diagnostics-of)))
+           (fate-lsp--diagnostics-arrived lines))))
       ("describe"
        (with-current-buffer (get-buffer-create "*fate-lsp*")
          (let ((inhibit-read-only t))
@@ -506,6 +510,7 @@ The result is clamped to that line."
   "Send the whole buffer.
 Also the recovery path whenever an edit cannot be described incrementally."
   (setq fate-lsp--version 0 fate-lsp--before nil fate-lsp--completion nil
+        fate-lsp--view nil
         fate-lsp--diagnostics-of nil)   ; the core starts afresh with these
   (let* ((base (or (locate-dominating-file default-directory ".git") default-directory))
          (absolute (lambda (dir) (directory-file-name (file-local-name (expand-file-name dir base))))))
@@ -524,8 +529,16 @@ Also the recovery path whenever an edit cannot be described incrementally."
 (defun fate-lsp--before-change (beg end)
   (setq fate-lsp--before (list beg end (fate-lsp--pos beg) (fate-lsp--pos end))))
 
+(defun fate-lsp--references-forget ()
+  "Take back the question for references, if there is one."
+  (when fate-lsp--references
+    (remhash fate-lsp--references fate-lsp--callbacks)
+    (setq fate-lsp--references nil)))
+
 (defun fate-lsp--after-change (beg end old-length)
   (setq fate-lsp--changed t)
+  ;; The core ends it too, but the answer may already be on its way.
+  (fate-lsp--references-forget)
   (pcase fate-lsp--before
     ;; The usual case: the change is exactly the region announced beforehand.
     ((and `(,b ,e ,start ,stop) (guard (and (= b beg) (= (- e b) old-length))))
@@ -548,9 +561,7 @@ Also the recovery path whenever an edit cannot be described incrementally."
 (defun fate-lsp--post-command ()
   ;; Another candidate may be highlighted now.
   (when completion-in-region-mode (fate-lsp--prefetch-soon))
-  (when (and fate-lsp--references (eq this-command 'keyboard-quit))
-    (remhash fate-lsp--references fate-lsp--callbacks)
-    (setq fate-lsp--references nil))
+  (when (eq this-command 'keyboard-quit) (fate-lsp--references-forget))
   (when fate-lsp--changed
     (setq fate-lsp--changed nil)
     (if (and (memq this-command fate-lsp-completion-commands)
@@ -831,8 +842,9 @@ core's side instead if that shows."
     ('flymake nil)
     (_ (featurep 'flycheck))))
 
-(defun fate-lsp--map-diagnostics (fn)
-  "Call FN with (BEG END SEVERITY MESSAGE) for each diagnostic of this buffer."
+(defun fate-lsp--map-diagnostics (fn &optional diagnostics)
+  "Call FN with (BEG END SEVERITY MESSAGE) for each diagnostic of this buffer.
+Or for each of DIAGNOSTICS."
   (mapcar (lambda (d)
             (let* ((beg (fate-lsp--point (plist-get d :start)))
                    (end (max (fate-lsp--point (plist-get d :end))
@@ -841,7 +853,7 @@ core's side instead if that shows."
                        (if-let* ((src (plist-get d :src)))
                            (format "%s: %s" src (plist-get d :msg))
                          (plist-get d :msg)))))
-          fate-lsp--diagnostics))
+          (or diagnostics fate-lsp--diagnostics)))
 
 (defun fate-lsp-flymake (report-fn &rest _)
   "Flymake backend for `fate-lsp-mode'."
@@ -877,10 +889,30 @@ are not typing, diagnostics are shown as they arrive.  0 shows them at once."
 
 (defvar-local fate-lsp--diagnostics-timer nil)
 
-(defun fate-lsp--diagnostics-arrived ()
+(defvar-local fate-lsp--diagnostics-waiting nil
+  "The lines whose diagnostics arrived and are not shown yet, oldest first.
+Each is (FIRST END), or `all'.")
+
+(defun fate-lsp--diagnostics-arrived (&optional lines)
+  "Show the diagnostics of LINES, (FIRST END), or all, once nobody is typing."
+  ;; The core sends many in parts, and first those in view.
+  (when (and lines (eq (current-buffer) (window-buffer)))
+    (let ((line (1- (line-number-at-pos (window-start) t))))
+      (unless (eql line fate-lsp--view)
+        (fate-lsp--send :m "view" :path fate-lsp--path :line (setq fate-lsp--view line)))))
+  (setq fate-lsp--diagnostics-waiting
+        (and lines (not (memq 'all fate-lsp--diagnostics-waiting))
+             (append (cl-remove-if (lambda (old) (<= (car lines) (car old) (cadr old) (cadr lines)))
+                                   fate-lsp--diagnostics-waiting)
+                     (list lines))))
+  (unless fate-lsp--diagnostics-waiting (setq fate-lsp--diagnostics-waiting '(all)))
+  (fate-lsp--diagnostics-show))
+
+(defun fate-lsp--diagnostics-show ()
   (when fate-lsp--diagnostics-timer (cancel-timer fate-lsp--diagnostics-timer))
   (if (<= fate-lsp-diagnostics-delay 0)
-      (fate-lsp--report-diagnostics)
+      (while fate-lsp--diagnostics-waiting
+        (fate-lsp--report-diagnostics (pop fate-lsp--diagnostics-waiting)))
     ;; An idle timer set when Emacs has been idle for longer runs at once.
     (setq fate-lsp--diagnostics-timer
           (run-with-idle-timer
@@ -888,9 +920,19 @@ are not typing, diagnostics are shown as they arrive.  0 shows them at once."
            (lambda (buffer)
              (when (buffer-live-p buffer)
                (with-current-buffer buffer
-                 (fate-lsp--report-diagnostics)
-                 ;; The idle timer has asked with the ones before.
-                 (fate-lsp--hint-refresh))))
+                 (let ((lines (pop fate-lsp--diagnostics-waiting))
+                       (line (1- (line-number-at-pos nil t))))
+                   (fate-lsp--report-diagnostics lines)
+                   ;; The idle timer has asked with the ones before.
+                   (when (or (not (consp lines)) (<= (car lines) line (1- (cadr lines))))
+                     (fate-lsp--hint-refresh)))
+                 ;; Keys are read between two parts.
+                 (when fate-lsp--diagnostics-waiting
+                   (setq fate-lsp--diagnostics-timer
+                         (run-with-timer 0.05 nil (lambda ()
+                                                    (when (buffer-live-p buffer)
+                                                      (with-current-buffer buffer
+                                                        (fate-lsp--diagnostics-show))))))))))
            (current-buffer)))))
 
 (defface fate-lsp-unnecessary '((t :inherit shadow))
@@ -898,10 +940,12 @@ are not typing, diagnostics are shown as they arrive.  0 shows them at once."
 (defface fate-lsp-deprecated '((t :strike-through t))
   "Face for code a server calls deprecated.")
 
-(defun fate-lsp--draw-tags ()
-  "Fade or strike out the text of diagnostics that servers tag so."
-  (remove-overlays nil nil 'fate-lsp-tag t)
-  (dolist (d fate-lsp--diagnostics)
+(defun fate-lsp--draw-tags (beg end diagnostics)
+  "Fade or strike out the text of DIAGNOSTICS that servers tag so.
+They are all that touch the text from BEG to END."
+  (dolist (overlay (overlays-in beg end))
+    (when (overlay-get overlay 'fate-lsp-tag) (delete-overlay overlay)))
+  (dolist (d diagnostics)
     (dolist (tag (plist-get d :tags))
       (when-let* ((face (pcase tag (1 'fate-lsp-unnecessary) (2 'fate-lsp-deprecated))))
         (let ((overlay (make-overlay (fate-lsp--point (plist-get d :start))
@@ -909,19 +953,46 @@ are not typing, diagnostics are shown as they arrive.  0 shows them at once."
           (overlay-put overlay 'fate-lsp-tag t)
           (overlay-put overlay 'face face))))))
 
-(defun fate-lsp--report-diagnostics ()
-  (fate-lsp--draw-tags)
+(defun fate-lsp--report-diagnostics (&optional lines)
+  "Show the diagnostics of LINES, (FIRST END), or all."
+  (if (consp lines)
+      (save-restriction
+        (widen)
+        (fate-lsp--report-part (fate-lsp--point (list (car lines) 0))
+                               (if (< (cadr lines) (line-number-at-pos (point-max)))
+                                   (fate-lsp--point (list (cadr lines) 0))
+                                 (point-max))
+                               lines))
+    (setq fate-lsp--diagnostics-waiting nil)
+    (fate-lsp--report-part (point-min) (point-max) nil)))
+
+(defun fate-lsp--report-part (beg end lines)
+  "Show the diagnostics from BEG to END, which are LINES, or all without."
+  (let ((diagnostics
+         (if lines
+             ;; Flymake deletes those that touch the region, such as one that
+             ;; begins above it: they are given again.
+             (cl-remove-if-not
+              (lambda (d)
+                (and (< (car (plist-get d :start)) (cadr lines))
+                     (or (>= (car (plist-get d :start)) (car lines))
+                         (and (>= (car (plist-get d :end)) (car lines))
+                              (> (fate-lsp--point (plist-get d :end)) beg)))))
+              fate-lsp--diagnostics)
+           fate-lsp--diagnostics)))
+  (fate-lsp--draw-tags beg end diagnostics)
   (cond
    ((and (fate-lsp--use-flycheck-p) (bound-and-true-p flycheck-mode))
     (flycheck-buffer))
    (fate-lsp--report-fn
     (funcall fate-lsp--report-fn
-             (fate-lsp--map-diagnostics
+             (and diagnostics (fate-lsp--map-diagnostics
               (lambda (beg end sev msg)
                 (flymake-make-diagnostic
                  (current-buffer) beg end
-                 (pcase sev (1 :error) (2 :warning) (_ :note)) msg)))
-             :region (cons (point-min) (point-max))))))
+                 (pcase sev (1 :error) (2 :warning) (_ :note)) msg))
+              diagnostics))
+             :region (cons beg end))))))
 
 ;;;; Edits
 

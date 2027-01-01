@@ -1,5 +1,5 @@
 use crate::digest::Fit;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use ropey::Rope;
 use tokio::time::{Duration, Instant};
@@ -7,6 +7,20 @@ use url::Url;
 
 use crate::config::ServerRef;
 use crate::wire::{Diag, Pos};
+
+/// From a line to another, which is not included.
+pub type Lines = (u32, u32);
+
+/// Diagnostics in one message. Emacs stops while it draws them, which is felt
+/// when they are thousands; and for each message Flymake goes through all it
+/// has, so that small parts take longer in all.
+const PART: usize = 600;
+
+fn in_lines(items: &[Diag], lines: Lines) -> impl Iterator<Item = &Diag> {
+    items
+        .iter()
+        .filter(move |d| (lines.0..lines.1).contains(&d.start.0))
+}
 
 pub struct Document {
     pub path: String,
@@ -31,7 +45,15 @@ pub struct Document {
     pub pulling: HashMap<usize, i64>,
     /// What Emacs has, by server.
     pub sent_diagnostics: HashMap<usize, Vec<Diag>>,
+    /// When the last round of sending began.
     pub sent_at: Option<Instant>,
+    /// What is left of the round: lines, and whether they are sent even if
+    /// Emacs was told the same.
+    pub parts: VecDeque<(Lines, bool)>,
+    /// Lines from here on have moved in Emacs since it was told of them.
+    pub moved: Option<u32>,
+    /// The first line in view, or that of the last edit.
+    pub view: u32,
     pub edited_at: Option<Instant>,
     /// How long after an edit Emacs would not show diagnostics.
     pub hold: Duration,
@@ -55,6 +77,96 @@ impl Document {
             feature
         };
         self.filters.get(&server).is_some_and(|f| f.allows(feature))
+    }
+
+    /// What `server` says of the document now, in the order of the text.
+    fn diagnostics_of(&self, server: usize) -> Vec<Diag> {
+        let mut items: Vec<Diag> = [false, true]
+            .iter()
+            .filter_map(|pulled| self.diagnostics.get(&(server, *pulled)))
+            .flatten()
+            .cloned()
+            .collect();
+        items.sort_by_key(|d| d.start);
+        items
+    }
+
+    /// The text moved below `line`, so what Emacs draws there did too.
+    pub fn moved_from(&mut self, line: u32) {
+        let forced = self.parts.drain(..).filter(|(_, forced)| *forced);
+        let first = forced.map(|((from, _), _)| from).chain(self.moved).min();
+        self.moved = Some(first.map_or(line, |first| first.min(line)));
+    }
+
+    /// Plan a round: the parts of the text Emacs has to be told of, from the
+    /// one in view on.
+    fn plan_parts(&mut self, now: &[(usize, Vec<Diag>)]) {
+        let mut starts: Vec<u32> = now.iter().flat_map(|(_, d)| d).map(|d| d.start.0).collect();
+        starts.sort_unstable();
+        let mut cuts = vec![0];
+        let mut at = PART;
+        // The last part may be half as long again rather than leave a few.
+        while at + PART / 2 < starts.len() {
+            let line = starts[at];
+            if line > *cuts.last().expect("starts with one") {
+                cuts.push(line);
+            }
+            at += PART;
+        }
+        cuts.push(u32::MAX);
+        let mut parts: VecDeque<(Lines, bool)> = cuts
+            .windows(2)
+            .map(|cut| {
+                let forced = self.moved.is_some_and(|line| line < cut[1]);
+                ((cut[0], cut[1]), forced)
+            })
+            .collect();
+        let seen = parts.iter().position(|(lines, _)| self.view < lines.1);
+        parts.rotate_left(seen.unwrap_or(0));
+        self.moved = None;
+        self.parts = parts;
+    }
+
+    /// The next part Emacs has to be told of: its lines, and what each server
+    /// that has something else there has there now.
+    #[allow(clippy::type_complexity)]
+    pub fn next_part(&mut self, at: Instant) -> Option<(Lines, Vec<(usize, Vec<Diag>)>)> {
+        let now: Vec<(usize, Vec<Diag>)> = self
+            .servers
+            .iter()
+            .map(|id| (*id, self.diagnostics_of(*id)))
+            .collect();
+        if self.parts.is_empty() {
+            self.plan_parts(&now);
+            self.sent_at = Some(at);
+        }
+        while let Some((lines, forced)) = self.parts.pop_front() {
+            let mut changed = vec![];
+            for (id, items) in &now {
+                let sent = self.sent_diagnostics.entry(*id).or_default();
+                if in_lines(items, lines).eq(in_lines(sent, lines)) {
+                    continue;
+                }
+                let part: Vec<Diag> = in_lines(items, lines).cloned().collect();
+                sent.retain(|d| !(lines.0..lines.1).contains(&d.start.0));
+                sent.extend(part.iter().cloned());
+                sent.sort_by_key(|d| d.start);
+                changed.push((*id, part));
+            }
+            if forced || !changed.is_empty() {
+                return Some((lines, changed));
+            }
+        }
+        None
+    }
+
+    /// Whether Emacs knows all there is.
+    pub fn told(&self) -> bool {
+        self.parts.is_empty()
+            && self.servers.iter().all(|id| {
+                let sent = self.sent_diagnostics.get(id).map_or(&[][..], Vec::as_slice);
+                self.diagnostics_of(*id) == sent
+            })
     }
 
     fn line(&self, line: u32) -> usize {
@@ -147,6 +259,9 @@ mod tests {
             pulling: HashMap::new(),
             sent_diagnostics: HashMap::new(),
             sent_at: None,
+            parts: VecDeque::new(),
+            moved: None,
+            view: 0,
             edited_at: None,
             hold: Duration::ZERO,
             tokens: None,

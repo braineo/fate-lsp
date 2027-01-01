@@ -57,6 +57,8 @@ pub enum FromEmacs {
         id: u64,
         path: String,
         version: i32,
+        /// With `args`, a `Request` of the session; read there, so that one
+        /// it does not know can be answered.
         kind: String,
         #[serde(default)]
         start: Option<Pos>,

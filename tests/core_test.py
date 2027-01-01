@@ -592,7 +592,7 @@ class Core(unittest.TestCase):
         self.assertEqual(self.logged("textDocument/formatting", "one", timeout=0.2), [])
         self.assertEqual(self.logged("textDocument/formatting", "two")[-1]["params"]["options"], {"tabSize": 4, "insertSpaces": True})
         # The chooser can be reopened and knows the current one.
-        self.assertEqual(self.ask("formatters", args={"server": "two"})["value"]["choose"]["current"], "two")
+        self.assertEqual(self.format(server="two", choose=True)["value"]["choose"]["current"], "two")
         # Naming a server that cannot format here is an error, not a fallback.
         self.assertIn("which does not offer formatting here", self.format(server="gone")["error"])
         self.send(m="describe", path=self.path, formatter="one")

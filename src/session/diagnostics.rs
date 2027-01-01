@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use tokio::time::Instant;
 
 use super::Session;
-use crate::caps::{DIAGNOSTICS, PULL_DIAGNOSTICS};
+use crate::caps::Feature;
 use crate::document::Document;
 use crate::results::Fit;
 use crate::server::Pending;
@@ -44,7 +44,7 @@ impl Session {
             }
             return;
         };
-        if !doc.allows(server, DIAGNOSTICS) {
+        if !doc.allows(server, Feature::Diagnostics) {
             return;
         }
         if params["version"]
@@ -77,7 +77,7 @@ impl Session {
         let Some(doc) = self.docs.get(path) else {
             return;
         };
-        let targets = self.providers(doc, PULL_DIAGNOSTICS);
+        let targets = self.providers(doc, Feature::Diagnostics);
         let (uri, version) = (doc.uri.to_string(), doc.version);
         for (id, _, options) in targets {
             let mut params = json!({"textDocument": {"uri": uri}});
@@ -85,7 +85,7 @@ impl Session {
                 params["identifier"] = json!(identifier);
             }
             let request = self.servers[id].request(
-                "textDocument/diagnostic",
+                Feature::Diagnostics.method(),
                 params,
                 Pending::Diagnostics {
                     path: path.to_string(),

@@ -5,6 +5,7 @@ use ropey::Rope;
 use tokio::time::{Duration, Instant};
 use url::Url;
 
+use crate::caps::Feature;
 use crate::config::ServerRef;
 use crate::wire::{Diag, Pos};
 
@@ -69,13 +70,7 @@ pub fn is_word(c: char) -> bool {
 
 impl Document {
     /// Whether the configuration lets `server` serve `feature` for this document.
-    pub fn allows(&self, server: usize, feature: &str) -> bool {
-        // Pushed and pulled diagnostics are one feature to the user.
-        let feature = if feature == crate::caps::PULL_DIAGNOSTICS {
-            crate::caps::DIAGNOSTICS
-        } else {
-            feature
-        };
+    pub fn allows(&self, server: usize, feature: Feature) -> bool {
         self.filters.get(&server).is_some_and(|f| f.allows(feature))
     }
 

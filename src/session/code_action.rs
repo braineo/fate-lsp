@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use super::Session;
 use super::apply_edit::Apply;
 use super::language_features::Request;
-use crate::caps::feature;
+use crate::caps::Feature;
 use crate::results::{self, Response, Texts};
 use crate::wire::ToEmacs;
 
@@ -42,7 +42,7 @@ impl Session {
         let lazy = action["edit"].is_null() && !action["command"].is_string();
         let resolves = self.servers[server]
             .caps
-            .provides(feature("code-action"), "", "")
+            .provides(Feature::CodeAction, "", "")
             .is_some_and(|(_, o)| o["resolveProvider"] == true);
         if lazy && resolves {
             let params = vec![action.clone()];

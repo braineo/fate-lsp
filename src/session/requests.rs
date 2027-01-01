@@ -14,6 +14,7 @@ use tokio::time::Instant;
 
 use super::Session;
 use super::language_features::{self as features, Recipient, Request};
+use crate::caps::Feature;
 use crate::results::{self, Response, Texts};
 use crate::server::Pending;
 use crate::wire::{Pos, ToEmacs};
@@ -159,7 +160,7 @@ impl Session {
         };
         let mut providers = self.providers(doc, feature);
         if providers.is_empty() {
-            return self.fail(id, format!("no server provides {feature} here"));
+            return self.fail(id, format!("no server provides {} here", feature.name()));
         }
         // Formatting is done by one server, and which one is the user's choice.
         if let Request::Formatting(args) | Request::RangeFormatting(args) = &request {
@@ -459,7 +460,7 @@ impl Session {
         };
         // The numbers in the result index the names the server gave at start.
         let options = self
-            .providers(doc, "semantic-tokens")
+            .providers(doc, Feature::SemanticTokens)
             .into_iter()
             .find(|(server, ..)| *server == response.server)
             .map_or(Value::Null, |(_, _, options)| options);

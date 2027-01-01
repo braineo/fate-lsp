@@ -36,7 +36,7 @@ impl Session {
         let mut filters = HashMap::new();
         let mut unavailable: Vec<(String, String)> = vec![];
         for server_ref in &lang.servers {
-            let name = &server_ref.name().to_string();
+            let name = &server_ref.name.clone();
             let Some(config) = self.config.servers.get(name).cloned() else {
                 unavailable.push((name.clone(), "not defined in the configuration".to_string()));
                 continue;

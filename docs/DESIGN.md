@@ -395,7 +395,7 @@ which needs path mapping per server.
 | A server with unusual settings                           | The same, with placeholders. No code.                                                                                                                               |
 | A second server for a language, limited to some features | `only` / `except` in the language entry. No code.                                                                                                                   |
 | A server's own requests, settings shape or commands | An adapter: a file under `src/adapter/`, a line in `adapter::by_name`, and `adapter = "NAME"` in the server's definition. No Elisp. |
-| An LSP feature | A row in `caps.rs`, a variant of `Request` in `session/language_features.rs`, for which the compiler then asks the params and the result, and the Emacs function that shows it. No new message types. |
+| An LSP feature | A line in `features!` in `caps.rs`, a variant of `Request` in `session/language_features.rs`, for which the compiler then asks the params and the result, and the Emacs function that shows it. No new message types. |
 
 Features that are not request and answer (semantic tokens with deltas, watched
 files, code lens refresh) still need their own state in the session.

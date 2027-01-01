@@ -436,6 +436,37 @@
                            (overlays-in (point-min) (point-max)))
                    '((5 9 fate-lsp-unnecessary))))))
 
+;; A server's question waits for a pause and for the minibuffer to be free.
+(ert-deftest fake-question-from-a-server ()
+  (fake-with-buffer
+    (goto-char (point-min))
+    (insert "QUESTION\n")
+    (let (idle busy prompts answer (reply (lambda (choices) (cadr choices))))
+      (cl-letf (((symbol-function 'current-idle-time) (lambda () idle))
+                ((symbol-function 'active-minibuffer-window) (lambda () busy))
+                ((symbol-function 'completing-read)
+                 (lambda (prompt choices &rest _) (push prompt prompts) (funcall reply choices))))
+        (cl-flet ((hover ()
+                    (setq answer nil)
+                    (goto-char (point-min))
+                    (fate-lsp--request "hover" (lambda (value _error) (setq answer value))
+                                       :start (fate-lsp--pos (point)))))
+          (hover)
+          (fake-wait #'ignore 0.6)
+          (should-not prompts)          ; typing
+          (setq idle (seconds-to-time 1) busy t)
+          (fake-wait #'ignore 0.6)
+          (should-not prompts)          ; another prompt is open
+          (setq busy nil)
+          (should (fake-wait (lambda () answer)))
+          (should (equal prompts '("fake: Restart? ")))
+          (should (equal (json-parse-string answer :object-type 'plist) '(:title "No")))
+          ;; Quitting is an answer too.
+          (setq reply (lambda (_) (signal 'quit nil)))
+          (hover)
+          (should (fake-wait (lambda () answer)))
+          (should (equal answer "null")))))))
+
 (ert-deftest fake-details-of-a-candidate-are-asked-for-once ()
   (fake-with-buffer
     (let ((asked 0) answers)

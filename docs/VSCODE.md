@@ -74,6 +74,7 @@ The VS Code extensions for those add client-side logic of their own.
 
 | Area | VS Code | fate-lsp |
 |---|---|---|
+| Questions from a server (`window/showMessageRequest`) | a notification with buttons | a `completing-read` prompt, opened once Emacs has been idle for half a second and no other prompt is open; quitting it answers that nothing was chosen |
 | Hover | on mouse hover | `fate-lsp-hover`: a popup at point, gone with the next command; through ElDoc as well with `fate-lsp-eldoc-hover` |
 | Signature help | popup on trigger characters | one line in the echo area, through ElDoc, by default. With `fate-lsp-signature-popup`, a popup above the call as in VS Code; the server is not told which overload is being looked at |
 | Diagnostics while typing | drawn as they arrive | held until typing pauses for `fate-lsp-diagnostics-delay`, so that text does not move where errors are drawn as lines of their own |
@@ -100,8 +101,7 @@ Ordered by how much a user would notice.
 2. Code lens, folding ranges, type hierarchy, document links, on-type formatting, selection ranges.
    `M-x fate-lsp-describe` lists these as not implemented when a server
    offers them.
-3. `window/showMessageRequest` buttons (the text is shown, no choice is sent
-   back) and `window/showDocument`.
+3. `window/showDocument`.
 4. Completion: VS Code's scoring is approximated (first character must
    match; consecutive characters and word starts score higher), not copied.
 

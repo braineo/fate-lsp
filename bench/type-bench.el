@@ -48,6 +48,46 @@
           "self.sx" (keys "DEL") "erv" (tab "servers") ".len();" "\r"
           "let state = State::Rea" (tab "Ready") ";" "\r")))
 
+;; The other scenes, after the benchmark of vowls.el: type on without waiting
+;; for something slow, or move through a large file.  BENCH_SCENE names one.
+(defvar b-scene (or (getenv "BENCH_SCENE") "typing"))
+(defvar b-typed "let total = 1 + 2 + 3 + 4 + 5 + 6 + 7;")
+(pcase b-scene
+  ("references" (setq b-script `((keys "C-b" "M-?" "C-e" "RET") ,b-typed)))
+  ("format" (setq b-script `((keys "<f5>" "C-e" "RET") ,b-typed)))
+  ("scroll" (setq b-script `((keys ,@(make-list 40 "C-v") "M->" "M-<" ,@(make-list 20 "C-n"))))))
+(setq xref-prompt-for-identifier nil)
+
+;; What the slow question came to.  References are shown in another window
+;; that is not selected, so that the keys go on to the same buffer.
+(defvar b-result nil)
+(with-eval-after-load 'xref
+  (setq xref-show-xrefs-function
+        (lambda (fetcher alist)
+          (let ((xrefs (funcall fetcher)))
+            (setq b-result (format "%d references" (length xrefs)))
+            (save-selected-window (xref--show-xref-buffer (lambda () xrefs) alist))))))
+(defun b-formatted-p ()
+  "Whether the line `b-start' put at the end of the file was formatted."
+  (with-current-buffer b-buf
+    (save-excursion (goto-char (point-min))
+                    (when (search-forward "fn bench_format() {}" nil t) (setq b-result "formatted")))))
+(defun b-settle (then &optional tries)
+  "Call THEN 3 s after the last key, or up to 15 s for the slow question."
+  (if (or (not (member b-scene '("references" "format"))) b-result (b-formatted-p) (> (or tries 0) 12))
+      (run-with-timer 3 nil then)
+    (run-with-timer 1 nil #'b-settle then (1+ (or tries 0)))))
+
+;; How late a 10 ms timer is: what Emacs is busy with between keys.
+(defvar b-stall 0)
+(defvar b-stalled 0 "`b-stall' at the last key.")
+(defun b-watch ()
+  (let (last)
+    (run-with-timer 0 0.01 (lambda ()
+                             (let ((now (float-time)))
+                               (when last (setq b-stall (max b-stall (- now last 0.01))))
+                               (setq last now))))))
+
 (defun b-ev (type &optional value) (push (cons type (or value (float-time))) b-events))
 
 (defun b-flatten (script)
@@ -70,9 +110,20 @@
 (defun b-word-before-point ()
   (buffer-substring-no-properties (save-excursion (skip-chars-backward "[:alnum:]_") (point)) (point)))
 
+(defun b-key (event)
+  "EVENT as `last-command-event' has it: TAB and RET are characters there."
+  (pcase event ('tab ?\t) ('return ?\r) (_ event)))
+
+(defun b-key-done ()
+  "The screen is redrawn after the command of a key, whether it failed or not."
+  (redisplay t)
+  (b-ev "K" (format "%f %s" (float-time) (b-key last-command-event)))
+  (b-ev "N" (format "%s after %S" this-command
+                    (buffer-substring-no-properties (max (pos-bol) (- (point) 12)) (point)))))
+
 (defun b-inject (event at)
   "Feed EVENT to the command loop; AT is when the user meant to press it."
-  (b-ev "S" at)
+  (b-ev "S" (format "%f %s" at (b-key event)))
   (setq unread-command-events (nconc unread-command-events (list event))))
 
 (defun b-next (at)
@@ -81,7 +132,7 @@
    (max 0 (- at (float-time))) nil
    (lambda ()
      (pcase (pop b-queue)
-       ('nil (run-with-timer 3 nil b-finish))
+       ('nil (setq b-stalled b-stall) (b-settle b-finish))
        (`(tab ,expected) (b-await expected at 0))
        (`(check ,expected)
         ;; After a TAB: the word before point must be what the user wanted.
@@ -114,11 +165,17 @@ SINCE is when the prefix was finished.  Give up after half a second and type it.
 (defun b-start ()
   (switch-to-buffer b-buf)
   (goto-char (point-min))
-  (search-forward (getenv "BENCH_ANCHOR"))
-  (end-of-line)
-  (let ((cpu0 (float-time (get-internal-run-time))) (t0 (float-time)))
-    ;; K: the command has run and the screen is redrawn.
-    (add-hook 'post-command-hook (lambda () (redisplay t) (b-ev "K") (b-ev "N" (format "%s after %S" this-command (buffer-substring (max (pos-bol) (- (point) 12)) (point))))) 90)
+  (unless (equal b-scene "scroll")
+    (search-forward (getenv "BENCH_ANCHOR")))
+  (unless (member b-scene '("references" "scroll"))
+    (end-of-line))
+  (when (equal b-scene "format")
+    (save-excursion (goto-char (point-max)) (insert "\nfn  bench_format ( )  {  }\n")))
+  (b-watch)
+  (let ((cpu0 (float-time (get-internal-run-time))) (t0 (float-time))
+        (gcs gcs-done) (gc gc-elapsed))
+    (add-hook 'post-command-hook #'b-key-done 90)
+    (add-function :after command-error-function (lambda (&rest _) (b-key-done)))
     (setq b-finish
           (lambda ()
             (when (bound-and-true-p fate-lsp-mode)
@@ -126,13 +183,20 @@ SINCE is when the prefix was finished.  Give up after half a second and type it.
               (accept-process-output nil 0.5))
             (with-temp-file (getenv "BENCH_OUT")
               (insert (format "C %.0f\n" (* 100 (/ (- (float-time (get-internal-run-time)) cpu0) (- (float-time) t0)))))
+              (insert (format "G %d %.0f\n" (- gcs-done gcs) (* 1000 (- gc-elapsed gc))))
+              (insert (format "L %.0f\n" (* 1000 b-stalled)))
+              (when (member b-scene '("references" "format"))
+                (insert (if (with-current-buffer b-buf
+                              (save-excursion (goto-char (point-min)) (search-forward b-typed nil t)))
+                            "T kept\n" "T lost\n"))
+                (insert "R " (or b-result "no answer shown") "\n"))
               (dolist (e (reverse b-events)) (insert (format "%s %s\n" (car e) (cdr e)))))
             (with-current-buffer b-buf (write-region nil nil (concat (getenv "BENCH_OUT") ".buf")))
             (with-current-buffer "*Messages*" (write-region nil nil (concat (getenv "BENCH_OUT") ".msg")))
             ;; Skip exit hooks so a run with the user's init does not touch their saved state.
             (let (kill-emacs-hook) (kill-emacs 0))))
     (setq b-queue (b-flatten b-script))
-    (b-next (+ (float-time) 0.5))))
+    (b-next (+ (float-time) (if (equal b-scene "format") 3 0.5)))))
 
 (setq b-buf (find-file (getenv "BENCH_FILE")))
 (when (and (string-suffix-p ".rs" buffer-file-name) (not (derived-mode-p 'rust-ts-mode 'rust-mode)))
@@ -155,12 +219,14 @@ SINCE is when the prefix was finished.  Give up after half a second and type it.
   ("eglot"
    (require 'eglot)
    (b-corfu)
+   (keymap-global-set "<f5>" 'eglot-format-buffer)
    (apply #'eglot (eglot--guess-contact)))
   ("eglot-booster"                     ; emacs-lsp-booster must be on PATH
    (require 'eglot)
    (require 'eglot-booster)
    (eglot-booster-mode 1)
    (b-corfu)
+   (keymap-global-set "<f5>" 'eglot-format-buffer)
    (apply #'eglot (eglot--guess-contact)))
   ((or "lsp-mode" "lsp-mode-booster")  ; the latter needs LSP_USE_PLISTS=true as well
    (add-to-list 'load-path (expand-file-name "clients" (locate-dominating-file (locate-library "lsp-mode") "clients")))
@@ -187,7 +253,16 @@ SINCE is when the prefix was finished.  Give up after half a second and type it.
                          (cons "emacs-lsp-booster" result)
                        result)))))
    (b-corfu)
+   (keymap-global-set "<f5>" 'lsp-format-buffer)
    (lsp))
+  ("vowls"
+   (keymap-global-set "<f5>" 'vowls-format-buffer)
+   ;; Its own settings; rust-analyzer as Eglot names it.
+   (require 'yasnippet)                ; without it vowls asks servers for plain text
+   (yas-minor-mode 1)
+   (require 'vowls)
+   (b-corfu)
+   (vowls-ensure))
   ("lsp-proxy"
    (add-to-list 'load-path (getenv "LSP_PROXY_DIR"))
    (require 'lsp-proxy)
@@ -197,6 +272,8 @@ SINCE is when the prefix was finished.  Give up after half a second and type it.
    (lsp-proxy-mode 1))
   ;; The baseline: the same popup, filled from the buffer's words, no server.
   ("words"
+   (keymap-global-set "<f5>" #'ignore)
+   (keymap-global-set "M-?" #'ignore)
    (b-corfu)
    ;; Collected once: scanning the buffer on every key would be the cost measured.
    (let ((words (delete-dups (split-string (buffer-string) "[^[:alnum:]_]+" t))))
@@ -206,6 +283,7 @@ SINCE is when the prefix was finished.  Give up after half a second and type it.
                    (list (car b) (cdr b) words)))
                nil t)))
   ("fate"
+   (keymap-global-set "<f5>" 'fate-lsp-format-buffer)
    (add-to-list 'load-path (getenv "FATE_DIR"))
    (require 'fate-lsp-mode)
    (setq fate-lsp-program (expand-file-name "target/release/fate-lsp" (getenv "FATE_DIR")))

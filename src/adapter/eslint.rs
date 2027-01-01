@@ -86,7 +86,10 @@ impl Adapter for Eslint {
         let warn = |what: &str, uri: &Value| {
             vec![Effect::Status {
                 level: 2,
-                text: format!("{what} {}", crate::digest::path_of(uri).unwrap_or_default()),
+                text: format!(
+                    "{what} {}",
+                    crate::results::path_of(uri).unwrap_or_default()
+                ),
             }]
         };
         Some(match method {

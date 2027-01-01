@@ -1,4 +1,4 @@
-use crate::digest::Fit;
+use crate::results::Fit;
 use serde_json::Value;
 
 use crate::wire::{Item, Pos};

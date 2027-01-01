@@ -38,7 +38,7 @@ only the handling of already-parsed messages.
 | `session/*.rs`  | The rest of the actor, one file per part of LSP: `lifecycle`, `text_document_sync`, `diagnostics`, `completion`, `code_action`, `window`, …; `messages` takes what servers send, `describe` is the report. |
 | `session/language_features.rs` | The requests sent for the user: method, params and result of each. |
 | `session/requests.rs` | What holds for all of those: providers, cancelling, retrying, responses. |
-| `digest.rs`     | LSP results to editor-shaped values: locations, edits, symbols.      |
+| `results.rs`    | LSP results to editor-shaped values: locations, edits, symbols.      |
 | `config.rs`     | Servers, languages, per-language feature filters.                    |
 
 Server-specific behaviour does not belong in any of these. It goes in an
@@ -158,15 +158,16 @@ setup for those clients as likely as of the clients.
 | Goal                                  | Status                          | Evidence, and what is missing                                                                                                                                                                                                                                      |
 | ------------------------------------- | ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | 1. Typing never waits | Met | Nothing on the typing path waits: completion, diagnostics, ElDoc, inlay hints and edits are asynchronous. Floods are absorbed in the core. Xref, Imenu and the code action menu must return a value to Emacs, so those commands wait for their answer, up to `fate-lsp-sync-timeout`, interruptible with `C-g`. One bounded wait remains near typing: documentation for the selected candidate (0.3 s at most, abandoned on the next key). |
-| 2. Completion is on time | Met | No debounce, one request per word, stale rounds cancelled, answers shown per server as they land. Fuzzy matching in three tiers, `completionItem/resolve` for documentation and auto-import, text edits that start before the prefix. Each character scored (consecutive runs and word starts first), insert/replace edits, commit characters, candidates offered after a trigger character before any letter. |
-| 3. Capabilities are explicit          | Met                             | `fate-lsp-describe` shows state, static or dynamic source, config filters, unimplemented features and logs. Dynamic registration is honoured, with language, scheme and glob selectors. A command that is not on offer says so at once, and one that gets no answer says so after `fate-lsp-sync-timeout`. |
+| 2. Completion is on time | Met | No debounce, one request per word, stale requests cancelled, answers shown per server as they land. Fuzzy matching in three tiers, `completionItem/resolve` for documentation and auto-import, text edits that start before the prefix. Each character scored (consecutive runs and word starts first), insert/replace edits, commit characters, candidates offered after a trigger character before any letter. |
+| 3. Capabilities are explicit          | Met                             | `fate-lsp-describe` shows state, static or dynamic source, config filters, unsupported features and logs. Dynamic registration is honoured, with language, scheme and glob selectors. A command that is not on offer says so at once, and one that gets no answer says so after `fate-lsp-sync-timeout`. |
 | 4. Several servers is the normal case | Met | One code path. Verified with tsgo + ESLint, pyright + ruff, and servers with different position encodings in one buffer. Each request kind either merges all providers or takes the first in the language's list (`Request::is_for_all_providers` in `session/language_features.rs`). |
 | 5. Standard Emacs interfaces | Met | capf, Flycheck, Flymake, ElDoc, Xref, Imenu. The popup is refreshed on arrival with Corfu, through one of its internal functions; other frontends show the candidates on the next key. Documentation at point is the one thing shown outside these interfaces by default: a popup (`fate-lsp-hover`), because ElDoc's echo area changes height as point moves. |
 
 ## Client design
 
-`fate-lsp-mode.el` is about 1200 lines and holds no LSP knowledge: it never
-sees a server name, a capability object, a URI or a UTF-16 offset. Per buffer
+`fate-lsp-mode.el` holds next to no LSP knowledge: it shows server names but
+never acts on one, and never sees a capability object, a URI or a UTF-16
+offset. Per buffer
 it keeps a version counter, the last `buffer` message (servers, features,
 trigger characters), the latest completion answer and the latest diagnostics.
 
@@ -422,7 +423,7 @@ first server that offers them; formatting uses the one chosen server. Merged
 locations must have duplicates removed, so that two servers naming the same
 place still jump straight there.
 
-Built, not yet reviewed by the user: the edit protocol (digested by the core,
+Built, not yet reviewed by the user: the edit protocol (converted by the core,
 applied by Emacs, refused when the document has moved on, answered back for
 `workspace/applyEdit`).
 

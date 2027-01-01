@@ -7,8 +7,8 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use crate::caps::{COMPLETION, FEATURES, PULL_DIAGNOSTICS};
-use crate::digest::{self, Fit, Response, Texts};
 use crate::document::Document;
+use crate::results::{self, Fit, Response, Texts};
 use crate::wire::Pos;
 
 /// A request, as Emacs names it: `kind` and `args` of its `request` message.
@@ -53,7 +53,6 @@ pub(super) enum Request {
     },
     IncomingCalls,
     OutgoingCalls,
-    #[serde(rename = "resolve")]
     CompletionItemResolve {
         label: String,
         #[serde(skip)]
@@ -61,7 +60,6 @@ pub(super) enum Request {
         #[serde(skip)]
         item: Value,
     },
-    #[serde(rename = "run-command")]
     ExecuteCommand {
         command: String,
         /// Of a command the user ran: the text it answers with is shown.
@@ -331,14 +329,14 @@ impl Recipient<'_> {
 pub(super) fn hover(responses: &[Response]) -> Value {
     let text: Vec<String> = responses
         .iter()
-        .map(|r| digest::markup(&r.result["contents"]))
+        .map(|r| results::markup(&r.result["contents"]))
         .filter(|s| !s.trim().is_empty())
         .collect();
     json!((!text.is_empty()).then(|| text.join("\n\n---\n\n")))
 }
 
 pub(super) fn references(texts: &mut Texts, path: &str, responses: &[Response]) -> Value {
-    let mut places = digest::locations(texts, responses);
+    let mut places = results::locations(texts, responses);
     // Servers send the files in any order, and not the same each time.
     if let Some(places) = places.as_array_mut() {
         places.sort_by_cached_key(|p| {
@@ -377,7 +375,7 @@ pub(super) fn workspace_symbol(texts: &mut Texts, responses: &[Response]) -> Val
     let mut out = vec![];
     for response in responses {
         for symbol in response.items() {
-            let Some(path) = digest::path_of(&symbol["location"]["uri"]) else {
+            let Some(path) = results::path_of(&symbol["location"]["uri"]) else {
                 continue;
             };
             let start = &symbol["location"]["range"]["start"];
@@ -392,7 +390,7 @@ pub(super) fn workspace_symbol(texts: &mut Texts, responses: &[Response]) -> Val
 
 pub(super) fn formatting(texts: &mut Texts, path: &str, responses: &[Response]) -> Value {
     responses.first().map_or(Value::Null, |r| {
-        json!({"changes": [{"path": path, "edits": digest::text_edits(texts, path, &r.result, r.utf8)}]})
+        json!({"changes": [{"path": path, "edits": results::text_edits(texts, path, &r.result, r.utf8)}]})
     })
 }
 
@@ -421,7 +419,7 @@ pub(super) fn rename(texts: &mut Texts, responses: &[Response]) -> Result<Value,
         return Ok(Value::Null);
     };
     texts.check_current(result)?;
-    Ok(digest::workspace_edit(texts, result, *utf8))
+    Ok(results::workspace_edit(texts, result, *utf8))
 }
 
 /// Of `CallHierarchyIncomingCall[]`, or else `CallHierarchyOutgoingCall[]`.
@@ -432,7 +430,7 @@ pub(super) fn calls(texts: &mut Texts, responses: &[Response], incoming: bool) -
         for call in response.items() {
             // A caller is shown where it calls; what is called, where it is defined.
             let item = &call[if incoming { "from" } else { "to" }];
-            let Some(path) = digest::path_of(&item["uri"]) else {
+            let Some(path) = results::path_of(&item["uri"]) else {
                 continue;
             };
             let name = std::slice::from_ref(&item["selectionRange"]);

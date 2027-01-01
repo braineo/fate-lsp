@@ -295,8 +295,8 @@ fn glob_matches(pattern: &Value, path: &str) -> bool {
     let (base, glob) = match pattern.as_str() {
         Some(glob) => (None, glob),
         None => (
-            crate::digest::path_of(&pattern["baseUri"]["uri"])
-                .or_else(|| crate::digest::path_of(&pattern["baseUri"])),
+            crate::results::path_of(&pattern["baseUri"]["uri"])
+                .or_else(|| crate::results::path_of(&pattern["baseUri"])),
             pattern["pattern"].as_str().unwrap_or_default(),
         ),
     };

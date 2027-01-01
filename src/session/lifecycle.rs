@@ -104,10 +104,10 @@ impl Session {
         self.servers[id].state = State::Exited;
         self.servers[id].pending.clear();
         // The next process did not ask what this one asked.
-        self.asks
+        self.questions
             .retain(|_, (server, q)| *server != id || matches!(q, Question::Adapter(_)));
-        if let Some(round) = &mut self.round {
-            round.parts.retain(|s| s.server != id);
+        if let Some(completion) = &mut self.completion {
+            completion.providers.retain(|s| s.server != id);
         }
         let paths: Vec<String> = self
             .docs
@@ -126,7 +126,8 @@ impl Session {
             doc.tokens = None;
             self.schedule_diagnostics(path);
         }
-        self.parked.retain(|(server, _), _| *server != id);
+        self.unopened_diagnostics
+            .retain(|(server, _), _| *server != id);
         self.requests_lost_server(id);
         self.actions.retain(|(server, _)| *server != id);
         if self.progress.remove(&id).is_some() {

@@ -1,4 +1,4 @@
-use crate::digest::Fit;
+use crate::results::Fit;
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use ropey::Rope;
@@ -59,7 +59,7 @@ pub struct Document {
     pub hold: Duration,
     /// All the semantic tokens of a server that cannot give those of a few
     /// lines, and the version of the text they belong to.
-    pub tokens: Option<(usize, i32, Vec<crate::digest::Token>)>,
+    pub tokens: Option<(usize, i32, Vec<crate::results::Token>)>,
 }
 
 /// Whether `c` is part of an identifier.

@@ -473,7 +473,7 @@
       (cl-letf* ((send (symbol-function 'fate-lsp--send))
                  ((symbol-function 'fate-lsp--send)
                   (lambda (&rest m)
-                    (when (equal (plist-get m :kind) "resolve") (cl-incf asked))
+                    (when (equal (plist-get m :kind) "completion-item-resolve") (cl-incf asked))
                     (apply send m))))
         ;; Before the candidate is inserted, and again once it is.
         (fate-lsp--resolve "print" #'ignore)

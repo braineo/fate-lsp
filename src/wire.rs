@@ -235,7 +235,7 @@ pub enum ToEmacs {
     Refresh {
         kind: &'static str,
     },
-    /// Emacs applies `edit` (see digest::workspace_edit) and answers `applied`.
+    /// Emacs applies `edit` (see results::workspace_edit) and answers `applied`.
     ApplyEdit {
         id: u64,
         label: String,

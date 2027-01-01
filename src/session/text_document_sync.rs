@@ -133,7 +133,7 @@ impl Session {
         doc.opened_on.insert(server);
         let uri = doc.uri.to_string();
         self.schedule_pull(path);
-        if let Some(items) = self.parked.remove(&(server, uri.clone())) {
+        if let Some(items) = self.unopened_diagnostics.remove(&(server, uri.clone())) {
             self.diagnostics(server, &json!({"uri": uri, "diagnostics": items}));
         }
     }
@@ -167,8 +167,8 @@ impl Session {
         if let Some(at) = self.diagnostics_due.get_mut(path) {
             *at = (*at).max(now + doc.hold);
         }
-        if let Some(round) = &mut self.round {
-            round.edited(path, start, end, text);
+        if let Some(completion) = &mut self.completion {
+            completion.edited(path, start, end, text);
         }
         for (id, request) in doc.pulling.drain() {
             self.servers[id].cancel(request); // its answer would describe old text
@@ -194,7 +194,7 @@ impl Session {
         };
         for ((id, pulled), items) in doc.raw_diagnostics.drain() {
             if !pulled && !items.is_empty() {
-                self.parked
+                self.unopened_diagnostics
                     .insert((id, doc.uri.to_string()), Value::Array(items));
             }
         }
@@ -204,8 +204,8 @@ impl Session {
                 json!({"textDocument": {"uri": doc.uri.as_str()}}),
             );
         }
-        if self.round.as_ref().is_some_and(|r| r.path == path) {
-            self.end_round();
+        if self.completion.as_ref().is_some_and(|r| r.path == path) {
+            self.end_completion();
         }
         self.cancel_requests_of(path);
         self.diagnostics_due.remove(path);

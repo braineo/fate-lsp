@@ -213,13 +213,13 @@ class Core(unittest.TestCase):
             {"id": "fake.silent", "title": "fake.silent", "server": "one", "needs": "nothing"}])
         self.assertIn('--- commands of one   (M-x fate-lsp-run-command)\nfake.applyEdit   "Insert a line"   arguments: Uri\nfake.crash   arguments: None\nfake.silent   arguments: None', self.describe(self.path))
         # Running one sends it with the arguments its definition names.
-        self.ask("run-command", args={"command": "fake.applyEdit"}, wait=False)
+        self.ask("execute-command", args={"command": "fake.applyEdit"}, wait=False)
         edit = self.wait(lambda m: m["m"] == "apply-edit")
         self.assertEqual(edit["edit"]["changes"][0]["edits"][0]["text"], "inserted by one\n")
         self.send(m="applied", id=edit["id"], ok=True)
         self.assertEqual(self.result(self.ids)["value"], True)
         # One that is not offered says so at once.
-        self.assertEqual(self.ask("run-command", args={"command": "nope"}).get("error"), "no server offers the command `nope` here")
+        self.assertEqual(self.ask("execute-command", args={"command": "nope"}).get("error"), "no server offers the command `nope` here")
 
     def test_completion_scores_edits_and_commit_characters(self):
         # After "pr" of "print(" on line 1: the word goes on for three more characters.
@@ -284,7 +284,7 @@ class Core(unittest.TestCase):
         self.assertEqual(list(self.completed()), ["println", "print"])
         self.assertEqual(self.asked(), [1])
         # Accepting still finds the server's item.
-        self.assertNotIn("error", self.ask("resolve", args={"label": "print"}))
+        self.assertNotIn("error", self.ask("completion-item-resolve", args={"label": "print"}))
         # Back to where it was asked and before is another matter.
         self.change([2, 3], [2, at - 2], "")
         self.type("p", 2, 3)
@@ -476,23 +476,23 @@ class Core(unittest.TestCase):
             ("rust-analyzer.expandMacro", "rusty", "position"), ("rust-analyzer.openDocs", "rusty", "position"), ("rust-analyzer.parentModule", "rusty", "position")])
         self.assertEqual([c["id"] for c in buffer["commands"] if c["server"] == "lint"], [])
         # A user command is a request of the server's own, at point.
-        self.ask("run-command", start=[1, 2], args={"command": "rust-analyzer.expandMacro"})
+        self.ask("execute-command", start=[1, 2], args={"command": "rust-analyzer.expandMacro"})
         shown = self.wait(lambda m: m["m"] == "show-text")
         self.assertEqual((shown["title"], shown["text"], shown["language"]), ("m expanded", "fn expanded_at_1_2() {}", "rust"))
-        self.ask("run-command", start=[0, 0], args={"command": "rust-analyzer.openDocs"})
+        self.ask("execute-command", start=[0, 0], args={"command": "rust-analyzer.openDocs"})
         self.assertEqual(self.wait(lambda m: m["m"] == "open-url")["url"], "https://example.invalid/doc")
-        self.ask("run-command", args={"command": "rust-analyzer.openCargoToml"})
+        self.ask("execute-command", args={"command": "rust-analyzer.openCargoToml"})
         place = self.wait(lambda m: m["m"] == "goto")["places"][0]
         self.assertEqual((place["path"], place["line"]), (file, 1))
-        self.assertEqual(self.ask("run-command", args={"command": "rust-analyzer.reloadWorkspace"})["value"], True)
+        self.assertEqual(self.ask("execute-command", args={"command": "rust-analyzer.reloadWorkspace"})["value"], True)
         # Running: the user is asked which, and only the chosen one is run.
-        self.ask("run-command", start=[1, 0], args={"command": "rust-analyzer.run"})
+        self.ask("execute-command", start=[1, 0], args={"command": "rust-analyzer.run"})
         question = self.wait(lambda m: m["m"] == "ask")
         self.assertEqual((question["question"], question["choices"]), ("Run", ["test at line 1", "cargo check"]))
         self.send(m="answer", id=question["id"], choice=0)
         run = self.wait(lambda m: m["m"] == "run")
         self.assertEqual((run["command"], run["cwd"], run["env"]), (["cargo", "test", "--package", "p", "--", "it works", "--exact"], "/tmp", [["A", "b"]]))
-        self.ask("run-command", start=[0, 0], args={"command": "rust-analyzer.run"})
+        self.ask("execute-command", start=[0, 0], args={"command": "rust-analyzer.run"})
         self.send(m="answer", id=self.wait(lambda m: m["m"] == "ask")["id"], choice=None)
         self.send(m="answer", id=question["id"], choice=1)  # answered twice: nothing more
         self.assertIsNone(self.wait(lambda m: m["m"] == "run", timeout=0.3))
@@ -578,7 +578,7 @@ class Core(unittest.TestCase):
         self.change([0, 0], [0, 0], "QUESTION\n")
         self.ask("hover", [0, 1], wait=False)
         questions = [self.wait(lambda m: m["m"] == "ask") for _ in range(2)]
-        self.ask("run-command", args={"command": "fake.crash"}, wait=False)  # server one's
+        self.ask("execute-command", args={"command": "fake.crash"}, wait=False)  # server one's
         self.assertTrue(self.wait(lambda m: m["m"] == "buffer" and [s["state"] for s in m["servers"]] != ["ready"] * 2))
         self.assertTrue(self.wait(lambda m: m["m"] == "buffer" and [s["state"] for s in m["servers"]] == ["ready"] * 2))
         for q in questions:

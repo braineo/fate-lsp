@@ -6,7 +6,7 @@ use super::Session;
 use super::language_features::Request;
 use crate::caps::{COMPLETION, feature};
 use crate::completion::{self, Candidate};
-use crate::digest::Fit;
+use crate::results::Fit;
 use crate::server::Pending;
 use crate::wire::{Pos, ToEmacs};
 
@@ -14,7 +14,7 @@ use crate::wire::{Pos, ToEmacs};
 /// kept and filtered again as more are typed; they are not asked again, and
 /// a request still in flight is left to finish. A slow server would
 /// otherwise never get to answer someone who types.
-pub(super) struct Round {
+pub(super) struct Completion {
     /// The request of Emacs to answer, the latest for this word.
     id: u64,
     pub(super) path: String,
@@ -23,24 +23,24 @@ pub(super) struct Round {
     /// Where the cursor is.
     end: Pos,
     prefix: String,
-    pub(super) parts: Vec<Part>,
+    pub(super) providers: Vec<Provider>,
     /// What matches `prefix`; resolve looks candidates up here.
     candidates: Vec<Candidate>,
     /// Whether nothing but this word was edited since the servers were asked.
     current: bool,
 }
 
-/// One server's part in a completion round.
-pub(super) struct Part {
+/// A completion provider, and what it has to say so far.
+pub(super) struct Provider {
     pub(super) server: usize,
     /// Its commit characters for all its items.
     commit: Value,
     /// The request in flight, and where the cursor was when it was sent.
     waiting: Option<(i64, Pos)>,
-    answer: Option<Answer>,
+    list: Option<CompletionList>,
 }
 
-struct Answer {
+struct CompletionList {
     result: Value,
     /// Where the cursor was when it was asked for.
     asked: Pos,
@@ -48,14 +48,14 @@ struct Answer {
     incomplete: bool,
 }
 
-impl Round {
+impl Completion {
     /// Follow an edit: `end` moves with what is typed into the word after the
-    /// place servers were asked about, and any other edit outdates the round.
+    /// place servers were asked about, and any other edit outdates the completion.
     pub(super) fn edited(&mut self, path: &str, start: Pos, end: Pos, text: &str) {
         let asked = self
-            .parts
+            .providers
             .iter()
-            .flat_map(|s| [s.waiting.map(|w| w.1), s.answer.as_ref().map(|a| a.asked)])
+            .flat_map(|s| [s.waiting.map(|w| w.1), s.list.as_ref().map(|l| l.asked)])
             .flatten()
             .max();
         self.current &= path == self.path
@@ -70,41 +70,42 @@ impl Round {
     }
 
     fn is_waiting(&self) -> bool {
-        self.parts.iter().any(|s| s.waiting.is_some())
+        self.providers.iter().any(|s| s.waiting.is_some())
     }
 }
 
 impl Session {
     pub(super) fn complete(&mut self, path: String, version: i32, pos: Pos, id: u64) {
         let Some(doc) = self.docs.get(&path).filter(|d| d.version == version) else {
-            return self.end_round();
+            return self.end_completion();
         };
         let (start, prefix) = doc.prefix(pos);
-        let same_word = |r: &Round| r.current && r.path == path && r.start == start && r.end == pos;
+        let same_word =
+            |r: &Completion| r.current && r.path == path && r.start == start && r.end == pos;
         let mut kept = None;
-        if self.round.as_ref().is_some_and(same_word)
-            && let Some(mut round) = self.round.take()
+        if self.completion.as_ref().is_some_and(same_word)
+            && let Some(mut completion) = self.completion.take()
         {
-            round.prefix.clone_from(&prefix);
-            self.fill(&mut round);
+            completion.prefix.clone_from(&prefix);
+            self.filter(&mut completion);
             // With every answer in and nothing left that matches, ask again.
-            if round.is_waiting() || !round.candidates.is_empty() {
-                kept = Some(round);
+            if completion.is_waiting() || !completion.candidates.is_empty() {
+                kept = Some(completion);
             }
         }
-        self.end_round();
-        let mut round = kept.unwrap_or_else(|| Round {
+        self.end_completion();
+        let mut completion = kept.unwrap_or_else(|| Completion {
             id,
             path: path.clone(),
             version,
             start,
             end: pos,
             prefix,
-            parts: vec![],
+            providers: vec![],
             candidates: vec![],
             current: true,
         });
-        (round.id, round.version) = (id, version);
+        (completion.id, completion.version) = (id, version);
 
         let doc = &self.docs[&path];
         let before = doc
@@ -112,18 +113,20 @@ impl Session {
             .checked_sub(1)
             .map(|i| doc.text.char(i).to_string());
         let providers = self.providers(doc, COMPLETION);
-        round
-            .parts
+        completion
+            .providers
             .retain(|s| providers.iter().any(|(server, ..)| *server == s.server));
         for (server, _, options) in providers {
-            let known = round.parts.iter().position(|s| s.server == server);
+            let known = completion.providers.iter().position(|s| s.server == server);
             let context = if let Some(at) = known {
-                let part = &round.parts[at];
-                if part.waiting.is_some() || part.answer.as_ref().is_some_and(|a| !a.incomplete) {
+                let provider = &completion.providers[at];
+                if provider.waiting.is_some()
+                    || provider.list.as_ref().is_some_and(|l| !l.incomplete)
+                {
                     continue;
                 }
                 json!({"triggerKind": 3})
-            } else if !round.prefix.is_empty() {
+            } else if !completion.prefix.is_empty() {
                 json!({"triggerKind": 1})
             } else if let Some(c) = before.as_ref().filter(|c| {
                 options["triggerCharacters"]
@@ -135,72 +138,76 @@ impl Session {
                 continue;
             };
             let at = known.unwrap_or_else(|| {
-                round.parts.push(Part {
+                completion.providers.push(Provider {
                     server,
                     commit: options["allCommitCharacters"].clone(),
                     waiting: None,
-                    answer: None,
+                    list: None,
                 });
-                round.parts.len() - 1
+                completion.providers.len() - 1
             });
-            self.ask(&mut round, at, &context);
+            self.ask(&mut completion, at, &context);
         }
         // A list that is being asked for again is not sent twice: Emacs
         // narrows the one it has until the answer comes.
-        if !round.is_waiting()
-            || round
-                .parts
+        if !completion.is_waiting()
+            || completion
+                .providers
                 .iter()
-                .any(|s| s.waiting.is_none() && s.answer.is_some())
+                .any(|s| s.waiting.is_none() && s.list.is_some())
         {
-            self.send_completion(&round);
+            self.send_completion(&completion);
         }
-        self.round = Some(round);
+        self.completion = Some(completion);
     }
 
-    /// Forget the current round and stop the servers still working on it.
-    pub(super) fn end_round(&mut self) {
-        for part in self.round.take().into_iter().flat_map(|r| r.parts) {
-            if let Some((request, _)) = part.waiting {
-                self.servers[part.server].cancel(request);
+    /// Forget the current completion and stop the servers still working on it.
+    pub(super) fn end_completion(&mut self) {
+        for provider in self.completion.take().into_iter().flat_map(|r| r.providers) {
+            if let Some((request, _)) = provider.waiting {
+                self.servers[provider.server].cancel(request);
             }
         }
     }
 
-    /// Ask the server of the part at index `at` for candidates at the cursor.
-    fn ask(&mut self, round: &mut Round, at: usize, context: &Value) {
-        let part = &mut round.parts[at];
-        let doc = &self.docs[&round.path];
-        let (line, character) = doc.to_lsp(round.end, self.servers[part.server].utf8);
+    /// Ask the provider at index `at` for candidates at the cursor.
+    fn ask(&mut self, completion: &mut Completion, at: usize, context: &Value) {
+        let provider = &mut completion.providers[at];
+        let doc = &self.docs[&completion.path];
+        let (line, character) = doc.to_lsp(completion.end, self.servers[provider.server].utf8);
         let params = json!({"textDocument": {"uri": doc.uri.as_str()}, "position": {"line": line, "character": character}, "context": context});
-        let request = self.servers[part.server].request(
+        let request = self.servers[provider.server].request(
             "textDocument/completion",
             params,
             Pending::Completion,
         );
-        part.waiting = Some((request, round.end));
+        provider.waiting = Some((request, completion.end));
     }
 
     pub(super) fn completion_response(&mut self, server: usize, request: i64, message: &mut Value) {
-        let Some(mut round) = self.round.take() else {
+        let Some(mut completion) = self.completion.take() else {
             return;
         };
-        let found = round.parts.iter_mut().enumerate().find_map(|(at, s)| {
-            let (_, asked) = s
-                .waiting
-                .take_if(|w| s.server == server && w.0 == request)?;
-            Some((at, asked))
-        });
+        let found = completion
+            .providers
+            .iter_mut()
+            .enumerate()
+            .find_map(|(at, s)| {
+                let (_, asked) = s
+                    .waiting
+                    .take_if(|w| s.server == server && w.0 == request)?;
+                Some((at, asked))
+            });
         if let Some((at, asked)) = found {
             let failed = !message["error"].is_null();
             let result = message["result"].take();
             let incomplete = failed || result["isIncomplete"] == true;
-            let part = &mut round.parts[at];
-            match &mut part.answer {
+            let provider = &mut completion.providers[at];
+            match &mut provider.list {
                 // What it said before is better than nothing.
-                Some(answer) if failed => answer.incomplete = true,
-                answer => {
-                    *answer = Some(Answer {
+                Some(list) if failed => list.incomplete = true,
+                list => {
+                    *list = Some(CompletionList {
                         result,
                         asked,
                         incomplete,
@@ -211,46 +218,49 @@ impl Session {
             // One for an older text waits for the next request of Emacs.
             if self
                 .docs
-                .get(&round.path)
-                .is_some_and(|d| d.version == round.version)
+                .get(&completion.path)
+                .is_some_and(|d| d.version == completion.version)
             {
-                if incomplete && asked != round.end {
-                    self.ask(&mut round, at, &json!({"triggerKind": 3}));
+                if incomplete && asked != completion.end {
+                    self.ask(&mut completion, at, &json!({"triggerKind": 3}));
                 }
-                self.fill(&mut round);
-                self.send_completion(&round);
+                self.filter(&mut completion);
+                self.send_completion(&completion);
             }
         }
-        self.round = Some(round);
+        self.completion = Some(completion);
     }
 
-    /// Set the candidates of `round` to what the answers have for its prefix.
-    fn fill(&self, round: &mut Round) {
-        let doc = &self.docs[&round.path];
+    /// Set the candidates of `completion` to what the lists have for its prefix.
+    fn filter(&self, completion: &mut Completion) {
+        let doc = &self.docs[&completion.path];
         let before = doc
             .text
-            .slice(doc.char_idx((round.end.0, 0))..doc.char_idx(round.end))
+            .slice(doc.char_idx((completion.end.0, 0))..doc.char_idx(completion.end))
             .to_string();
-        let cursor = doc.char_idx(round.end);
-        round.candidates.clear();
-        for part in &round.parts {
-            let Some(answer) = &part.answer else {
+        let cursor = doc.char_idx(completion.end);
+        completion.candidates.clear();
+        for provider in &completion.providers {
+            let Some(list) = &provider.list else {
                 continue;
             };
-            let utf8 = self.servers[part.server].utf8;
+            let utf8 = self.servers[provider.server].utf8;
             let at = |line: u32, character: u32| doc.from_lsp(line, character, utf8);
             let line = |p: &Value| p["line"].as_u64().unwrap_or(0).fit();
             let character = |p: &Value| p["character"].as_u64().unwrap_or(0).fit();
-            // The answer describes the text as it was: what was after the
+            // The list describes the text as it was: what was after the
             // cursor then has moved by what was typed since.
-            let (asked, now) = (doc.to_lsp(answer.asked, utf8), doc.to_lsp(round.end, utf8));
+            let (asked, now) = (
+                doc.to_lsp(list.asked, utf8),
+                doc.to_lsp(completion.end, utf8),
+            );
             let (candidates, _) = completion::convert(
-                &answer.result,
-                &round.prefix,
+                &list.result,
+                &completion.prefix,
                 &before,
-                part.server,
-                (round.start, round.end),
-                &part.commit,
+                provider.server,
+                (completion.start, completion.end),
+                &provider.commit,
                 |p| at(line(p), character(p)),
                 |p| {
                     let (line, character) = (line(p), character(p));
@@ -258,38 +268,40 @@ impl Session {
                     at(line, character + if moved { now.1 - asked.1 } else { 0 })
                 },
             );
-            round.candidates.extend(candidates.into_iter().map(|mut c| {
-                let reach = c.item.to.map(|to| doc.char_idx(to).saturating_sub(cursor));
-                if c.item.whole {
-                    c.item.tail = reach;
-                } else {
-                    c.item.after = reach;
-                }
-                c
-            }));
+            completion
+                .candidates
+                .extend(candidates.into_iter().map(|mut c| {
+                    let reach = c.item.to.map(|to| doc.char_idx(to).saturating_sub(cursor));
+                    if c.item.whole {
+                        c.item.tail = reach;
+                    } else {
+                        c.item.after = reach;
+                    }
+                    c
+                }));
         }
     }
 
-    fn send_completion(&self, round: &Round) {
-        let (items, truncated) = completion::finish(round.candidates.iter().collect());
+    fn send_completion(&self, completion: &Completion) {
+        let (items, truncated) = completion::finish(completion.candidates.iter().collect());
         self.send(ToEmacs::Completion {
-            id: round.id,
-            path: round.path.clone(),
-            version: round.version,
-            start: round.start,
+            id: completion.id,
+            path: completion.path.clone(),
+            version: completion.version,
+            start: completion.start,
             items,
             incomplete: truncated
-                || round.is_waiting()
-                || round
-                    .parts
+                || completion.is_waiting()
+                || completion
+                    .providers
                     .iter()
-                    .any(|s| s.answer.as_ref().is_some_and(|a| a.incomplete)),
+                    .any(|s| s.list.as_ref().is_some_and(|l| l.incomplete)),
         });
     }
 
     pub(super) fn resolve_completion(&mut self, id: u64, path: String, label: String) {
         let candidate = self
-            .round
+            .completion
             .as_ref()
             .filter(|r| r.path == path)
             .and_then(|r| {

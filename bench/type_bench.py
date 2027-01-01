@@ -23,7 +23,7 @@ Reported:
 Environment:
   BENCH_GUI=1        real GUI Emacs with your init; default is `emacs -nw -Q`
   KEY_INTERVAL       seconds between keys (default 0.1)
-  BENCH_SCRIPT=fate  the session written for this repository's src/session.rs
+  BENCH_SCRIPT=fate  the session written for this repository's src/session/lifecycle.rs
   BENCH_ELPA         directories, colon separated, whose subdirectories hold
                      Corfu and whatever the client needs (all but lsp-bridge)
   LSP_PROXY_DIR, LSP_BRIDGE_DIR, LSP_BRIDGE_PYTHON   the other clients

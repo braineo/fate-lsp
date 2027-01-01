@@ -35,7 +35,7 @@
     " { typ: level, message: format!(\"{total}\") };" "\r"))
 
 ;; The same session for this repository: BENCH_SCRIPT=fate, with
-;; BENCH_FILE=src/session.rs and BENCH_ANCHOR='fn server_exit(&mut self'.
+;; BENCH_FILE=src/session/lifecycle.rs and BENCH_ANCHOR='fn server_exit(&mut self'.
 (when (equal (getenv "BENCH_SCRIPT") "fate")
   (setq b-script
         '("\r" "let mut names = Vec::new();" "\r"

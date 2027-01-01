@@ -69,6 +69,17 @@ impl Session {
             Feature::SignatureHelp,
             &["triggerCharacters", "retriggerCharacters"],
         );
+        // One server formats while typing: only its characters count.
+        let on_type_triggers = self
+            .providers(doc, Feature::OnTypeFormatting)
+            .first()
+            .map_or(vec![], |(_, _, options)| {
+                let more = options["moreTriggerCharacter"].as_array();
+                std::iter::once(&options["firstTriggerCharacter"])
+                    .chain(more.into_iter().flatten())
+                    .filter_map(|c| c.as_str().map(String::from))
+                    .collect()
+            });
         let commands = self.commands(doc);
         self.send(ToEmacs::Buffer {
             path: path.to_string(),
@@ -76,6 +87,7 @@ impl Session {
             features,
             triggers,
             signature_triggers,
+            on_type_triggers,
             commands,
         });
     }

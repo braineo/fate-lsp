@@ -61,6 +61,9 @@ pub struct Document {
     /// All the semantic tokens of a server that cannot give those of a few
     /// lines, and the version of the text they belong to.
     pub tokens: Option<(usize, i32, Vec<crate::results::Token>)>,
+    /// The code lenses, by server, and the version of the text they belong
+    /// to. They get their command when they come into view.
+    pub lenses: Option<(i32, Vec<(usize, serde_json::Value)>)>,
 }
 
 /// Whether `c` is part of an identifier.
@@ -260,6 +263,7 @@ mod tests {
             edited_at: None,
             hold: Duration::ZERO,
             tokens: None,
+            lenses: None,
         }
     }
 

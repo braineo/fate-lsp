@@ -230,6 +230,165 @@
           (should (string-match-p "1 callee" (format "%s" header-line-format))))
         (kill-buffer "*fate-lsp calls*")))))
 
+(ert-deftest fake-type-hierarchy-is-the-same-tree ()
+  (fake-with-buffer
+    (goto-char (point-min))
+    (forward-line 1)
+    (let ((lines (lambda ()
+                   (split-string (replace-regexp-in-string "[▸▾]" "" (buffer-substring-no-properties (point-min) (point-max)))
+                                 "\n" t))))
+      (save-window-excursion
+        (fate-lsp-supertypes)
+        (with-current-buffer "*fate-lsp calls*"
+          (should (equal (funcall lines) '(" Above  a.fake 1" "    1  let żółw = 1;")))
+          (should (string-match-p "derives from.*1 supertype" (format "%s" header-line-format)))
+          (fate-lsp-calls-other-direction)
+          (should (equal (car (funcall lines)) " Below  a.fake 1"))
+          (should (string-match-p "2 subtypes" (format "%s" header-line-format))))
+        (kill-buffer "*fate-lsp calls*")))))
+
+(defun fake-lenses ()
+  "What is shown above the lines, as (LINE . TEXT)."
+  (sort (mapcar (lambda (o) (cons (line-number-at-pos (overlay-start o))
+                                  (substring-no-properties (overlay-get o 'before-string))))
+                (cl-remove-if-not (lambda (o) (overlay-get o 'fate-lsp-lens))
+                                  (overlays-in (point-min) (point-max))))))
+
+(ert-deftest fake-code-lenses-are-shown-and-run ()
+  (fake-with-buffer
+    (fate-lsp-code-lens-mode 1)
+    (should (fake-wait #'fake-lenses))
+    (should (equal (fake-lenses) '((1 . "1 reference | Insert\n") (3 . "says only\n"))))
+    ;; The same text is not asked about again.
+    (let ((asked (length (fake-log "textDocument/codeLens"))))
+      (fate-lsp--idle)
+      (should (= asked (length (fake-log "textDocument/codeLens")))))
+    (goto-char (point-min))
+    (forward-line 1)
+    (should-error (fate-lsp-run-code-lens) :type 'user-error)
+    (forward-line -1)
+    (cl-letf (((symbol-function 'completing-read) (lambda (&rest _) "1 reference")))
+      (fate-lsp-run-code-lens))
+    (should (fake-wait (lambda () (= (line-number-at-pos) 2))))
+    (goto-char (point-min))
+    (cl-letf (((symbol-function 'completing-read) (lambda (&rest _) "Insert")))
+      (fate-lsp-run-code-lens))
+    (should (fake-wait (lambda () (string-prefix-p "inserted by fake\n" (buffer-string)))))
+    (fate-lsp-code-lens-mode -1)
+    (should-not (fake-lenses))))
+
+(ert-deftest fake-blocks-are-folded ()
+  (fake-with-buffer
+    (let ((shown (lambda ()
+                   (cl-loop for line from 1 to 3
+                            for at = (progn (goto-char (point-min)) (forward-line (1- line)) (point))
+                            unless (invisible-p at) collect line))))
+      ;; The innermost block around the last line starts on the second.
+      (goto-char (point-min))
+      (forward-line 2)
+      (forward-char 2)
+      (fate-lsp-fold-toggle)
+      (should (and (= (line-number-at-pos) 2) (eolp)))
+      (save-excursion (should (equal (funcall shown) '(1 2))))
+      (fate-lsp-fold-toggle)
+      (save-excursion (should (equal (funcall shown) '(1 2 3))))
+      (fate-lsp-fold-all)
+      (should (= (line-number-at-pos) 1))
+      (should (equal (funcall shown) '(1)))
+      (fate-lsp-unfold-all)
+      (should (equal (funcall shown) '(1 2 3))))))
+
+(ert-deftest fake-selection-grows-and-shrinks ()
+  (fake-with-buffer
+    (let ((transient-mark-mode t) (last-command nil)
+          (selected (lambda () (and (use-region-p) (buffer-substring-no-properties (region-beginning) (region-end))))))
+      (goto-char (point-min))
+      (forward-line 1)
+      (search-forward "(żó")
+      (let ((start (point)))
+        (fate-lsp-expand-selection)
+        (should (equal (funcall selected) "żółw"))
+        (setq last-command 'fate-lsp-expand-selection)
+        (fate-lsp-expand-selection)
+        (should (equal (funcall selected) "print(żółw) // żółw"))
+        (fate-lsp-expand-selection)     ; nothing larger
+        (should (equal (funcall selected) "print(żółw) // żółw"))
+        (setq last-command 'fate-lsp-shrink-selection)
+        (fate-lsp-shrink-selection)
+        (should (equal (funcall selected) "żółw"))
+        (fate-lsp-shrink-selection)
+        (should-not (funcall selected))
+        (should (= (point) start))))))
+
+(ert-deftest fake-link-at-point-is-opened ()
+  (fake-with-buffer
+    (let (opened)
+      (goto-char (point-min))
+      (insert "https://example.invalid/page\n")
+      (goto-char 5)
+      (cl-letf (((symbol-function 'browse-url) (lambda (url &rest _) (setq opened url))))
+        (fate-lsp-open-link)
+        (should (fake-wait (lambda () (equal opened "https://example.invalid/page"))))))))
+
+(ert-deftest fake-a-server-shows-a-file-without-taking-the-user-there ()
+  (fake-with-buffer
+    (let ((file (concat fake-dir "shown.txt")) (window (selected-window)) (buffer (current-buffer)))
+      (write-region "one\ntwo\n" nil file nil 'silent)
+      (save-window-excursion
+        (fate-lsp--dispatch `(:m "goto" :places ((:path ,file :line 1 :col 0 :chars 0 :text "two")) :focus nil))
+        (should (and (eq window (selected-window)) (eq buffer (window-buffer))))
+        (should (get-buffer-window (get-file-buffer file))))
+      (kill-buffer (get-file-buffer file)))))
+
+(ert-deftest fake-format-while-typing ()
+  (fake-with-buffer
+    (let ((type (lambda (char command)
+                  (insert char)
+                  (let ((this-command command) (last-command-event (if (eql char ?\n) ?\r char)))
+                    (fate-lsp--post-command)))))
+      (goto-char (point-max))
+      ;; Off, as in VS Code, until it is asked for.
+      (funcall type ?\n 'newline)
+      (let ((fate-lsp-format-on-type t))
+        (funcall type ?x 'self-insert-command) ; not a character the server names
+        (should (zerop (length (fake-log "textDocument/onTypeFormatting"))))
+        (funcall type ?\n 'newline)
+        (should (fake-wait (lambda () (string-suffix-p "x\n  " (buffer-string)))))
+        (should (eobp))                 ; after the indentation
+        ;; The answer for a text that has changed since is dropped.
+        (funcall type ?} 'self-insert-command)
+        (insert "y")
+        (should (fake-wait (lambda () (zerop (hash-table-count fate-lsp--callbacks)))))
+        (should (string-suffix-p "x\n  }y" (buffer-string)))))))
+
+(ert-deftest fake-servers-edit-the-text-before-a-save ()
+  (fake-with-buffer
+    (goto-char (point-max))
+    (insert "aTRIMb\n")
+    (save-buffer)
+    (should (string-suffix-p "\nab\n" (with-temp-buffer (insert-file-contents fake-file) (buffer-string))))
+    (should-not (buffer-modified-p))))
+
+(ert-deftest fake-file-is-renamed-with-the-servers ()
+  (let ((new (concat fake-dir "new/renamed.fake")))
+    (write-region fake-text nil fake-file nil 'silent)
+    (with-current-buffer (find-file-noselect fake-file)
+      (unwind-protect
+          (progn
+            (switch-to-buffer (current-buffer))
+            (fate-lsp-mode 1)
+            (should (fake-wait (lambda () (fate-lsp--feature-p "will-rename-files"))))
+            (should-error (fate-lsp-rename-file (concat fake-dir "config.toml")) :type 'user-error)
+            (fate-lsp-rename-file new)
+            (should (and (file-exists-p new) (not (file-exists-p fake-file))))
+            (should (equal buffer-file-name new))
+            (should (string-prefix-p "// now renamed.fake\n" (buffer-string)))
+            (should (fake-wait (lambda () (fake-log "workspace/didRenameFiles"))))
+            (should (fake-wait (lambda () (fate-lsp--feature-p "hover")))))
+        (set-buffer-modified-p nil)
+        (kill-buffer)
+        (delete-directory (concat fake-dir "new") t)))))
+
 (ert-deftest fake-highlight-marks-occurrences ()
   (fake-with-buffer
     (fate-lsp-highlight-mode 1)
@@ -513,7 +672,7 @@
 
 (ert-deftest fake-menu-greys-out-what-no-server-provides ()
   (fake-with-buffer
-    (let ((keys '("D" "e" "t" "i" "R" "<" ">" "w" "r" "x" "f" "c" "o" "m" "s" "M-r")) apt)
+    (let ((keys '("D" "e" "t" "i" "R" "<" ">" "^" "v" "w" "u" "r" "F" "x" "f" "c" "l" "o" "m" "z" "+" "-" "s" "M-r")) apt)
       (dolist (key keys)
         (let* ((spec (transient-get-suffix 'fate-lsp-menu key))
                (plist (cdr spec))

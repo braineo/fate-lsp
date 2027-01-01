@@ -26,7 +26,9 @@
 ;; `fate-lsp-format-region', `fate-lsp-code-actions',
 ;; `fate-lsp-find-implementation', `fate-lsp-find-type-definition',
 ;; `fate-lsp-find-declaration', `fate-lsp-inlay-hints-mode',
-;; `fate-lsp-highlight-mode'.  Set `fate-lsp-format-on-save' to format when
+;; `fate-lsp-highlight-mode', `fate-lsp-code-lens-mode',
+;; `fate-lsp-fold-toggle', `fate-lsp-expand-selection',
+;; `fate-lsp-open-link', `fate-lsp-rename-file'.  Set `fate-lsp-format-on-save' to format when
 ;; saving.
 ;; `M-x fate-lsp-describe' shows which server provides which feature for the
 ;; current buffer.
@@ -135,6 +137,13 @@ Like `fate-lsp-roots', and wins over it for the server it names."
   "Seconds a save waits for the formatter before saving unformatted."
   :type 'number)
 
+(defcustom fate-lsp-format-on-type nil
+  "Non-nil means a server may correct the text around what was just typed.
+It is asked after the characters it names, often `}', `;' or a newline,
+as with `editor.formatOnType' of VS Code.  Typing does not wait for it,
+and an answer that comes after another key is dropped."
+  :type 'boolean)
+
 (defcustom fate-lsp-code-actions-on-save nil
   "Kinds of code action run before each save, in this order, then the format.
 For example (\"source.organizeImports\" \"source.fixAll\"), as
@@ -176,6 +185,8 @@ LEVEL is 1 for an error, 2 for a warning; a server that is fine is absent.")
 (declare-function corfu-insert "ext:corfu")
 (defvar fate-lsp-mode)
 (defvar fate-lsp-inlay-hints-mode)
+(defvar fate-lsp-code-lens-mode)
+(defvar fate-lsp--lens-state)
 (defvar fate-lsp-semantic-tokens-mode)
 (defvar fate-lsp--tokens)
 (defvar fate-lsp-diagnostics-delay)
@@ -440,6 +451,10 @@ For commands the user invoked and is waiting on; never for typing."
       ("goto"
        (let ((places (append (plist-get msg :places) nil)))
          (cond ((null places) (message "fate-lsp: nowhere to go"))
+               ;; A server wants it seen, not the user taken there.
+               ((not (plist-get msg :focus))
+                (save-selected-window
+                  (xref-pop-to-location (car (fate-lsp--xrefs places)) 'window)))
                ((cdr places) (xref-show-xrefs (lambda () (fate-lsp--xrefs places)) nil))
                (t (xref-push-marker-stack)
                   (xref-pop-to-location (car (fate-lsp--xrefs places)))))))
@@ -451,6 +466,7 @@ For commands the user invoked and is waiting on; never for typing."
          ;; then: this message also comes while typing, and after an edit
          ;; the tokens are asked for when Emacs is idle.
          (unless fate-lsp--tokens (fate-lsp--tokens-refresh))
+         (unless fate-lsp--lens-state (fate-lsp--lens-refresh))
          (fate-lsp--define-commands)
          (force-mode-line-update)))
       ("completion"
@@ -571,6 +587,7 @@ Also the recovery path whenever an edit cannot be described incrementally."
   (when (eq this-command 'keyboard-quit) (fate-lsp--references-forget))
   (when fate-lsp--changed
     (setq fate-lsp--changed nil)
+    (when fate-lsp-format-on-type (fate-lsp--format-typed))
     (if (and (memq this-command fate-lsp-completion-commands)
              (member "completion" (plist-get fate-lsp--info :features))
              (let ((char (char-before)))
@@ -1095,6 +1112,28 @@ The server is first asked whether point is on something renamable."
                        :start pos
                        :args (list :name (or name (read-string (format "Rename `%s' to: " old) old))))))
 
+(defun fate-lsp-rename-file (new)
+  "Rename the file of this buffer to NEW, and what refers to it elsewhere.
+Servers say what has to change in other files, such as imports; those
+are changed in their buffers and not saved.  When the servers do not
+answer, nothing is renamed; `rename-visited-file' does it without them."
+  (interactive
+   (progn
+     (unless fate-lsp-mode (user-error "fate-lsp-mode is not enabled here"))
+     (list (read-file-name "Rename to: " nil nil nil (file-name-nondirectory buffer-file-name)))))
+  (let* ((old fate-lsp--path)
+         (new (expand-file-name new))
+         (new (if (file-directory-p new) (expand-file-name (file-name-nondirectory old) new) new)))
+    (when (file-exists-p new) (user-error "%s exists already" (abbreviate-file-name new)))
+    (unless (file-exists-p old) (user-error "This buffer has never been saved"))
+    (let* ((edit (and (fate-lsp--feature-p "will-rename-files")
+                      (fate-lsp--request-sync "will-rename-files" :args (list :to new))))
+           (changed (if (plist-get edit :changes) (fate-lsp--apply-edit edit) 0)))
+      (fate-lsp--apply-file-operation (list :op "rename" :from old :path new))
+      (fate-lsp--send :m "renamed" :from old :to new)
+      (message "Renamed to %s%s" (abbreviate-file-name new)
+               (if (zerop changed) "" (format "; %d file(s) changed, not saved" changed))))))
+
 (defun fate-lsp--formatter ()
   "The server `fate-lsp-formatters' names for this buffer, or nil."
   (or (alist-get major-mode fate-lsp-formatters)
@@ -1202,9 +1241,40 @@ A slow or failing server never prevents the save."
                                         :args (list :index (plist-get action :index)))))))
       (user-error (message "%s; saved without the code actions" (error-message-string err))))))
 
+(defun fate-lsp--format-typed ()
+  "Let the server correct the text if what was just typed is for it to act on."
+  (when-let* ((typed (cond ((memq last-command-event '(?\r return)) "\n")
+                           ((and (eq this-command 'self-insert-command) (char-before))
+                            (string (char-before)))))
+              ((member typed (plist-get fate-lsp--info :on-type-triggers)))
+              (version fate-lsp--version))
+    (fate-lsp--request
+     "on-type-formatting"
+     (lambda (edit _failure)
+       (when-let* (((= version fate-lsp--version))
+                   (changes (plist-get edit :changes))
+                   ;; After what is inserted at point, such as indentation.
+                   (point (copy-marker (point) t)))
+         (fate-lsp--apply-text-edits (plist-get (car changes) :edits))
+         (goto-char point)
+         (set-marker point nil)))
+     :start (fate-lsp--pos (point))
+     :args `(:character ,typed ,@(fate-lsp--format-options)))))
+
+(defun fate-lsp--edits-before-save ()
+  "Make the edits servers want in every save.
+A slow or failing server never prevents the save."
+  (when (fate-lsp--feature-p "will-save-wait-until")
+    (condition-case err
+        (let* ((fate-lsp-sync-timeout fate-lsp-format-on-save-timeout)
+               (edit (fate-lsp--request-sync "will-save-wait-until")))
+          (when (plist-get edit :changes) (fate-lsp--apply-edit edit)))
+      (user-error (message "%s; saved without the edits of the server" (error-message-string err))))))
+
 (defun fate-lsp--format-before-save ()
   "Format now, waiting briefly: the formatted text is what must be saved.
 A slow or failing formatter never prevents the save."
+  (fate-lsp--edits-before-save)
   (fate-lsp--actions-before-save)
   (when (and fate-lsp-format-on-save (fate-lsp--feature-p "formatting"))
     (condition-case err
@@ -1905,6 +1975,7 @@ window: the panel would take the keys they are typing."
   (fate-lsp--peek-show fetcher alist t))
 
 ;;;; Calls: who calls a function and what it calls, as a tree in a side window
+;; Types, with those above and below them, are shown in the same tree.
 
 (defface fate-lsp-calls-name '((t :inherit font-lock-function-name-face :weight bold))
   "Face for the names of functions in the tree of calls.")
@@ -1912,6 +1983,13 @@ window: the panel would take the keys they are typing."
   "Face for the file beside a name, and for the counts, in the tree of calls.")
 (defface fate-lsp-calls-chevron '((t :inherit shadow))
   "Face for the mark that says whether a function is unfolded.")
+
+(defconst fate-lsp--calls-kinds
+  '(("incoming-calls" "call-hierarchy" "outgoing-calls" "is called by" "caller")
+    ("outgoing-calls" "call-hierarchy" "incoming-calls" "calls" "callee")
+    ("supertypes" "type-hierarchy" "subtypes" "derives from" "supertype")
+    ("subtypes" "type-hierarchy" "supertypes" "is the base of" "subtype"))
+  "What the tree can show: (KIND FEATURE OTHER-DIRECTION VERB NOUN).")
 
 (defvar-local fate-lsp--calls nil
   "What the tree shows, a plist: :kind of request, :symbol, :origin MARKER, :nodes.
@@ -1921,12 +1999,13 @@ of places of the core, :state, nil before it is asked, `open', `closed'
 :trail, the nodes above it.")
 
 (defun fate-lsp--icon (kind name)
-  "An icon of nerd-icons for the file NAME, or a function with KIND `function'."
+  "An icon of nerd-icons for the file NAME, or with KIND `function' or `type'."
   (if (not (require 'nerd-icons nil t))
       ""
-    (concat (if (eq kind 'function)
-                (nerd-icons-codicon "nf-cod-symbol_method" :face 'fate-lsp-calls-name)
-              (nerd-icons-icon-for-file name))
+    (concat (pcase kind
+              ('function (nerd-icons-codicon "nf-cod-symbol_method" :face 'fate-lsp-calls-name))
+              ('type (nerd-icons-codicon "nf-cod-symbol_class" :face 'fate-lsp-calls-name))
+              (_ (nerd-icons-icon-for-file name)))
             " ")))
 
 (defun fate-lsp--calls-nodes (places)
@@ -1965,7 +2044,9 @@ of places of the core, :state, nil before it is asked, `open', `closed'
                      (propertize (pcase (plist-get node :state)
                                    ('open "▾") ('leaf " ") ('again "↻") (_ "▸"))
                                  'face 'fate-lsp-calls-chevron)
-                     " " (fate-lsp--icon 'function nil)
+                     " " (fate-lsp--icon (if (member (plist-get fate-lsp--calls :kind) '("supertypes" "subtypes"))
+                                             'type 'function)
+                                         nil)
                      (propertize (plist-get node :name) 'face 'fate-lsp-calls-name)
                      "  " (propertize (file-name-nondirectory (plist-get node :path))
                                       'face 'fate-lsp-calls-file)
@@ -1996,7 +2077,8 @@ of places of the core, :state, nil before it is asked, `open', `closed'
          (line (line-number-at-pos))
          (incoming (equal (plist-get fate-lsp--calls :kind) "incoming-calls"))
          (nodes (plist-get fate-lsp--calls :nodes))
-         (right (format "%d %s%s " (length nodes) (if incoming "caller" "callee")
+         (words (nthcdr 3 (assoc (plist-get fate-lsp--calls :kind) fate-lsp--calls-kinds)))
+         (right (format "%d %s%s " (length nodes) (cadr words)
                         (if (= (length nodes) 1) "" "s"))))
     (erase-buffer)
     (dolist (node nodes)
@@ -2008,7 +2090,7 @@ of places of the core, :state, nil before it is asked, `open', `closed'
     (setq header-line-format
           (list " " (propertize (string-replace "%" "%%" (plist-get fate-lsp--calls :symbol))
                                 'face 'fate-lsp-peek-match)
-                (propertize (if incoming "  is called by" "  calls") 'face 'shadow)
+                (propertize (concat "  " (car words)) 'face 'shadow)
                 (propertize " " 'display `(space :align-to (- right ,(string-width right))))
                 (propertize right 'face 'shadow)))))
 
@@ -2081,15 +2163,14 @@ Point stays in the tree."
   (interactive)
   (let* ((origin (plist-get fate-lsp--calls :origin))
          (kind (plist-get fate-lsp--calls :kind))
-         (kind (if other
-                   (if (equal kind "incoming-calls") "outgoing-calls" "incoming-calls")
-                 kind)))
+         (kind (if other (nth 2 (assoc kind fate-lsp--calls-kinds)) kind)))
     (unless (buffer-live-p (marker-buffer origin)) (user-error "Its buffer is gone"))
     (with-current-buffer (marker-buffer origin)
       (save-excursion (goto-char origin) (fate-lsp--calls kind)))))
 
 (defun fate-lsp-calls-other-direction ()
-  "Show what the function calls in place of who calls it, or the reverse."
+  "Show what the function calls in place of who calls it, or the reverse.
+For a type, those below it in place of those above, or the reverse."
   (interactive)
   (fate-lsp-calls-refresh t))
 
@@ -2106,6 +2187,7 @@ Point stays in the tree."
 (define-derived-mode fate-lsp-calls-mode special-mode "Calls"
   "Who calls a function, or what it calls, as a tree.
 Under each name are the lines that call, or the line that defines.
+Or the types above or below a type, in the same way.
 \\<fate-lsp-calls-mode-map>
 \\[fate-lsp-calls-toggle] unfolds a function to its own callers, or folds it.
 \\[fate-lsp-calls-preview] shows the line in the window of code.
@@ -2120,15 +2202,16 @@ Under each name are the lines that call, or the line that defines.
   (hl-line-mode 1))
 
 (defun fate-lsp--calls (kind)
-  "Show the answer to KIND, the calls to or from what is at point, as a tree."
-  (unless (fate-lsp--feature-p "call-hierarchy")
-    (user-error "No server provides call-hierarchy here"))
+  "Show the answer to KIND, of `fate-lsp--calls-kinds', for point as a tree."
+  (let ((feature (nth 1 (assoc kind fate-lsp--calls-kinds))))
+    (unless (fate-lsp--feature-p feature)
+      (user-error "No server provides %s here" feature)))
   (let ((nodes (fate-lsp--calls-nodes
                 (fate-lsp--request-sync kind :start (fate-lsp--pos (point)))))
         (symbol (or (thing-at-point 'symbol t) ""))
         (origin (point-marker))
         (directory default-directory))
-    (unless nodes (user-error "No calls found"))
+    (unless nodes (user-error "No %ss found" (nth 4 (assoc kind fate-lsp--calls-kinds))))
     (with-current-buffer (get-buffer-create "*fate-lsp calls*")
       (unless (derived-mode-p 'fate-lsp-calls-mode) (fate-lsp-calls-mode))
       (setq default-directory directory
@@ -2151,6 +2234,18 @@ See `fate-lsp-calls-mode' for its keys."
 See `fate-lsp-calls-mode' for its keys."
   (interactive)
   (fate-lsp--calls "outgoing-calls"))
+
+(defun fate-lsp-supertypes ()
+  "Show what the type at point derives from, as a tree in a side window.
+See `fate-lsp-calls-mode' for its keys."
+  (interactive)
+  (fate-lsp--calls "supertypes"))
+
+(defun fate-lsp-subtypes ()
+  "Show what derives from the type at point, as a tree in a side window.
+See `fate-lsp-calls-mode' for its keys."
+  (interactive)
+  (fate-lsp--calls "subtypes"))
 
 (defun fate-lsp-imenu ()
   "Imenu index from the server's document symbols."
@@ -2259,6 +2354,198 @@ and REFRESHED, if given, is called in this buffer once they are here."
                  (overlay-put overlay 'fate-lsp-highlight t)
                  (overlay-put overlay 'face 'fate-lsp-highlight)))))
          :start (fate-lsp--pos (point)))))))
+
+;;;; Code lenses
+
+(defface fate-lsp-code-lens '((t :inherit shadow :height 0.9))
+  "Face for what servers say above a line, such as how often it is used.")
+
+(defvar-local fate-lsp--lens-state nil "What the code lenses on screen were asked for.")
+
+(defvar-keymap fate-lsp--lens-map
+  "<mouse-1>" #'fate-lsp--lens-click)
+
+(defun fate-lsp--lens-run (lens)
+  "Do what LENS, as the core sent it, is for."
+  (fate-lsp--request "run-code-lens"
+                     (lambda (_ failure)
+                       (when failure (message "fate-lsp: %s: %s" (plist-get lens :title) failure)))
+                     :args (list :index (plist-get lens :index) :title (plist-get lens :title))))
+
+(defun fate-lsp--lens-click (event)
+  "Run the code lens that EVENT clicked."
+  (interactive "e")
+  (pcase-let* ((position (event-start event))
+               (`(,string . ,at) (posn-string position)))
+    (when-let* ((lens (and string (get-text-property at 'fate-lsp-lens string))))
+      (select-window (posn-window position))
+      (fate-lsp--lens-run lens))))
+
+(defun fate-lsp-run-code-lens ()
+  "Run a code lens of the line at point; with several, ask which.
+They need not be shown for that (`fate-lsp-code-lens-mode')."
+  (interactive)
+  (unless (fate-lsp--feature-p "code-lens") (user-error "No server provides code-lens here"))
+  (let* ((line (1- (line-number-at-pos nil t)))
+         (lenses (or (cl-remove line (fate-lsp--request-sync "code-lens" :start (vector line 0)
+                                                             :end (vector line 0))
+                                :key (lambda (lens) (plist-get lens :line)) :test-not #'eql)
+                     (user-error "No code lens on this line")))
+         (choices (mapcar (lambda (lens) (cons (plist-get lens :title) lens)) lenses)))
+    (fate-lsp--lens-run
+     (if (cdr choices)
+         (cdr (assoc (completing-read "Code lens: " choices nil t) choices))
+       (car lenses)))))
+
+(defun fate-lsp--lens-draw (lenses)
+  "Show LENSES above their lines, those of one line beside each other."
+  (remove-overlays nil nil 'fate-lsp-lens t)
+  (pcase-dolist (`(,line . ,lenses) (seq-group-by (lambda (lens) (plist-get lens :line)) lenses))
+    (let* ((start (fate-lsp--point (list line 0)))
+           (overlay (make-overlay start start))
+           (indent (save-excursion
+                     (goto-char start)
+                     (buffer-substring-no-properties
+                      start (progn (skip-chars-forward " \t") (point))))))
+      (overlay-put overlay 'fate-lsp-lens t)
+      (overlay-put overlay 'before-string
+                   (concat indent
+                           (mapconcat (lambda (lens)
+                                        (propertize (plist-get lens :title)
+                                                    'face 'fate-lsp-code-lens
+                                                    'mouse-face 'highlight
+                                                    'keymap fate-lsp--lens-map
+                                                    'fate-lsp-lens lens))
+                                      lenses (propertize " | " 'face 'fate-lsp-code-lens))
+                           "\n")))))
+
+(defun fate-lsp--lens-refresh ()
+  "Ask for the code lenses if those of the visible text may be out of date."
+  (when (and (bound-and-true-p fate-lsp-code-lens-mode)
+             (fate-lsp--feature-p "code-lens")
+             (eq (current-buffer) (window-buffer)))
+    (let* ((beg (window-start)) (end (window-end nil t))
+           (state (list (buffer-chars-modified-tick) beg end fate-lsp--inlay-epoch)))
+      (unless (equal state fate-lsp--lens-state)
+        (fate-lsp--request
+         "code-lens"
+         (lambda (lenses failure)
+           ;; Those on screen stay until there are others: lines do not jump
+           ;; while one types.
+           (unless failure
+             (setq fate-lsp--lens-state state)
+             (fate-lsp--lens-draw lenses)))
+         :start (fate-lsp--pos beg) :end (fate-lsp--pos end))))))
+
+;;;; Folding
+
+(defun fate-lsp--folds (beg end)
+  "Return the overlays that hide text between BEG and END."
+  (cl-remove-if-not (lambda (o) (overlay-get o 'fate-lsp-fold)) (overlays-in beg end)))
+
+(defun fate-lsp--fold-ranges ()
+  "Return what servers say can be folded, a list of (FIRST-LINE LAST-LINE)."
+  (unless (fate-lsp--feature-p "folding-range") (user-error "No server provides folding-range here"))
+  (or (fate-lsp--request-sync "folding-range") (user-error "Nothing to fold here")))
+
+(defun fate-lsp--fold (range)
+  "Hide the lines of RANGE after its first."
+  (let* ((beg (save-excursion (goto-char (fate-lsp--point (list (car range) 0))) (pos-eol)))
+         (end (save-excursion (goto-char (fate-lsp--point (list (cadr range) 0))) (pos-eol)))
+         (overlay (make-overlay beg end)))
+    (add-to-invisibility-spec '(fate-lsp-fold . t))
+    (overlay-put overlay 'fate-lsp-fold t)
+    (overlay-put overlay 'invisible 'fate-lsp-fold)
+    (overlay-put overlay 'evaporate t)
+    (overlay-put overlay 'isearch-open-invisible #'delete-overlay)
+    (when (< beg (point) (1+ end)) (goto-char beg))))
+
+(defun fate-lsp-fold-toggle ()
+  "Fold the innermost block around point to its first line, or unfold it.
+What a block is, servers say: a function, a comment, the imports."
+  (interactive)
+  (if-let* ((folds (cl-remove (pos-eol) (fate-lsp--folds (pos-eol) (min (point-max) (1+ (pos-eol))))
+                              :key #'overlay-start :test-not #'=)))
+      (mapc #'delete-overlay folds)
+    (let* ((line (1- (line-number-at-pos nil t)))
+           (around (cl-remove-if-not (lambda (r) (<= (car r) line (cadr r))) (fate-lsp--fold-ranges))))
+      (unless around (user-error "Nothing to fold here"))
+      (fate-lsp--fold (car (sort around :key (lambda (r) (- (cadr r) (car r)))))))))
+
+(defun fate-lsp-fold-all ()
+  "Fold every block of the buffer."
+  (interactive)
+  (let ((ranges (fate-lsp--fold-ranges)))
+    (fate-lsp-unfold-all)
+    (mapc #'fate-lsp--fold ranges)))
+
+(defun fate-lsp-unfold-all ()
+  "Show all that `fate-lsp-fold-toggle' and `fate-lsp-fold-all' have hidden."
+  (interactive)
+  (save-restriction
+    (widen)
+    (mapc #'delete-overlay (fate-lsp--folds (point-min) (point-max)))))
+
+;;;; Selecting by syntax
+
+(defvar-local fate-lsp--selection nil
+  "While selecting, (TICK RANGES . REGIONS).
+RANGES are those around where it began, from the inside out, and REGIONS
+what was selected before, the latest first.  Each is (BEG . END).")
+
+(defun fate-lsp--select (region)
+  "Make REGION, (BEG . END), the region; none if it is empty."
+  (goto-char (car region))
+  (if (= (car region) (cdr region))
+      (deactivate-mark)
+    (push-mark (cdr region) t t)
+    (setq deactivate-mark nil)))
+
+(defun fate-lsp--selecting-p ()
+  (and (memq last-command '(fate-lsp-expand-selection fate-lsp-shrink-selection))
+       (eql (car fate-lsp--selection) (buffer-chars-modified-tick))))
+
+(defun fate-lsp-expand-selection ()
+  "Select what is around point, then around that: a name, a call, a statement.
+\\[fate-lsp-shrink-selection] goes back."
+  (interactive)
+  (unless (fate-lsp--feature-p "selection-range")
+    (user-error "No server provides selection-range here"))
+  (let ((region (if (use-region-p) (cons (region-beginning) (region-end)) (cons (point) (point)))))
+    (unless (fate-lsp--selecting-p)
+      (setq fate-lsp--selection
+            (cons (buffer-chars-modified-tick)
+                  (list (mapcar (lambda (range)
+                                  (cons (fate-lsp--point (car range)) (fate-lsp--point (cadr range))))
+                                (fate-lsp--request-sync "selection-range"
+                                                        :start (fate-lsp--pos (car region))))))))
+    (let ((larger (cl-find-if (lambda (range)
+                                (and (<= (car range) (car region)) (>= (cdr range) (cdr region))
+                                     (not (equal range region))))
+                              (cadr fate-lsp--selection))))
+      (if (not larger)
+          (message "Nothing larger to select")
+        (push region (cddr fate-lsp--selection))
+        (fate-lsp--select larger)))))
+
+(defun fate-lsp-shrink-selection ()
+  "Select again what was selected before `fate-lsp-expand-selection'."
+  (interactive)
+  (if (and (fate-lsp--selecting-p) (cddr fate-lsp--selection))
+      (fate-lsp--select (pop (cddr fate-lsp--selection)))
+    (message "Nothing smaller to select")))
+
+;;;; Links
+
+(defun fate-lsp-open-link ()
+  "Follow the link at point: to a page, or to a file."
+  (interactive)
+  (unless (fate-lsp--feature-p "document-link") (user-error "No server provides document-link here"))
+  (fate-lsp--request "document-link"
+                     (lambda (found failure)
+                       (cond (failure (message "fate-lsp: %s" failure))
+                             ((not found) (message "fate-lsp: no link here"))))
+                     :start (fate-lsp--pos (point))))
 
 ;;;; The hint that a quick fix exists
 
@@ -2482,6 +2769,7 @@ the tokens of STATE are there for every window."
     (fate-lsp--tokens-refresh)
     (fate-lsp--hint-refresh)
     (fate-lsp--inlay-refresh)
+    (fate-lsp--lens-refresh)
     (fate-lsp--highlight-refresh)))
 
 (defun fate-lsp--ensure-idle-timer ()
@@ -2494,6 +2782,17 @@ the tokens of STATE are there for every window."
   (remove-overlays nil nil 'fate-lsp-inlay t)
   (setq fate-lsp--inlay-state nil)
   (when fate-lsp-inlay-hints-mode (fate-lsp--ensure-idle-timer)))
+
+(define-minor-mode fate-lsp-code-lens-mode
+  "Show the code lenses of servers above their lines, such as \"3 references\".
+A click runs one, as does `fate-lsp-run-code-lens' on its line.  They are
+refreshed when Emacs is idle."
+  :lighter nil
+  (remove-overlays nil nil 'fate-lsp-lens t)
+  (setq fate-lsp--lens-state nil)
+  (when fate-lsp-code-lens-mode
+    (fate-lsp--ensure-idle-timer)
+    (fate-lsp--lens-refresh)))
 
 (define-minor-mode fate-lsp-semantic-tokens-mode
   "Colour names by what servers say they are, refreshed when Emacs is idle.
@@ -2758,6 +3057,8 @@ Done automatically when a settings file is saved from Emacs."
       (pcase-dolist (`(,hook . ,fn) hooks) (remove-hook hook fn t))
       (fate-lsp--close)
       (fate-lsp-inlay-hints-mode -1)
+      (fate-lsp-code-lens-mode -1)
+      (fate-lsp-unfold-all)
       (fate-lsp-semantic-tokens-mode -1)
       (remove-overlays nil nil 'fate-lsp-tag t)
       (remove-overlays nil nil 'fate-lsp-hint t)
@@ -2915,22 +3216,37 @@ What no server here provides is greyed out."
      :inapt-if-not (lambda () (fate-lsp--feature-p "call-hierarchy")))
     (">" "Callees" fate-lsp-outgoing-calls
      :inapt-if-not (lambda () (fate-lsp--feature-p "call-hierarchy")))
+    ("^" "Supertypes" fate-lsp-supertypes
+     :inapt-if-not (lambda () (fate-lsp--feature-p "type-hierarchy")))
+    ("v" "Subtypes" fate-lsp-subtypes
+     :inapt-if-not (lambda () (fate-lsp--feature-p "type-hierarchy")))
     ("w" "Symbol in the workspace" xref-find-apropos
-     :inapt-if-not (lambda () (fate-lsp--feature-p "workspace-symbol")))]
+     :inapt-if-not (lambda () (fate-lsp--feature-p "workspace-symbol")))
+    ("u" "Link at point" fate-lsp-open-link
+     :inapt-if-not (lambda () (fate-lsp--feature-p "document-link")))]
    ["Change"
     ("r" "Rename" fate-lsp-rename
      :inapt-if-not (lambda () (fate-lsp--feature-p "rename")))
+    ("F" "Rename the file" fate-lsp-rename-file)
     ("x" "Code actions" fate-lsp-code-actions
      :inapt-if-not (lambda () (fate-lsp--feature-p "code-action")))
     ("f" "Format" fate-lsp-format-buffer
      :inapt-if-not (lambda () (fate-lsp--feature-p "formatting")))
     ("c" "Command of a server" fate-lsp-run-command
-     :inapt-if-not fate-lsp--commands)]
+     :inapt-if-not fate-lsp--commands)
+    ("l" "Code lens of the line" fate-lsp-run-code-lens
+     :inapt-if-not (lambda () (fate-lsp--feature-p "code-lens")))]
    ["Look"
     ("o" "Documentation" fate-lsp-hover
      :inapt-if-not (lambda () (fate-lsp--feature-p "hover")))
     ("m" "Symbols of the file" imenu
      :inapt-if-not (lambda () (fate-lsp--feature-p "document-symbol")))
+    ("z" "Fold or unfold" fate-lsp-fold-toggle
+     :inapt-if-not (lambda () (fate-lsp--feature-p "folding-range")))
+    ("+" "Expand the selection" fate-lsp-expand-selection :transient t
+     :inapt-if-not (lambda () (fate-lsp--feature-p "selection-range")))
+    ("-" "Shrink it" fate-lsp-shrink-selection :transient t
+     :inapt-if-not (lambda () (fate-lsp--feature-p "selection-range")))
     ("s" "Servers" fate-lsp-describe)
     ("M-r" "Restart" fate-lsp-restart)]])
 

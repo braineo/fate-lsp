@@ -52,7 +52,20 @@ const RUST_COMMANDS: &[UserCommand] = &[
 
 impl Adapter for RustAnalyzer {
     fn capabilities(&self) -> Value {
-        json!({"serverStatusNotification": true})
+        // It gives code lenses only for the commands named here. Debugging
+        // needs a debugger client, so that one is not.
+        json!({"serverStatusNotification": true,
+            "commands": {"commands": ["rust-analyzer.runSingle", "rust-analyzer.showReferences"]}})
+    }
+
+    // Arguments as `command` in rust-analyzer's `lsp/to_proto.rs` makes them
+    // (ra_ap_rust-analyzer 0.0.374).
+    fn client_command(&self, id: &str, arguments: &Value) -> Option<Vec<Effect>> {
+        match id {
+            "rust-analyzer.runSingle" => Some(runnable(&arguments[0])?.1),
+            "rust-analyzer.showReferences" => Some(vec![Effect::Goto(arguments[2].clone())]),
+            _ => None,
+        }
     }
 
     fn notification(&self, method: &str, params: &Value) -> Option<Vec<Effect>> {
@@ -262,5 +275,29 @@ mod tests {
             RustAnalyzer.result("rust-analyzer.run", &json!([]))[..],
             [Effect::Message { .. }]
         ));
+    }
+
+    #[test]
+    fn lenses_run_and_list() {
+        let runnable = json!({"label": "test a", "kind": "cargo",
+            "args": {"workspaceRoot": "/p", "cargoArgs": ["test"], "executableArgs": ["a"]}});
+        let run = RustAnalyzer.client_command("rust-analyzer.runSingle", &json!([runnable]));
+        assert!(
+            matches!(&run.unwrap()[..], [Effect::Run { args, .. }] if args[..] == ["test", "--", "a"])
+        );
+        let places = json!([{"uri": "file:///a.rs"}]);
+        assert_eq!(
+            RustAnalyzer.client_command(
+                "rust-analyzer.showReferences",
+                &json!(["file:///b.rs", {}, places])
+            ),
+            Some(vec![Effect::Goto(places)])
+        );
+        assert!(RustAnalyzer.client_command("other", &json!([])).is_none());
+        assert!(
+            RustAnalyzer
+                .client_command("rust-analyzer.runSingle", &json!([]))
+                .is_none()
+        );
     }
 }

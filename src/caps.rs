@@ -25,7 +25,7 @@ macro_rules! features {
                 match self { $(Feature::$variant => $method),* }
             }
 
-            /// Key in ServerCapabilities.
+            /// Key in ServerCapabilities, or a path of them.
             pub fn key(self) -> &'static str {
                 match self { $(Feature::$variant => $key),* }
             }
@@ -55,6 +55,14 @@ features! {
     DocumentHighlight  "document-highlight"  "textDocument/documentHighlight"     "documentHighlightProvider"
     SemanticTokens     "semantic-tokens"     "textDocument/semanticTokens"        "semanticTokensProvider"
     CallHierarchy      "call-hierarchy"      "textDocument/prepareCallHierarchy"  "callHierarchyProvider"
+    TypeHierarchy      "type-hierarchy"      "textDocument/prepareTypeHierarchy"  "typeHierarchyProvider"
+    CodeLens           "code-lens"           "textDocument/codeLens"              "codeLensProvider"
+    FoldingRange       "folding-range"       "textDocument/foldingRange"          "foldingRangeProvider"
+    SelectionRange     "selection-range"     "textDocument/selectionRange"        "selectionRangeProvider"
+    DocumentLink       "document-link"       "textDocument/documentLink"          "documentLinkProvider"
+    OnTypeFormatting   "on-type-formatting"  "textDocument/onTypeFormatting"      "documentOnTypeFormattingProvider"
+    WillSaveWaitUntil  "will-save-wait-until" "textDocument/willSaveWaitUntil"    "textDocumentSync/willSaveWaitUntil"
+    WillRenameFiles    "will-rename-files"   "workspace/willRenameFiles"          "workspace/fileOperations/willRename"
 }
 
 #[derive(Default)]
@@ -96,12 +104,24 @@ impl Capabilities {
         language: &str,
         path: &str,
     ) -> Option<(Source, &Value)> {
-        let fixed = &self.fixed[feature.key()];
+        let fixed = feature
+            .key()
+            .split('/')
+            .fold(&self.fixed, |options, key| &options[key]);
         if !fixed.is_null() && fixed != &Value::Bool(false) {
             return Some((Source::Static, fixed));
         }
         self.registered(feature.method(), language, path)
             .map(|options| (Source::Dynamic, options))
+    }
+
+    /// The options of all the registrations of a method that is not about one document.
+    pub fn options_of(&self, fixed: &str, method: &str) -> impl Iterator<Item = &Value> {
+        let registered = self.dynamic.iter().filter(move |(_, m, _)| m == method);
+        self.fixed
+            .pointer(fixed)
+            .into_iter()
+            .chain(registered.map(|(_, _, options)| options))
     }
 
     /// The options `method` was registered with for a `language` document at `path`.
@@ -122,6 +142,10 @@ impl Capabilities {
         const NOT_FEATURES: &[&str] = &[
             "executeCommandProvider",
             "experimental",
+            "fileOperations", // listed one by one
+            "didRename",
+            "willRename",
+            "workspace/didRenameFiles",
             "positionEncoding",
             "textDocumentSync",
             "textDocument/didChange",
@@ -134,7 +158,8 @@ impl Capabilities {
             "workspace/didChangeWatchedFiles",
             "workspace/executeCommand",
         ];
-        let fixed = [&self.fixed, &self.fixed["workspace"]]
+        let workspace = &self.fixed["workspace"];
+        let fixed = [&self.fixed, workspace, &workspace["fileOperations"]]
             .into_iter()
             .filter_map(Value::as_object)
             .flatten()
@@ -196,6 +221,28 @@ fn selector_matches(selector: &Value, language: &str, path: &str) -> bool {
     })
 }
 
+/// Whether the filters of a file operation take the file or folder at `path`.
+pub fn operation_matches(options: &Value, path: &str, folder: bool) -> bool {
+    options["filters"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|f| {
+            let pattern = &f["pattern"];
+            f["scheme"].as_str().is_none_or(|s| s == "file")
+                && pattern["matches"]
+                    .as_str()
+                    .is_none_or(|m| m == if folder { "folder" } else { "file" })
+                && pattern["glob"].as_str().is_some_and(|glob| {
+                    glob_is_match(
+                        &rooted(glob),
+                        path,
+                        pattern["options"]["ignoreCase"] == true,
+                    )
+                })
+        })
+}
+
 /// A glob as VS Code reads it: a string, or a pattern under a base URI.
 /// Without a directory in it, it is matched against the file's name.
 fn glob_matches(pattern: &Value, path: &str) -> bool {
@@ -209,11 +256,23 @@ fn glob_matches(pattern: &Value, path: &str) -> bool {
     };
     let full = match base {
         Some(base) => format!("{}/{glob}", globset::escape(base.trim_end_matches('/'))),
-        None if glob.starts_with('/') => glob.to_string(),
-        None => format!("**/{glob}"),
+        None => rooted(glob),
     };
-    globset::GlobBuilder::new(&full)
+    glob_is_match(&full, path, false)
+}
+
+fn rooted(glob: &str) -> String {
+    if glob.starts_with('/') {
+        glob.to_string()
+    } else {
+        format!("**/{glob}")
+    }
+}
+
+fn glob_is_match(glob: &str, path: &str, ignore_case: bool) -> bool {
+    globset::GlobBuilder::new(glob)
         .literal_separator(true)
+        .case_insensitive(ignore_case)
         .build()
         .is_ok_and(|g| g.compile_matcher().is_match(path))
 }
@@ -293,8 +352,8 @@ mod tests {
     #[test]
     fn offers_nobody_takes() {
         let caps = Capabilities {
-            fixed: json!({"hoverProvider": true, "textDocumentSync": 2, "codeLensProvider": {}, "documentLinkProvider": {}, "colorProvider": false,
-                "workspace": {"workspaceFolders": {"supported": true}, "fileOperations": {"willRename": {}}}}),
+            fixed: json!({"hoverProvider": true, "textDocumentSync": 2, "codeLensProvider": {}, "linkedEditingRangeProvider": {}, "colorProvider": false,
+                "workspace": {"workspaceFolders": {"supported": true}, "fileOperations": {"willRename": {}, "didRename": {}, "didCreate": {}}}}),
             dynamic: [
                 "textDocument/foldingRanges",
                 "textDocument/hover",
@@ -306,12 +365,37 @@ mod tests {
         assert_eq!(
             caps.unsupported(),
             [
-                "codeLensProvider",
-                "documentLinkProvider",
-                "fileOperations",
+                "didCreate",
+                "linkedEditingRangeProvider",
                 "textDocument/foldingRanges"
             ]
         );
+    }
+
+    #[test]
+    fn options_inside_others_and_files_renamed() {
+        let filter = json!({"filters": [{"scheme": "file", "pattern": {"glob": "**/*.rs", "matches": "file"}}]});
+        let caps = Capabilities {
+            fixed: json!({"textDocumentSync": {"willSaveWaitUntil": true},
+                "workspace": {"fileOperations": {"willRename": filter}}}),
+            dynamic: vec![],
+        };
+        let source = |feature| caps.provides(feature, "rust", "/a.rs").map(|p| p.0);
+        assert_eq!(source(Feature::WillSaveWaitUntil), Some(Source::Static));
+        assert_eq!(source(Feature::WillRenameFiles), Some(Source::Static));
+        let plain = Capabilities {
+            fixed: json!({"textDocumentSync": 2}),
+            dynamic: vec![],
+        };
+        assert!(
+            plain
+                .provides(Feature::WillSaveWaitUntil, "rust", "/a.rs")
+                .is_none()
+        );
+        assert!(operation_matches(&filter, "/p/src/a.rs", false));
+        assert!(!operation_matches(&filter, "/p/src/a.rs", true));
+        assert!(!operation_matches(&filter, "/p/src/a.toml", false));
+        assert!(!operation_matches(&filter, "/p/src/A.RS", false));
     }
 
     #[test]

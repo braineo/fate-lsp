@@ -8,9 +8,9 @@
 //! in `adapter/`.
 //!
 //! Hooks that exist are the ones an adapter here uses: capabilities,
-//! settings, server requests, server notifications and user commands. The
-//! others in docs/DESIGN.md (root, document, fix-up, client command) are
-//! added with the first adapter that needs them.
+//! settings, server requests, server notifications, user commands and client
+//! commands. The others in docs/DESIGN.md (root, document, fix-up) are added
+//! with the first adapter that needs them.
 
 use serde_json::Value;
 use std::path::Path;
@@ -38,8 +38,8 @@ pub enum Effect {
         text: String,
     },
     /// A command line to run where its output can be read and its errors
-    /// visited (in Emacs, a compilation buffer). Only ever offered as a
-    /// choice the user makes, never run unasked.
+    /// visited (in Emacs, a compilation buffer). Only ever run as a
+    /// choice the user made, from a prompt, a code lens or a code action.
     Run {
         program: String,
         args: Vec<String>,
@@ -101,6 +101,12 @@ pub trait Adapter: Sync {
 
     /// The request that runs user command `id`: (method, params).
     fn run(&self, _id: &str, _target: &Target) -> Option<(&'static str, Value)> {
+        None
+    }
+
+    /// Client command: what to do for a command that a code lens or an
+    /// action names and that the client runs, or None if the server runs it.
+    fn client_command(&self, _id: &str, _arguments: &Value) -> Option<Vec<Effect>> {
         None
     }
 

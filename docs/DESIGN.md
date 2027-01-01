@@ -153,6 +153,51 @@ lsp-bridge runs two of the seven completions inserted something other than
 the wanted text, which the driver repaired; that is a flaw of the bench
 setup for those clients as likely as of the clients.
 
+### With vowls, and while something slow runs
+
+[vowls](https://github.com/conao3/vowls.el) does all its work in Emacs, in
+Lisp, and never waits. Measured on 2027-01-01 at its commit `c31446e`, on
+another machine than the table above (a 4-core cloud VM, Xeon at 2.3 GHz), so
+only figures of one table compare. Emacs 31.1 in a terminal with `-Q`,
+rust-analyzer 1.100.1, yasnippet or Tempel, everything byte-compiled, one
+client at a time in rotating order. The same typing session, middle of three
+runs, and the worst key of all three:
+
+| Client                          | Median | 90th percentile | 99th percentile | Worst | Keys over 50 ms | Garbage collection | Emacs CPU |
+| ------------------------------- | ------ | --------------- | --------------- | ----- | --------------- | ------------------ | --------- |
+| No server, words of the buffer  | 5.0    | 8.9             | 21.6            | 27.1  | 0 of 681        | 0.4 s              | 15%       |
+| fate-lsp                        | 6.2    | 19.4            | 28.1            | 32.2  | 0 of 660        | 0.9 s              | 19%       |
+| vowls                           | 7.4    | 22.9            | 31.2            | 50.0  | 1 of 660        | 1.7 s              | 24%       |
+| lsp-mode                        | 7.0    | 37.5            | 105.4           | 136.1 | 20 of 666       | 2.5 s              | 26%       |
+| Eglot                           | 13.8   | 33.3            | 42.1            | 49.0  | 0 of 660        | 2.7 s              | 30%       |
+
+Every wanted candidate was on top in time with fate-lsp, vowls and Eglot (21
+of 21), typically at once. fate-lsp and vowls are close here: a few
+milliseconds between them are within what runs differ by. One run in a
+graphical frame had the same order: worst key 33 ms with fate-lsp, 40 with
+vowls, 47 with Eglot.
+
+The other scenes are after the benchmark of vowls, in a file of 6,377 lines
+(`src/ast/parse.rs` of regex-syntax 0.8.8): ask for the references of
+`Option::unwrap`, or format the file, and type on without waiting; or page
+through the file. The worst key of two runs, in milliseconds, and what came
+of the request:
+
+| Client   | Typing during a search for references | Typing during a format | Scrolling |
+| -------- | ------------------------------------- | ---------------------- | --------- |
+| fate-lsp | 21, dropped at the first edit         | 21, dropped at the first edit | 21 |
+| vowls    | 46, 60 references                     | 41, formatted          | 26        |
+| Eglot    | 260, 60 references                    | 487, formatted         | 26        |
+| lsp-mode | 590, 60 references                    | 3,373, formatted       | 33        |
+
+Eglot and lsp-mode stop reading keys until the answer is there. fate-lsp's
+figures are the lowest partly because it has less to do: an edit takes the
+request back, as in VS Code, where vowls goes on and delivers. Whether to do
+as vowls does is open. This server answers in well under a second; the
+slower the server, the longer the two that wait stand still.
+
+`bench/type_bench.py` has the scenes (`BENCH_SCENE`).
+
 ## Status against the goals
 
 | Goal                                  | Status                          | Evidence, and what is missing                                                                                                                                                                                                                                      |

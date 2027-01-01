@@ -1016,7 +1016,7 @@ impl Session {
                         self.pull_response(id, request, &path, version, &message);
                     }
                     Some(Pending::Request { id: asked }) => {
-                        self.response(id, request, asked, &message);
+                        self.response(id, request, asked, &mut message);
                     }
                     // None: cancelled or unknown, the answer is no longer wanted.
                     Some(Pending::Shutdown) | None => {}

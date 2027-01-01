@@ -192,8 +192,8 @@ of the request:
 
 Eglot and lsp-mode stop reading keys until the answer is there. fate-lsp's
 figures are the lowest partly because it has less to do: an edit takes the
-request back, as in VS Code, where vowls goes on and delivers. Whether to do
-as vowls does is open. This server answers in well under a second; the
+request back, where vowls goes on and delivers. That is decided: fate-lsp does
+as VS Code does. This server answers in well under a second; the
 slower the server, the longer the two that wait stand still.
 
 `bench/type_bench.py` has the scenes (`BENCH_SCENE`).

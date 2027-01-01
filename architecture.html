@@ -33,7 +33,7 @@
 
 <section id="flow" style="padding-top:0">
   <div class="panel">
-    <header><span>live: messages between the three parts</span><span id="f-rate">progress: at most one every 250 ms per server</span></header>
+    <header><span>live: messages between the three parts</span><span id="f-rate">progress: at most one every 500 ms</span></header>
     <div class="pick" role="group" aria-label="What is happening">
       <button type="button" id="f-type" aria-pressed="true">Typing</button>
       <button type="button" data-noise="0">Quiet servers</button>
@@ -98,7 +98,7 @@ servers = ["tsc", { name = "eslint",
 
 <section id="map">
   <div class="head"><h2>The whole core.</h2></div>
-  <div class="tiles"><div style="flex:1 1 200px"><b>session.rs</b><i>routing, coalescing, restarts</i></div><div style="flex:1 1 200px"><b>session/requests.rs</b><i>fan-out, merge, edits</i></div><div style="flex:1 1 200px"><b>config.rs</b><i>servers, languages</i></div><div style="flex:1 1 200px"><b>digest.rs</b><i>LSP → editor values</i></div><div style="flex:1 1 200px"><b>completion.rs</b><i>filter, rank, bound</i></div><div style="flex:1 1 200px"><b>caps.rs</b><i>capability registry</i></div><div style="flex:1 1 200px"><b>server.rs</b><i>one server process</i></div><div style="flex:1 1 200px"><b>settings.rs</b><i>server settings</i></div><div style="flex:1 1 200px"><b>adapter/eslint.rs</b><i>quirks of ESLint</i></div><div style="flex:1 1 200px"><b>adapter/rust_analyzer.rs</b><i>quirks of rust-analyzer</i></div><div style="flex:1 1 200px"><b>wire.rs</b><i>the Emacs protocol</i></div><div style="flex:1 1 200px"><b>watch.rs</b><i>file watching</i></div><div style="flex:1 1 200px"><b>document.rs</b><i>text as a rope</i></div><div style="flex:1 1 200px"><b>adapter.rs</b><i>adapter interface</i></div><div style="flex:1 1 200px"><b>main.rs</b><i>start-up</i></div></div>
+  <div class="tiles"><div style="flex:1 1 200px"><b>session.rs</b><i>owns the state, one event at a time</i></div><div style="flex:1 1 200px"><b>session/</b><i>a file per part of LSP: completion, diagnostics, sync, …</i></div><div style="flex:1 1 200px"><b>session/requests.rs</b><i>fan-out, merge, retry</i></div><div style="flex:1 1 200px"><b>config.rs</b><i>servers, languages</i></div><div style="flex:1 1 200px"><b>results.rs</b><i>LSP → editor values</i></div><div style="flex:1 1 200px"><b>completion.rs</b><i>filter, rank, bound</i></div><div style="flex:1 1 200px"><b>caps.rs</b><i>capability registry</i></div><div style="flex:1 1 200px"><b>server.rs</b><i>one server process</i></div><div style="flex:1 1 200px"><b>settings.rs</b><i>server settings</i></div><div style="flex:1 1 200px"><b>adapter.rs</b><i>adapter interface</i></div><div style="flex:1 1 200px"><b>adapter/eslint.rs</b><i>quirks of ESLint</i></div><div style="flex:1 1 200px"><b>adapter/rust_analyzer.rs</b><i>quirks of rust-analyzer</i></div><div style="flex:1 1 200px"><b>wire.rs</b><i>the Emacs protocol</i></div><div style="flex:1 1 200px"><b>watch.rs</b><i>file watching</i></div><div style="flex:1 1 200px"><b>document.rs</b><i>text as a rope</i></div><div style="flex:1 1 200px"><b>main.rs</b><i>start-up</i></div></div>
 </section>
 </main>
 
@@ -168,8 +168,8 @@ servers = ["tsc", { name = "eslint",
       nextNoise = now + 22;
       send(["s2", "reader2", "outbox"], { r: 2.5, color: C.noise, speed: 1.5, then: () => { if (pending) replaced++; pending = 1; } });
     }
-    if (pending && now >= nextFlush) {             // 250 ms for progress, 150 ms for diagnostics
-      nextFlush = now + (noise === 2 ? 150 : 250); pending = 0; sentOut++;
+    if (pending && now >= nextFlush) {             // both reach Emacs every 500 ms at most
+      nextFlush = now + 500; pending = 0; sentOut++;
       send(["outbox", "show"], { r: 3 });
     }
     if (noise === 1) sentIn += dt * 10;
@@ -246,7 +246,7 @@ servers = ["tsc", { name = "eslint",
   document.querySelectorAll("[data-noise]").forEach(b => b.onclick = () => {
     noise = +b.dataset.noise; sentIn = sentOut = replaced = pending = 0;
     document.querySelectorAll("[data-noise]").forEach(o => press(o, o === b));
-    document.getElementById("f-rate").textContent = ["", "progress: at most one every 250 ms per server", "diagnostics: at most one every 150 ms per buffer"][noise];
+    document.getElementById("f-rate").textContent = ["", "progress: at most one every 500 ms", "diagnostics: at most one every 500 ms per buffer"][noise];
   });
   if (paused) { press(document.getElementById("f-pause"), true); document.getElementById("f-pause").textContent = "Play"; }
   addEventListener("resize", size); size(); requestAnimationFrame(t => { last = t; frame(t); });

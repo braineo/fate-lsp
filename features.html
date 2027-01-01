@@ -67,9 +67,30 @@
     <div><h3>Symbols</h3><p>Imenu for the file, workspace symbols through Xref, a breadcrumb of where you are.</p></div>
     <div><h3>Files changed outside Emacs</h3><p>Reported to the servers automatically.</p></div>
     <div><h3><code>fate-lsp-describe</code></h3><p><code>M-x fate-lsp-describe</code> lists what your server offers that fate-lsp does not do yet.</p></div>
-    <div><h3>Not yet</h3><p>Remote files, type hierarchy, code lens, folding, format while typing, among others. The full list is in the table below.</p></div>
+    <div><h3>Settings you already have</h3><p>Your project's <code>.vscode/settings.json</code> is read.</p></div>
+    <div class="wide"><h3>Not yet</h3><p>Remote files, colours, linked editing, inline completion and diagnostics for the whole workspace, among others. The full list is in the table below.</p></div>
   </div>
   <p class="fine"><a href="https://github.com/braineo/fate-lsp/blob/master/docs/CLIENTS.md">Feature table beside VS Code and the other clients</a> · <a href="https://github.com/braineo/fate-lsp/blob/master/docs/VSCODE.md">What differs from VS Code</a></p>
+</section>
+<section id="next">
+  <div class="head"><span class="chip">NEXT</span><h2>Written, not released.</h2>
+  <p>In <a href="https://github.com/braineo/fate-lsp/pull/8">pull request 8</a>. Not in the version you install today.</p></div>
+<div class="row" id="code-lens">
+  <div class="txt"><span class="chip">CODE LENS</span><h3>Run a test from its line.</h3><p>Click it, or pick from the line.</p><p class="how"><code>fate-lsp-code-lens-mode</code>, <code>fate-lsp-run-code-lens</code></p></div>
+  <figure class="shot"><a href="assets/shots/code-lens.png" title="Open full size"><img src="assets/shots/code-lens.png" loading="lazy" width="1136" height="680" alt="Emacs with the words Run Test above a Rust test function"></a></figure>
+</div>
+<div class="row" id="types">
+  <div class="txt"><span class="chip">TYPE HIERARCHY</span><h3>Who implements this?</h3><p>The same tree as callers, for types.</p><p class="how"><code>fate-lsp-supertypes</code>, <code>fate-lsp-subtypes</code></p></div>
+  <figure class="shot"><a href="assets/shots/types.png" title="Open full size"><img src="assets/shots/types.png" loading="lazy" width="1136" height="680" alt="A side window listing the types that implement Go's types.Type interface"></a></figure>
+</div>
+  <div class="bento">
+    <div><h3>Folding</h3><p><code>fate-lsp-fold-toggle</code> folds what the server calls a block.</p></div>
+    <div><h3>Growing selection</h3><p>The expression at point, then what is around it.</p></div>
+    <div><h3>Rename a file</h3><p><code>fate-lsp-rename-file</code> also fixes the imports that name it.</p></div>
+    <div><h3>Links</h3><p><code>fate-lsp-open-link</code> follows the one at point.</p></div>
+    <div><h3>Format while typing</h3><p><code>fate-lsp-format-on-type</code>, off by default.</p></div>
+    <div><h3>Edits before a save</h3><p>Made when a server asks for them.</p></div>
+  </div>
 </section>
 
 </main>

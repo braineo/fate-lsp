@@ -21,6 +21,7 @@ use crate::server::{Pending, Server, State};
 use crate::wire::{Diag, FromEmacs, Pos, ServerInfo, ToEmacs};
 
 mod requests;
+pub use requests::RETRIED;
 
 pub enum Event {
     Emacs(FromEmacs),

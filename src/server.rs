@@ -204,7 +204,10 @@ impl Server {
             "workspaceFolders": [{"uri": uri, "name": name}],
             "initializationOptions": if self.config.initialization_options.is_null() { &self.config.settings } else { &self.config.initialization_options },
             "capabilities": {
-                "general": {"positionEncodings": ["utf-8", "utf-16"]},
+                "general": {
+                    "positionEncodings": ["utf-8", "utf-16"],
+                    "staleRequestSupport": {"cancel": true, "retryOnContentModified": crate::session::RETRIED},
+                },
                 "window": {"workDoneProgress": true},
                 "workspace": {
                     "applyEdit": true,

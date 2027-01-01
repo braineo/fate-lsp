@@ -1,0 +1,10 @@
+[language-server.tsc]
+command = "tsc"
+args = ["--lsp", "--stdio"]
+
+[[language]]
+name = "typescript"
+language-id = "typescript"
+file-types = ["ts"]
+roots = ["package.json"]
+language-servers = ["tsc"]

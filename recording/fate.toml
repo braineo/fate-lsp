@@ -1,0 +1,10 @@
+[server.tsc]
+command = "tsc"
+args = ["--lsp", "--stdio"]
+roots = ["package.json"]
+root = "outermost"
+
+[[language]]
+name = "typescript"
+extensions = ["ts"]
+servers = ["tsc"]

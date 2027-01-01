@@ -4,11 +4,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>fate-lsp · LSP for Emacs without the typing lag</title>
-<meta name="description" content="Completion and errors from a language server, with no typing lag added. An LSP client for Emacs with a Rust core.">
+<meta name="description" content="Completion and errors from a language server, without the typing lag. An LSP client for Emacs with a Rust core.">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://braineo.github.io/fate-lsp/">
 <meta property="og:title" content="fate-lsp: LSP for Emacs without the typing lag">
-<meta property="og:description" content="Completion and errors from a language server, with no typing lag added.">
+<meta property="og:description" content="Completion and errors from a language server, without the typing lag.">
 <meta property="og:image" content="https://braineo.github.io/fate-lsp/assets/card.png">
 <meta name="twitter:card" content="summary_large_image">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -34,23 +34,23 @@
 <div class="hero">
   <span class="chip">LSP FOR EMACS</span>
   <h1>Emacs <em>never waits.</em></h1>
-  <p class="lead">Completion and errors from a language server, with no typing lag added.</p>
+  <p class="lead">Completion and errors from a language server, without the typing lag.</p>
   <div class="cta">
     <a class="pill" href="#install">Install</a>
     <a class="pill ghost" href="architecture.html">How it works</a>
   </div>
-  <div class="clip" id="clip" aria-label="Recordings of five LSP clients typing the same code in a 53,776-line file, with each key's measured delay drawn as a bar under its recording. Keys slower than 50 milliseconds are red."></div>
-  <p class="cliptext">Same 305 keys, recorded. <b>Red is a key over 50 ms.</b> Emacs alone has a few too.</p>
+  <div class="clip" id="clip" aria-label="The same code typed at the same time with five LSP clients and with no server, in a 53,776-line file, replayed from recordings. Under each, every key's measured delay is a bar. Keys slower than 50 milliseconds are red."></div>
+  <p class="cliptext">The same 171 keys at the same moments, recorded. <b>Red is a key over 50 ms.</b> Emacs alone has a few too.</p>
 </div>
 
 <section id="proof">
-  <div class="head"><h2>As fast as no server.</h2>
-  <p>53,776 lines. 305 keys. One run each.</p></div>
+  <div class="head"><h2>Close to no server at all.</h2>
+  <p>53,776 lines. 171 keys. The middle of three runs.</p></div>
   <div class="stats two">
-    <div><div class="n">23<small>%</small></div><p>of one CPU used by Emacs itself while typing. Emacs alone: 24%.</p><em>Eglot: 52%</em></div>
+    <div><div class="n">29<small>%</small></div><p>of one CPU used by Emacs itself while typing. Emacs alone: 26%.</p><em>Eglot: 61%</em></div>
     <div><div class="n">2<small>%</small></div><p>used by Emacs itself while a server sends 10,000 messages a second.</p><em>Eglot: 78%</em></div>
   </div>
-  <p class="fine">lsp-bridge ties on slow keys, and its median key is quicker: 12 ms to 17. The CPU of fate-lsp's own helper process is not counted. lsp-mode ran with lsp-ui, file watching off.</p>
+  <p class="fine">Slow keys: fate-lsp 17, no server 15, lsp-bridge 21. Median key: 13, 12 and 14 ms. The CPU of fate-lsp's own helper process is not counted. lsp-mode ran with lsp-ui, file watching off. At this pace the popups of Eglot and lsp-proxy rarely get a turn: they came about two seconds after typing stopped.</p>
   <a class="more" href="speed.html">See every number →</a>
 </section>
 
@@ -101,54 +101,85 @@
 
 <script src="assets/clip.js"></script>
 <script>
-// The hero: the recordings, and under each one a bar per key as it is typed (red: over 50 ms).
+// The hero: each client's terminal as it was recorded, all drawn from one clock,
+// and under each a bar per key (red: over 50 ms).
 (() => {
   const root = document.getElementById("clip"), still = matchMedia("(prefers-reduced-motion: reduce)").matches;
   const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
-  const RED = css("--slow"), BLUE = css("--accent"), GREY = "#3d434d", TOP = 300;
-  root.innerHTML = CLIP.clients.map(c => `<figure class="pane ${c.id === "fate" ? "me" : ""} ${c.id === "words" ? "base" : ""}">
-    <figcaption><b>${c.name}</b><span><i>0</i> ${c.id === "words" ? "slow keys, no server" : "slow keys added"}</span></figcaption>
-    ${c.id === "words" ? "" : `<video muted playsinline preload="auto" src="assets/clip/${c.id}.mp4"></video>`}
-    <canvas></canvas></figure>`).join("");
-  const panes = [...root.children], vids = panes.map(p => p.querySelector("video")).filter(Boolean);
-  let t = still ? CLIP.dur : 0; const counts = [];
-  function draw() {
-    panes.forEach((p, n) => {
-      const c = CLIP.clients[n], cv = p.querySelector("canvas"), g = cv.getContext("2d"), dpr = devicePixelRatio || 1;
-      const W = cv.clientWidth, H = cv.clientHeight;
-      if (cv.width !== W * dpr) { cv.width = W * dpr; cv.height = H * dpr; }
-      g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, W, H);
-      let slow = 0; const bw = Math.max(1, W / c.keys.length - 0.5);
-      for (const [at, ms] of c.keys) {
-        if (at > t) break;
-        const h = Math.max(1.5, Math.sqrt(Math.min(ms, TOP) / TOP) * H);   // square root, so quick keys stay visible
-        g.fillStyle = ms > 50 ? RED : c.id === "fate" ? BLUE : GREY; if (ms > 50) slow++;
-        g.fillRect(at / CLIP.dur * W, H - h, bw, h);
+  const RED = css("--slow"), BLUE = css("--accent"), GREY = "#4a515d", FG = "#ffffff", TOP = 300, HOLD = 3;
+  const base = CLIP.clients.find(c => c.id === "words");
+  root.innerHTML = CLIP.clients.map(c => `<figure class="pane ${c.id === "fate" ? "me" : ""}">
+    <figcaption><b>${c.name}</b><span><i></i> ${c === base ? "slow keys, no server" : "slow keys added"}</span></figcaption>
+    <canvas class="screen"></canvas><canvas class="bars"></canvas></figure>`).join("");
+  const panes = [...root.children].map((p, n) => ({ c: CLIP.clients[n], count: p.querySelector("i"),
+    screen: p.querySelector(".screen"), bars: p.querySelector(".bars"), rows: [], cursor: null, next: 0 }));
+  const surface = cv => {
+    const dpr = devicePixelRatio || 1, W = cv.clientWidth, H = cv.clientHeight, g = cv.getContext("2d");
+    if (cv.width !== Math.round(W * dpr) || cv.height !== Math.round(H * dpr)) { cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr); }
+    g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, W, H);
+    return [g, W, H];
+  };
+  const color = (n, other) => CLIP.colors[n] ? "#" + CLIP.colors[n] : other;
+  function drawScreen(p) {
+    const [g, W, H] = surface(p.screen), cw = W / CLIP.cols, ch = H / CLIP.rows, size = cw / 0.6;   // the font is 0.6 em wide
+    g.textBaseline = "middle";
+    p.rows.forEach((runs, y) => {
+      let x = 0;
+      for (const [text, fg, bg, style] of runs) {
+        if (CLIP.colors[bg]) { g.fillStyle = color(bg); g.fillRect(x * cw, y * ch, text.length * cw + 0.5, ch + 0.5); }
+        if (text.trim()) {
+          g.font = `${style & 2 ? "italic " : ""}${style & 1 ? 500 : 400} ${size}px "IBM Plex Mono", monospace`;
+          g.fillStyle = color(fg, FG); g.fillText(text, x * cw, (y + 0.54) * ch);
+        }
+        if (style & 4) { g.fillStyle = RED; g.fillRect(x * cw, (y + 1) * ch - 1.5, text.length * cw, 1); }
+        x += text.length;
       }
-      counts[n] = slow;
     });
-    const alone = counts[counts.length - 1];   // the last pane is Emacs with no server
-    panes.forEach((p, n) => {
-      const i = p.querySelector("i"), base = n === panes.length - 1, added = Math.max(0, counts[n] - alone);
-      i.textContent = base ? counts[n] : "+" + added;
-      i.className = base ? "base" : added ? "" : "none";
-    });
+    if (p.cursor) { g.fillStyle = "#ffffffc0"; g.fillRect(p.cursor[1] * cw, p.cursor[0] * ch, Math.max(2, cw * 0.3), ch); }
   }
-  // The first video is the clock: the bars and the other videos follow it.
-  const lead = vids[0];
-  function frame() {
-    if (!still) {
-      t = lead.currentTime;
-      vids.forEach(v => { if (v !== lead && !v.ended && Math.abs(v.currentTime - t) > 0.25) v.currentTime = t; });
+  function drawBars(p, t) {
+    const [g, W, H] = surface(p.bars), keys = p.c.keys, step = W / keys.length; let slow = 0;
+    keys.forEach(([due, ms], n) => {
+      if (due + ms / 1000 > t) return;                    // a key counts once it is on screen
+      if (ms > 50) slow++;
+      g.fillStyle = ms > 50 ? RED : p.c.id === "fate" ? BLUE : GREY;
+      const h = Math.max(1.5, Math.sqrt(Math.min(ms, TOP) / TOP) * (H - 4));   // square root, so quick keys stay visible
+      g.fillRect(n * step, H - h, Math.max(1, step - 0.5), h);
+    });
+    return slow;
+  }
+  let t = 0, last = null, paused = false, redraw = true;
+  function rewind() { t = 0; panes.forEach(p => { p.rows = Array(CLIP.rows).fill([]); p.cursor = null; p.next = 0; }); redraw = true; }
+  function show() {
+    for (const p of panes) {
+      let moved = redraw;
+      while (p.next < p.c.frames.length && p.c.frames[p.next][0] <= t) {
+        const [, rows, cursor] = p.c.frames[p.next++];
+        rows.forEach(([y, runs]) => p.rows[y] = runs); p.cursor = cursor; moved = true;
+      }
+      if (moved) drawScreen(p);
+      p.slow = drawBars(p, t);
     }
-    draw(); requestAnimationFrame(frame);
+    const alone = panes.find(p => p.c === base).slow;
+    for (const p of panes) {
+      const added = Math.max(0, p.slow - alone);
+      p.count.textContent = p.c === base ? p.slow : "+" + added;
+      p.count.className = p.c === base ? "base" : added ? "" : "none";
+    }
+    redraw = false;
   }
-  const start = () => vids.forEach(v => { v.currentTime = 0; v.play().catch(() => {}); });
-  lead.addEventListener("ended", () => setTimeout(start, 2500));   // hold the finished bars, then again
-  root.onclick = () => vids.forEach(v => lead.paused ? v.play().catch(() => {}) : v.pause());
-  if (still) vids.forEach(v => v.addEventListener("loadedmetadata", () => { v.currentTime = Math.max(0, v.duration - 0.1); }));
-  else start();
-  addEventListener("resize", draw); requestAnimationFrame(frame);
+  function frame(now) {
+    if (last !== null && !paused) t += Math.min(100, now - last) / 1000;
+    last = now;
+    if (t > CLIP.dur + HOLD) rewind();                      // hold the finished bars, then again
+    show(); requestAnimationFrame(frame);
+  }
+  rewind();
+  if (still) { t = CLIP.dur; show(); } else requestAnimationFrame(frame);
+  root.onclick = () => { if (!still) paused = !paused; };
+  const again = () => { redraw = true; if (still) show(); };
+  addEventListener("resize", again);
+  if (document.fonts) document.fonts.ready.then(again);
 })();
 </script>
 <script>

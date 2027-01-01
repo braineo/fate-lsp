@@ -196,12 +196,19 @@ impl Capabilities {
         if !fixed.is_null() && fixed != &Value::Bool(false) {
             return Some((Source::Static, fixed));
         }
+        self.registered(feat.method, language, path)
+            .map(|options| (Source::Dynamic, options))
+    }
+
+    /// The options `method` was registered with for a `language` document at `path`.
+    fn registered(&self, method: &str, language: &str, path: &str) -> Option<&Value> {
         self.dynamic
             .iter()
-            .find(|(_, method, opts)| {
-                method == feat.method && selector_matches(&opts["documentSelector"], language, path)
+            .find(|(_, registered, options)| {
+                registered == method
+                    && selector_matches(&options["documentSelector"], language, path)
             })
-            .map(|(_, _, opts)| (Source::Dynamic, opts))
+            .map(|(_, _, options)| options)
     }
 
     /// What the server offers that fate-lsp knows nothing of: names from its
@@ -214,6 +221,10 @@ impl Capabilities {
             "experimental",
             "positionEncoding",
             "textDocumentSync",
+            "textDocument/didChange",
+            "textDocument/didClose",
+            "textDocument/didOpen",
+            "textDocument/didSave",
             "workspace",
             "workspaceFolders",
             "workspace/didChangeConfiguration", // sent to every server
@@ -238,11 +249,26 @@ impl Capabilities {
     }
 
     /// 0 none, 1 full, 2 incremental.
-    pub fn sync_kind(&self) -> u64 {
+    pub fn sync_kind(&self, language: &str, path: &str) -> u64 {
         let sync = &self.fixed["textDocumentSync"];
         sync.as_u64()
             .or_else(|| sync["change"].as_u64())
+            .or_else(|| {
+                self.registered("textDocument/didChange", language, path)?["syncKind"].as_u64()
+            })
             .unwrap_or(0)
+    }
+
+    /// Whether the server is told of a save, and then whether with the text.
+    pub fn did_save(&self, language: &str, path: &str) -> Option<bool> {
+        let sync = &self.fixed["textDocumentSync"];
+        let save = &sync["save"];
+        // A server that only says how it is told of changes is told, as by VS Code.
+        if save == true || save.is_object() || sync.as_u64().is_some_and(|kind| kind != 0) {
+            return Some(save["includeText"] == true);
+        }
+        self.registered("textDocument/didSave", language, path)
+            .map(|options| options["includeText"] == true)
     }
 }
 
@@ -331,14 +357,42 @@ mod tests {
     }
 
     #[test]
+    fn who_is_told_of_a_save() {
+        let told = |sync: Value, dynamic: Value| {
+            let mut caps = Capabilities {
+                fixed: json!({"textDocumentSync": sync}),
+                dynamic: vec![],
+            };
+            caps.register(&json!({"registrations": [dynamic]}));
+            caps.did_save("rust", "/a.rs")
+        };
+        let registered = |options: Value| json!({"id": "s", "method": "textDocument/didSave", "registerOptions": options});
+        assert_eq!(told(json!({"change": 2}), Value::Null), None);
+        assert_eq!(told(json!({"save": false}), Value::Null), None);
+        assert_eq!(told(json!({"save": true}), Value::Null), Some(false));
+        assert_eq!(
+            told(json!({"save": {"includeText": true}}), Value::Null),
+            Some(true)
+        );
+        assert_eq!(told(json!(2), Value::Null), Some(false));
+        assert_eq!(told(json!(0), Value::Null), None);
+        // As rust-analyzer, once it has read the settings.
+        let sync = json!({"openClose": true, "change": 2});
+        let rust = json!({"documentSelector": [{"language": "rust"}], "includeText": false});
+        assert_eq!(told(sync.clone(), registered(rust)), Some(false));
+        let toml = json!({"documentSelector": [{"pattern": "**/Cargo.toml"}]});
+        assert_eq!(told(sync, registered(toml)), None);
+    }
+
+    #[test]
     fn offers_nobody_takes() {
         let caps = Capabilities {
             fixed: json!({"hoverProvider": true, "textDocumentSync": 2, "documentLinkProvider": {}, "colorProvider": false,
                 "workspace": {"workspaceFolders": {"supported": true}, "fileOperations": {"willRename": {}}}}),
             dynamic: [
-                "textDocument/didSave",
+                "textDocument/foldingRanges",
                 "textDocument/hover",
-                "textDocument/didSave",
+                "textDocument/foldingRanges",
             ]
             .map(|method| ("id".into(), method.into(), Value::Null))
             .into(),
@@ -348,7 +402,7 @@ mod tests {
             [
                 "documentLinkProvider",
                 "fileOperations",
-                "textDocument/didSave"
+                "textDocument/foldingRanges"
             ]
         );
     }

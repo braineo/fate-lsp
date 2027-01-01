@@ -150,6 +150,8 @@ def handle(method, params):
     if method in ("textDocument/completion", "textDocument/references"):
         while os.path.exists(log_path + ".hold"):
             time.sleep(0.005)
+    if method == "textDocument/references" and os.path.exists(log_path + ".files"):  # in no order, as rust-analyzer's
+        return [{"uri": uri.replace("a.fake", file), "range": rng(line, docs[uri].split("\n")[line], 0, 1)} for file, line in (("z.fake", 0), ("0.fake", 1), ("a.fake", 1), ("0.fake", 0), ("a.fake", 0))]
     if method == "textDocument/references":
         return [{"uri": uri, "range": {"start": {"line": n, "character": 0}, "end": {"line": n, "character": 1}}} for n in many(uri) or (0, 1)]
     if method == "textDocument/completion":
@@ -269,6 +271,8 @@ def dispatch(message):
     elif method and "id" in message:
         if name == "broken" and method == "initialize":  # as typescript-language-server without TypeScript: refuses, and stays
             send({"id": message["id"], "error": {"code": -32603, "message": "nothing to work with"}})
+        elif method in ("textDocument/documentHighlight", "workspace/executeCommand") and os.path.exists(log_path + ".busy"):  # as rust-analyzer while it loads a project again
+            send({"id": message["id"], "error": {"code": -32801, "message": "content modified"}})
         else:
             send({"id": message["id"], "result": handle(method, params)})
 

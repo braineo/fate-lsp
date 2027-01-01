@@ -119,9 +119,9 @@ from VS Code:
   the suite runs without Tempel, so servers are told snippets are not
   supported; VS Code inserts `first.area()`, as fate-lsp does with Tempel.
 - A hover asked while a server is still loading is answered "content
-  modified" and dropped, as in VS Code. ElDoc does not ask again for the
-  same position, so the first hover after a server starts or restarts can be
-  empty until point moves.
+  modified". VS Code drops it, and its inlay hints go until the server asks
+  for a refresh; the core retries both for 10 seconds. A hover that takes
+  longer stays empty until point moves.
 - rust-analyzer keeps the last value of a setting that is no longer sent.
   VS Code always sends every default, so removing a setting there takes
   effect at once; here it takes effect when the server restarts.

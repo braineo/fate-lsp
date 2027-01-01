@@ -91,8 +91,8 @@ class Core(unittest.TestCase):
         if wait:
             return self.result(self.ids)
 
-    def result(self, request_id):
-        answer = self.wait(lambda m: m["m"] == "result" and m["id"] == request_id)
+    def result(self, request_id, **options):
+        answer = self.wait(lambda m: m["m"] == "result" and m["id"] == request_id, **options)
         self.assertTrue(answer, "an answer arrives")
         return answer
 
@@ -127,6 +127,39 @@ class Core(unittest.TestCase):
         self.change([2, 0], [2, 0], "x")
         self.assertEqual(self.result(pending).get("error"), "superseded by an edit")
         self.assertTrue(self.logged("$/cancelRequest"))
+
+    def test_a_request_a_busy_server_refuses_is_retried(self):
+        busy = self.log + ".busy"
+        write(busy)
+        self.ask("document-highlight", [0, 5], wait=False)
+        pending = self.ids
+        time.sleep(0.8)
+        self.assertGreater(len(self.logged("textDocument/documentHighlight", "one")), 1)
+        os.remove(busy)
+        answer = self.result(pending)
+        self.assertIsNone(answer.get("error"))
+        self.assertTrue(answer["value"])
+        # Not after an edit, as the question was about the text before.
+        write(busy)
+        self.ask("document-highlight", [0, 5], wait=False)
+        pending = self.ids
+        self.change([2, 0], [2, 0], "x")
+        self.assertEqual(self.result(pending).get("error"), "superseded by an edit")
+        time.sleep(0.3)
+        asked = len(self.logged("textDocument/documentHighlight"))
+        time.sleep(0.8)
+        self.assertEqual(len(self.logged("textDocument/documentHighlight")), asked)
+
+    def test_a_server_that_stays_busy_is_an_error_and_not_an_empty_answer(self):
+        write(self.log + ".busy")
+        self.ask("document-highlight", [0, 5], wait=False)
+        self.assertEqual(self.result(self.ids, timeout=20).get("error"), "content modified")
+
+    def test_references_start_in_the_file_asked_from(self):
+        write(self.log + ".files")
+        places = self.ask("references", [0, 0])["value"]
+        self.assertEqual([(os.path.basename(p["path"]), p["line"]) for p in places],
+                         [("a.fake", 0), ("a.fake", 1), ("0.fake", 0), ("0.fake", 1), ("z.fake", 0)])
 
     def test_stale_version_is_refused(self):
         self.version = 7

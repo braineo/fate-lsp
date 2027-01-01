@@ -524,6 +524,7 @@ def rust(work):
     wait("creating the file outside Emacs clears it, with no key pressed", lambda: "extra" not in errors(), 10)
 
     # ---- settings, in the file VS Code uses
+    wait("the inlay hints are back once the project is loaded again", lambda: number("(live-hints)") >= 3, 15)
     before = number("(live-hints)")
     settings = os.path.join(repo, ".vscode/settings.json")
     os.makedirs(os.path.dirname(settings))
@@ -555,8 +556,8 @@ def rust(work):
 
     def hover_after_moving():
         # A hover asked while the server is still loading is answered "content
-        # modified" and dropped, as in VS Code; ElDoc asks again when point
-        # is somewhere else.
+        # modified" and retried for 10 seconds; after that ElDoc asks only
+        # when point is somewhere else.
         keys(step[0])
         step.reverse()
         time.sleep(1)

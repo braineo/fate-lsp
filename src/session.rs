@@ -20,8 +20,9 @@ use crate::document::Document;
 use crate::server::{Pending, Server, State};
 use crate::wire::{Diag, FromEmacs, Pos, ServerInfo, ToEmacs};
 
+mod kinds;
 mod requests;
-pub use requests::RETRIED;
+pub use requests::retried;
 
 pub enum Event {
     Emacs(FromEmacs),
@@ -1668,6 +1669,14 @@ impl Session {
                     } else {
                         format!(", {text}")
                     }
+                );
+            }
+            let unsupported = s.caps.unsupported();
+            if !unsupported.is_empty() {
+                let _ = writeln!(
+                    out,
+                    "    offered, not supported: {}",
+                    unsupported.join(", ")
                 );
             }
             if !s.unhandled.is_empty() {

@@ -204,6 +204,39 @@ impl Capabilities {
             .map(|(_, _, opts)| (Source::Dynamic, opts))
     }
 
+    /// What the server offers that fate-lsp knows nothing of: names from its
+    /// initialize result, and methods it registered. What is in `FEATURES`
+    /// has a line of its own in the report.
+    pub fn unsupported(&self) -> Vec<&str> {
+        // Used elsewhere, or not an offer.
+        const KNOWN: &[&str] = &[
+            "executeCommandProvider",
+            "experimental",
+            "positionEncoding",
+            "textDocumentSync",
+            "workspace",
+            "workspaceFolders",
+            "workspace/didChangeConfiguration", // sent to every server
+            "workspace/didChangeWatchedFiles",
+            "workspace/executeCommand",
+        ];
+        let fixed = [&self.fixed, &self.fixed["workspace"]]
+            .into_iter()
+            .filter_map(Value::as_object)
+            .flatten()
+            .filter(|(_, offer)| !offer.is_null() && *offer != false)
+            .map(|(key, _)| key.as_str());
+        let dynamic = self.dynamic.iter().map(|(_, method, _)| method.as_str());
+        let mut out: Vec<&str> = fixed
+            .chain(dynamic)
+            .filter(|name| !KNOWN.contains(name))
+            .filter(|name| !FEATURES.iter().any(|f| f.key == *name || f.method == *name))
+            .collect();
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+
     /// 0 none, 1 full, 2 incremental.
     pub fn sync_kind(&self) -> u64 {
         let sync = &self.fixed["textDocumentSync"];
@@ -294,6 +327,29 @@ mod tests {
         assert!(
             caps.provides(feature(COMPLETION), "python", "/a.py")
                 .is_none()
+        );
+    }
+
+    #[test]
+    fn offers_nobody_takes() {
+        let caps = Capabilities {
+            fixed: json!({"hoverProvider": true, "textDocumentSync": 2, "documentLinkProvider": {}, "colorProvider": false,
+                "workspace": {"workspaceFolders": {"supported": true}, "fileOperations": {"willRename": {}}}}),
+            dynamic: [
+                "textDocument/didSave",
+                "textDocument/hover",
+                "textDocument/didSave",
+            ]
+            .map(|method| ("id".into(), method.into(), Value::Null))
+            .into(),
+        };
+        assert_eq!(
+            caps.unsupported(),
+            [
+                "documentLinkProvider",
+                "fileOperations",
+                "textDocument/didSave"
+            ]
         );
     }
 

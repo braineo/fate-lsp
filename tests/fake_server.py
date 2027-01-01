@@ -87,6 +87,7 @@ def handle(method, params):
             "completionProvider": {"triggerCharacters": ["."], "allCommitCharacters": ["!"]}, "callHierarchyProvider": "callHierarchy" in params["capabilities"]["textDocument"],  # as typescript-language-server does
             **({"diagnosticProvider": {"interFileDependencies": False, "workspaceDiagnostics": False}} if name == "rusty" else {}), "documentFormattingProvider": True,
             "renameProvider": {"prepareProvider": True}, "referencesProvider": True, "codeActionProvider": True,
+            "documentLinkProvider": {}, "colorProvider": False,  # one nobody takes, one not offered
             "executeCommandProvider": {"commands": ["fake.applyEdit", "fake.crash", "fake.silent"]}}}
     if method == "textDocument/semanticTokens/range" or method == "textDocument/semanticTokens/full" and many(uri):
         # The word a line of a document that has many starts with; a server sends only what was asked for.
@@ -175,7 +176,7 @@ def handle(method, params):
         at = lambda l0, c0, l1, c1: {"start": {"line": l0, "character": c0}, "end": {"line": l1, "character": c1}}
         item = lambda label, line: {"name": label, "kind": 12, "uri": uri or params["item"]["uri"], "range": at(line, 0, line, 4), "selectionRange": at(line, 0, line, 4)}
         if method.endswith("prepareCallHierarchy"):
-            return [item("here", position["line"])]
+            return [item("here", position["line"])] if word_at(uri, position) else []
         if method.endswith("incomingCalls"):  # called twice from one caller
             return [{"from": item("caller", 0), "fromRanges": [at(1, 0, 1, 5), at(2, 0, 2, 4)]}]
         return [{"to": item("callee", 2), "fromRanges": [at(1, 0, 1, 5)]}]

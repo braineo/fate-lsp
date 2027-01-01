@@ -139,6 +139,9 @@ class Core(unittest.TestCase):
         self.assertTrue(stale["cancel"])
         self.assertIn("textDocument/documentHighlight", stale["retryOnContentModified"])
         self.assertNotIn("workspace/executeCommand", stale["retryOnContentModified"])
+        # Of the kinds with a type of their own, what is asked second as well.
+        for method in ("textDocument/hover", "textDocument/prepareRename", "callHierarchy/incomingCalls", "callHierarchy/outgoingCalls"):
+            self.assertEqual(stale["retryOnContentModified"].count(method), 1, method)
         os.remove(busy)
         answer = self.result(pending)
         self.assertIsNone(answer.get("error"))
@@ -317,6 +320,8 @@ class Core(unittest.TestCase):
         self.assertEqual([(c["name"], c["line"]) for c in callees], [("callee", 2)])
         self.assertEqual(len(self.logged("textDocument/prepareCallHierarchy")), 2)
         self.assertEqual(self.logged("callHierarchy/incomingCalls", "two", timeout=0.2), [])
+        # Nothing here that calls: an answer all the same.
+        self.assertIsNone(self.ask("incoming-calls", [0, 12])["value"])
 
     def test_signature_help_has_every_overload_and_its_triggers(self):
         # Inside "print(" on line 1.
@@ -493,7 +498,7 @@ class Core(unittest.TestCase):
         self.assertIsNone(self.wait(lambda m: m["m"] == "status", timeout=0.3))
         self.change([0, 0], [1, 0], "")
         report = self.describe(file)
-        self.assertIn("    adapter: eslint\n    says: warning, warning\n    not handled (an adapter would have to): custom/ask (request), custom/note\n", report)
+        self.assertIn("    adapter: eslint\n    says: warning, warning\n    offered, not supported: documentLinkProvider\n    not handled (an adapter would have to): custom/ask (request), custom/note\n", report)
         self.assertIn("rust-analyzer.expandMacro   \"Expand macro recursively\"   from the adapter, needs: position", report)
         self.assertIn("server bad   NOT STARTED: no adapter named `nope` (there are: rust-analyzer, eslint)", report)
         # ESLint's settings: built from the user's `eslint.*` keys the way the
@@ -514,6 +519,12 @@ class Core(unittest.TestCase):
         self.assertEqual(edit["changes"], [
             {"path": self.path, "edits": [{"start": [1, 6], "end": [1, 13], "text": "movefile"}]},
             {"op": "rename", "from": self.path, "path": self.path + ".moved", "overwrite": False, "lenient": False}])
+
+    def test_rename_needs_a_name(self):
+        self.assertEqual(self.ask("rename", [1, 8], args={}).get("error"), "rename: missing field `name`")
+
+    def test_offers_nobody_takes_are_reported(self):
+        self.assertIn("    offered, not supported: documentLinkProvider\n", self.describe(self.path))
 
     def test_prepare_rename(self):
         # On the second "żółw" of line 1: its range and text come back in byte columns.

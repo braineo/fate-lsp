@@ -77,8 +77,9 @@ adapter; see Server quirks.
   the progress of all servers 500 ms. Diagnostics are sent 150 ms after they
   came, at most twice a second, and not before typing has paused for
   `fate-lsp-diagnostics-delay`; only those of servers that have others than
-  before. Semantic tokens are asked for the lines in view and as many on both
-  sides. A server without ranges is asked for all, and the core keeps them
+  before. More than 900 in a file are sent in parts of 600, one every 100 ms
+  from the lines in view on, so that Emacs reads keys between them. Semantic
+  tokens are asked for the lines in view and as many on both sides. A server without ranges is asked for all, and the core keeps them
   until the text changes. What equals what Emacs has is not sent at all.
 - **A busy server is asked again.** One that answers "content modified" or
   "server cancelled" while it loads a project is asked again by the core, for

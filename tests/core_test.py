@@ -316,15 +316,77 @@ class Core(unittest.TestCase):
         write(file, "one\ntwo\n")
         self.send(m="open", path=file, text="one\ntwo\n")
         first = self.wait(lambda m: m["m"] == "diagnostics" and m["path"] == file)
-        self.assertEqual([d["msg"] for d in first["items"]], ["pushed"])
-        self.assertEqual(first["items"][0]["tags"], [1])  # unnecessary: for drawing it faded
-        both = self.wait(lambda m: m["m"] == "diagnostics" and m["path"] == file and len(m["items"]) == 2)
-        self.assertEqual([d["msg"] for d in both["items"]], ["pushed", "pulled"])
+        self.assertEqual([d["msg"] for d in first["changed"][0][1]], ["pushed"])
+        self.assertEqual(first["changed"][0][1][0]["tags"], [1])  # unnecessary: for drawing it faded
+        both = self.wait(lambda m: m["m"] == "diagnostics" and m["path"] == file and len(m["changed"][0][1]) == 2)
+        self.assertEqual([d["msg"] for d in both["changed"][0][1]], ["pushed", "pulled"])
         # What was pushed is said once: it is still there when the file is opened again.
         self.send(m="close", path=file)
         self.send(m="open", path=file, text="one\ntwo\n")
-        again = self.wait(lambda m: m["m"] == "diagnostics" and m["path"] == file and len(m["items"]) == 2)
-        self.assertEqual([d["msg"] for d in again["items"]], ["pushed", "pulled"])
+        again = self.wait(lambda m: m["m"] == "diagnostics" and m["path"] == file and len(m["changed"][0][1]) == 2)
+        self.assertEqual([d["msg"] for d in again["changed"][0][1]], ["pushed", "pulled"])
+
+    def diagnostics(self, timeout=5):
+        """The next message about diagnostics: {server: [message of each]}."""
+        found = self.wait(lambda m: m["m"] == "diagnostics" and m["path"] == self.path, timeout)
+        return found and {name: [d["msg"] for d in items] for name, items in found["changed"]}
+
+    def test_diagnostics_wait_for_the_typing_to_pause(self):
+        text = "MANY 2\na\nb\nc\n"
+        self.open(self.path, text, hold=400)
+        for _ in range(8):  # each edit brings others, and nobody would see them
+            self.change([1, 0], [1, 0], "x\n")
+            self.assertIsNone(self.diagnostics(timeout=0.1))
+        start = time.time()
+        found = self.diagnostics()
+        self.assertEqual(found, {"one": ["line 1", "line 6"], "two": ["line 1", "line 6"]})
+        self.assertGreater(time.time() - start, 0.2)
+        # Once, not again with every server's answer.
+        self.assertIsNone(self.diagnostics(timeout=0.7))
+
+    def test_only_servers_with_other_diagnostics_are_sent(self):
+        write(self.log + ".quiet", "two")
+        self.open(self.path, "MANY 1\na\nb\n")
+        self.change([0, 5], [0, 6], "2")
+        self.assertEqual(self.diagnostics(), {"one": ["line 1", "line 2"]})
+        write(self.log + ".quiet", "one")
+        self.change([0, 5], [0, 6], "1")
+        self.assertEqual(self.diagnostics(), {"two": ["line 1"]})
+        # As before: nothing is said.
+        self.change([2, 0], [2, 0], "b")
+        self.assertIsNone(self.diagnostics(timeout=0.9))
+
+    def test_progress_of_all_servers_is_one_message(self):
+        del self.inbox[:]
+        self.change([2, 0], [2, 0], "WORK ")
+        self.ask("hover", [2, 1])  # each server says it is at work twenty times
+        found = self.wait(lambda m: m["m"] == "progress")
+        self.assertEqual(found["servers"], [["one", "Working 19 95%"], ["two", "Working 19 95%"]])
+        self.assertIsNone(self.wait(lambda m: m["m"] == "progress", timeout=0.8))
+        # The same once more is not news.
+        self.ask("hover", [2, 1])
+        self.assertIsNone(self.wait(lambda m: m["m"] == "progress", timeout=0.8))
+
+    def test_semantic_tokens_of_the_lines_in_view(self):
+        text = "MANY 100\n" + "abc\n" * 100
+        full, part = "textDocument/semanticTokens/full", "textDocument/semanticTokens/range"
+        lines = lambda first, last: [n for n in self.ask("semantic-tokens", [first, 0], [last, 3])["value"]["data"][::5]]
+        # A server without ranges is asked once for all, until the text changes.
+        self.open(self.path, text)
+        self.assertEqual((lines(10, 12), lines(99, 200), lines(0, 1)), ([10, 11, 12], [99, 100], [1]))
+        self.assertEqual(len(self.logged(full)), 1)
+        self.change([1, 0], [1, 0], "x\n")
+        self.assertEqual(lines(3, 4), [3, 4])
+        self.assertEqual((len(self.logged(full)), self.logged(part, timeout=0)), (2, []))
+        # One with ranges is asked for the lines and no more.
+        file = os.path.join(self.dir, "a.adp")
+        write(file, text)
+        self.send(m="open", path=file, text=text)
+        self.assertTrue(self.wait(lambda m: m["m"] == "buffer" and m["path"] == file and [s["state"] for s in m["servers"]][:2] == ["ready"] * 2))
+        self.path, self.version = file, 0
+        self.assertEqual((lines(10, 12), lines(50, 51)), ([10, 11, 12], [50, 51]))
+        asked = [(m["params"]["range"]["start"]["line"], m["params"]["range"]["end"]["line"]) for m in self.logged(part, "lint")]
+        self.assertEqual((asked, self.logged(full, "lint", timeout=0)), ([(10, 12), (50, 51)], []))
 
     def test_adapters(self):
         file = os.path.join(self.dir, "pkg/x.adp")

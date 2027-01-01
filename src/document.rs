@@ -2,6 +2,7 @@ use crate::digest::Fit;
 use std::collections::{HashMap, HashSet};
 
 use ropey::Rope;
+use tokio::time::{Duration, Instant};
 use url::Url;
 
 use crate::config::ServerRef;
@@ -28,7 +29,15 @@ pub struct Document {
     pub raw_diagnostics: HashMap<(usize, bool), Vec<serde_json::Value>>,
     /// textDocument/diagnostic requests in flight: server -> request id.
     pub pulling: HashMap<usize, i64>,
-    pub sent_diagnostics: Vec<Diag>,
+    /// What Emacs has, by server.
+    pub sent_diagnostics: HashMap<usize, Vec<Diag>>,
+    pub sent_at: Option<Instant>,
+    pub edited_at: Option<Instant>,
+    /// How long after an edit Emacs would not show diagnostics.
+    pub hold: Duration,
+    /// All the semantic tokens of a server that cannot give those of a few
+    /// lines, and the version of the text they belong to.
+    pub tokens: Option<(usize, i32, Vec<crate::digest::Token>)>,
 }
 
 /// Whether `c` is part of an identifier.
@@ -136,7 +145,11 @@ mod tests {
             diagnostics: HashMap::new(),
             raw_diagnostics: HashMap::new(),
             pulling: HashMap::new(),
-            sent_diagnostics: vec![],
+            sent_diagnostics: HashMap::new(),
+            sent_at: None,
+            edited_at: None,
+            hold: Duration::ZERO,
+            tokens: None,
         }
     }
 

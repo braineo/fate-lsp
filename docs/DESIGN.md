@@ -71,10 +71,15 @@ adapter; see Server quirks.
   References do not wait either, as a server can take many seconds to find
   them: they are shown when they arrive, in the panel, or as a list in another
   window if point has moved meanwhile. An edit or `C-g` takes the question back.
-- **Noisy output is coalesced** in one outbox, newest wins per key, with a
-  fixed maximum delay: diagnostics 150 ms per buffer, progress and messages
-  250 ms per server. Diagnostics equal to what Emacs already shows are not
-  sent at all.
+- **Emacs is woken for what it shows.** Every message costs it parsing and
+  garbage collection, on the thread that reads keys. Noisy output is
+  coalesced in one outbox, newest wins per key: messages 250 ms per server,
+  the progress of all servers 500 ms. Diagnostics are sent 150 ms after they
+  came, at most twice a second, and not before typing has paused for
+  `fate-lsp-diagnostics-delay`; only those of servers that have others than
+  before. Semantic tokens are asked for the lines in view and as many on both
+  sides. A server without ranges is asked for all, and the core keeps them
+  until the text changes. What equals what Emacs has is not sent at all.
 - **Honest capabilities towards servers.** The initialize request advertises
   only what is implemented. Unsupported server requests are refused with an
   error, not silently acknowledged.

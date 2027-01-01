@@ -239,6 +239,7 @@ impl Server {
                     "hover": {"dynamicRegistration": true, "contentFormat": markup},
                     "signatureHelp": {
                         "dynamicRegistration": true,
+                        "contextSupport": true,
                         "signatureInformation": {"documentationFormat": markup, "parameterInformation": {"labelOffsetSupport": true}, "activeParameterSupport": true},
                     },
                     "definition": {"dynamicRegistration": true, "linkSupport": true},
@@ -264,14 +265,14 @@ impl Server {
                     "inlayHint": {"dynamicRegistration": true},
                     "semanticTokens": {
                         "dynamicRegistration": true,
-                        "requests": {"full": true},
+                        "requests": {"full": true, "range": true},
                         "formats": ["relative"],
                         "augmentsSyntaxTokens": true,
                         "tokenTypes": ["namespace", "type", "class", "enum", "interface", "struct", "typeParameter", "parameter", "variable", "property", "enumMember", "event", "function", "method", "macro", "keyword", "modifier", "comment", "string", "number", "regexp", "operator", "decorator"],
                         "tokenModifiers": ["declaration", "definition", "readonly", "static", "deprecated", "abstract", "async", "modification", "documentation", "defaultLibrary"],
                     },
-                    "publishDiagnostics": {"versionSupport": true},
-                    "diagnostic": {"dynamicRegistration": true, "relatedDocumentSupport": false},
+                    "publishDiagnostics": {"versionSupport": true, "tagSupport": {"valueSet": [1, 2]}},
+                    "diagnostic": {"dynamicRegistration": true, "relatedDocumentSupport": false, "tagSupport": {"valueSet": [1, 2]}},
                 },
             },
         });

@@ -2291,8 +2291,8 @@ and REFRESHED, if given, is called in this buffer once they are here."
                                 (propertize "!" 'display
                                             '(left-fringe fate-lsp-quick-fix fate-lsp-quick-fix))))))
              :start (fate-lsp--pos (point)) :end (fate-lsp--pos (point))
-             ;; A look: the actions a command is offering stay as they are.
-             :args (list :only ["quickfix"] :peek t))))))))
+             ;; The actions a command is offering stay as they are.
+             :args (list :only ["quickfix"] :automatic t))))))))
 
 ;;;; Semantic tokens
 

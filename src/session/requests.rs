@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 use tokio::time::Instant;
 
 use super::Session;
+use super::kinds::{self, At, Cx, Next, Row};
 use crate::caps::feature;
 use crate::digest::{self, Texts};
 use crate::server::Pending;
@@ -21,6 +22,8 @@ use crate::wire::{Pos, ToEmacs};
 pub(super) struct Job {
     id: u64,
     kind: String,
+    /// The kind, when it is one of `KINDS`.
+    row: Option<&'static Row>,
     pub(super) path: String,
     args: Value,
     waiting: Vec<(usize, i64)>,
@@ -52,8 +55,7 @@ pub(super) enum Apply {
 fn merged(kind: &str) -> bool {
     matches!(
         kind,
-        "hover"
-            | "definition"
+        "definition"
             | "declaration"
             | "type-definition"
             | "implementation"
@@ -97,10 +99,13 @@ fn is_busy(error: &Value) -> bool {
     matches!(error["code"].as_i64(), Some(-32802 | -32801))
 }
 
-/// What servers are told of that: the methods of the jobs below that `acts` leaves.
-pub const RETRIED: &[&str] = &[
-    "callHierarchy/incomingCalls",
-    "callHierarchy/outgoingCalls",
+/// What servers are told of that: the methods of `KINDS`, which are all
+/// questions, and of the other jobs that `acts` leaves.
+pub fn retried() -> Vec<&'static str> {
+    kinds::methods().chain(RETRIED.iter().copied()).collect()
+}
+
+const RETRIED: &[&str] = &[
     "codeAction/resolve",
     "completionItem/resolve",
     "textDocument/codeAction",
@@ -109,14 +114,10 @@ pub const RETRIED: &[&str] = &[
     "textDocument/documentHighlight",
     "textDocument/documentSymbol",
     "textDocument/formatting",
-    "textDocument/hover",
     "textDocument/implementation",
     "textDocument/inlayHint",
-    "textDocument/prepareCallHierarchy",
-    "textDocument/prepareRename",
     "textDocument/rangeFormatting",
     "textDocument/references",
-    "textDocument/rename",
     "textDocument/semanticTokens/full",
     "textDocument/semanticTokens/range",
     "textDocument/signatureHelp",
@@ -200,6 +201,9 @@ impl Session {
             "run-command" => return self.run_user_command(id, path, &args, start),
             _ => {}
         }
+        if let Some(row) = kinds::find(&kind) {
+            return self.request_row(row, id, path, start, &args);
+        }
         // Formatting is done by one server, and which one is the user's choice.
         let mut formatter = None;
         if matches!(
@@ -231,18 +235,9 @@ impl Session {
             }
         }
         let doc = &self.docs[&path];
-        // Checking that a rename can happen is asked of whoever will rename.
-        let prepare = kind == "prepare-rename";
-        // Who calls this, or what it calls: the server is first asked what is here.
-        let calls = matches!(kind.as_str(), "incoming-calls" | "outgoing-calls");
-        let wanted = match kind.as_str() {
-            _ if prepare => "rename",
-            _ if calls => "call-hierarchy",
-            other => other,
-        };
         let Some(feat) = crate::caps::FEATURES
             .iter()
-            .find(|f| f.name == wanted && f.implemented)
+            .find(|f| f.name == kind && f.implemented)
         else {
             return self.fail(id, format!("unknown request `{kind}`"));
         };
@@ -255,9 +250,6 @@ impl Session {
         }
         if !merged(&kind) {
             providers.truncate(1);
-        }
-        if prepare && providers[0].2["prepareProvider"] != true {
-            return self.finish(id, Value::Null); // the server has no opinion: go ahead
         }
         // Emacs asks for the lines it shows. A server that can gives no more
         // than those; what one that cannot has said is kept for the next ones.
@@ -275,9 +267,7 @@ impl Session {
             some_lines = options["range"] == true || options["range"].is_object();
             args = json!({"lines": [first.0, last.0], "some": some_lines});
         }
-        let method = if prepare {
-            "textDocument/prepareRename"
-        } else if some_lines {
+        let method = if some_lines {
             "textDocument/semanticTokens/range"
         } else if kind == "semantic-tokens" {
             // shortcut: no deltas: they made no answer come sooner.
@@ -330,7 +320,6 @@ impl Session {
                         "signature-help" => {
                             params["context"] = json!({"triggerKind": 1, "isRetrigger": false});
                         }
-                        "rename" => params["newName"] = args["name"].clone(),
                         _ => {}
                     }
                 }
@@ -338,6 +327,52 @@ impl Session {
             requests.push((server, params));
         }
         self.start_job(id, kind, path, args, method, requests);
+    }
+
+    fn request_row(
+        &mut self,
+        row: &'static Row,
+        id: u64,
+        path: String,
+        start: Option<Pos>,
+        args: &Value,
+    ) {
+        let doc = &self.docs[&path];
+        let mut providers = self.providers(doc, row.feature);
+        if providers.is_empty() {
+            return self.fail(id, format!("no server provides {} here", row.feature));
+        }
+        if !row.merged {
+            providers.truncate(1);
+        }
+        let mut requests = vec![];
+        for (server, _, options) in &providers {
+            let at = At {
+                doc,
+                pos: start.unwrap_or((0, 0)),
+                utf8: self.servers[*server].utf8,
+                options,
+            };
+            match (row.params)(&at, args) {
+                Ok(params) => requests.extend(params.map(|p| (*server, p))),
+                Err(problem) => return self.fail(id, problem),
+            }
+        }
+        self.start_row(row, id, path, requests);
+    }
+
+    fn start_row(
+        &mut self,
+        row: &'static Row,
+        id: u64,
+        path: String,
+        requests: Vec<(usize, Value)>,
+    ) {
+        if requests.is_empty() {
+            return self.finish(id, Value::Null); // nobody to ask
+        }
+        self.start_job(id, row.name, path, Value::Null, row.method, requests);
+        self.jobs.last_mut().expect("just started").row = Some(row);
     }
 
     /// The server that formats `path`, out of `candidates`. `chosen` is the
@@ -410,6 +445,7 @@ impl Session {
         self.jobs.push(Job {
             id,
             kind: kind.into(),
+            row: None,
             path,
             args,
             waiting,
@@ -520,6 +556,22 @@ impl Session {
         if parts.is_empty() && !errors.is_empty() {
             return self.fail(id, errors.remove(0));
         }
+        if let Some(row) = job.row {
+            let cx = Cx {
+                texts: Texts::new(&self.docs),
+                path: &job.path,
+            };
+            return match ((row.digest)(cx, &parts), row.then) {
+                (Ok(Next::Done(value)), _) => self.finish(id, value),
+                (Ok(Next::Ask(questions)), Some(then)) => {
+                    let server = parts.first().map_or(0, |part| part.0);
+                    let requests = questions.into_iter().map(|q| (server, q)).collect();
+                    self.start_row(then, id, job.path, requests);
+                }
+                (Ok(Next::Ask(_)), None) => unreachable!("{} has no THEN", row.name),
+                (Err(problem), _) => self.fail(id, problem),
+            };
+        }
         let pairs: Vec<(Value, bool)> = parts
             .iter()
             .map(|(_, value, utf8)| (value.clone(), *utf8))
@@ -527,18 +579,6 @@ impl Session {
         let first = parts.first();
         let mut texts = Texts::new(&self.docs);
         let value = match job.kind.as_str() {
-            "hover" => {
-                let text: Vec<String> = parts
-                    .iter()
-                    .map(|(_, v, _)| digest::markup(&v["contents"]))
-                    .filter(|s| !s.trim().is_empty())
-                    .collect();
-                if text.is_empty() {
-                    Value::Null
-                } else {
-                    json!(text.join("\n\n---\n\n"))
-                }
-            }
             "signature-help" => first.map_or(Value::Null, |(_, v, _)| digest::signature(v)),
             "definition" | "declaration" | "type-definition" | "implementation" => {
                 digest::locations(&mut texts, &pairs)
@@ -575,29 +615,6 @@ impl Session {
                 }
                 Value::Array(out)
             }
-            "prepare-rename" => match (first, self.docs.get(&job.path)) {
-                (None, _) => return self.fail(id, "this cannot be renamed"),
-                (Some((_, v, utf8)), Some(doc)) => {
-                    let range = if v["range"].is_object() {
-                        &v["range"]
-                    } else {
-                        v
-                    };
-                    let at = |p: &Value| {
-                        doc.from_lsp(
-                            p["line"].as_u64().unwrap_or(0).fit(),
-                            p["character"].as_u64().unwrap_or(0).fit(),
-                            *utf8,
-                        )
-                    };
-                    if range["start"].is_object() {
-                        json!({"start": at(&range["start"]), "end": at(&range["end"]), "placeholder": v["placeholder"]})
-                    } else {
-                        Value::Null // {defaultBehavior: true}
-                    }
-                }
-                _ => Value::Null,
-            },
             "document-highlight" => {
                 let mut seen = std::collections::HashSet::new();
                 let mut out = vec![];
@@ -647,13 +664,6 @@ impl Session {
                 }
                 _ => Value::Null,
             },
-            "rename" => match first {
-                Some((_, edit, _)) if !self.edit_is_current(edit) => {
-                    return self.fail(id, "the buffer changed while the server was working");
-                }
-                Some((_, edit, utf8)) => digest::workspace_edit(&mut texts, edit, *utf8),
-                None => Value::Null,
-            },
             "formatting" | "range-formatting" => match first {
                 Some((_, edits, utf8)) => {
                     json!({"changes": [{"path": job.path, "edits": digest::text_edits(&mut texts, &job.path, edits, *utf8)}]})
@@ -683,60 +693,6 @@ impl Session {
                     self.actions = actions;
                 }
                 listed
-            }
-            "incoming-calls" | "outgoing-calls" => {
-                let Some((server, items, utf8)) = first else {
-                    return self.finish(id, json!([]));
-                };
-                let method = format!(
-                    "callHierarchy/{}",
-                    if job.kind == "incoming-calls" {
-                        "incomingCalls"
-                    } else {
-                        "outgoingCalls"
-                    }
-                );
-                let requests = items
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .map(|item| (*server, json!({"item": item})))
-                    .collect();
-                let args = json!({"incoming": job.kind == "incoming-calls", "utf8": utf8});
-                return self.start_job(id, "calls", job.path, args, &method, requests);
-            }
-            "calls" => {
-                let (incoming, utf8) = (job.args["incoming"] == true, job.args["utf8"] == true);
-                let mut seen = std::collections::HashSet::new();
-                let mut out = vec![];
-                for call in parts.iter().filter_map(|(_, v, _)| v.as_array()).flatten() {
-                    // A caller is shown where it calls; what is called, where it is defined.
-                    let item = &call[if incoming { "from" } else { "to" }];
-                    let Some(path) = digest::path_of(&item["uri"]) else {
-                        continue;
-                    };
-                    let sites: Vec<&Value> = call["fromRanges"]
-                        .as_array()
-                        .filter(|ranges| incoming && !ranges.is_empty())
-                        .map_or(vec![&item["selectionRange"]], |ranges| {
-                            ranges.iter().collect()
-                        });
-                    // Where its name is: asking there gives its own calls.
-                    let (def, _) = texts.pos(&path, &item["selectionRange"]["start"], utf8);
-                    for range in sites {
-                        let mut place = texts.place(&path, &range["start"], utf8);
-                        place["def"] = json!([def.0, def.1]);
-                        if seen.insert((
-                            path.clone(),
-                            place["line"].as_u64(),
-                            place["col"].as_u64(),
-                        )) {
-                            place["name"] = item["name"].clone();
-                            out.push(place);
-                        }
-                    }
-                }
-                Value::Array(out)
             }
             "action-resolve" => {
                 let server = job.args["server"].as_u64().unwrap_or(0).fit();
@@ -778,23 +734,6 @@ impl Session {
             other => return self.fail(id, format!("unknown request `{other}`")),
         };
         self.finish(id, value);
-    }
-
-    /// Versioned edits must be for the text Emacs has now, or they would land
-    /// in the wrong place.
-    fn edit_is_current(&self, edit: &Value) -> bool {
-        edit["documentChanges"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .all(|change| {
-                let doc =
-                    digest::path_of(&change["textDocument"]["uri"]).and_then(|p| self.docs.get(&p));
-                match (doc, change["textDocument"]["version"].as_i64()) {
-                    (Some(doc), Some(version)) => version == i64::from(doc.version),
-                    _ => true,
-                }
-            })
     }
 
     // ---- completion resolve
@@ -877,11 +816,11 @@ impl Session {
         if edit.is_null() {
             return self.run_command(id, path, server, &command);
         }
-        if !self.edit_is_current(edit) {
-            return self.fail(id, "the buffer changed while the server was working");
+        let mut texts = Texts::new(&self.docs);
+        if let Err(problem) = texts.check_current(edit) {
+            return self.fail(id, problem);
         }
-        let converted =
-            digest::workspace_edit(&mut Texts::new(&self.docs), edit, self.servers[server].utf8);
+        let converted = digest::workspace_edit(&mut texts, edit, self.servers[server].utf8);
         self.next_apply += 1;
         self.applies.insert(
             self.next_apply,
@@ -976,7 +915,10 @@ impl Session {
 
     /// workspace/applyEdit: the answer goes back once Emacs has tried.
     pub(super) fn server_apply_edit(&mut self, server: usize, request: &Value, params: &Value) {
-        if !self.edit_is_current(&params["edit"]) {
+        if Texts::new(&self.docs)
+            .check_current(&params["edit"])
+            .is_err()
+        {
             return self.servers[server].respond(
                 request,
                 Ok(json!({"applied": false, "failureReason": "document changed"})),

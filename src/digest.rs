@@ -12,7 +12,7 @@ use crate::wire::Pos;
 
 /// Line lookup for any file a result may point into.
 pub struct Texts<'a> {
-    pub docs: &'a HashMap<String, Document>,
+    docs: &'a HashMap<String, Document>,
     disk: HashMap<String, Option<String>>,
 }
 
@@ -22,6 +22,20 @@ impl<'a> Texts<'a> {
             docs,
             disk: HashMap::new(),
         }
+    }
+
+    /// Versioned edits must be for the text Emacs has now, or they would land
+    /// in the wrong place.
+    pub fn check_current(&self, edit: &Value) -> Result<(), &'static str> {
+        for change in edit["documentChanges"].as_array().into_iter().flatten() {
+            let doc = path_of(&change["textDocument"]["uri"]).and_then(|p| self.docs.get(&p));
+            if let (Some(doc), Some(version)) = (doc, change["textDocument"]["version"].as_i64())
+                && version != i64::from(doc.version)
+            {
+                return Err("the buffer changed while the server was working");
+            }
+        }
+        Ok(())
     }
 
     /// The text of line `line` in `path`, without its line ending.

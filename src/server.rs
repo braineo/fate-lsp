@@ -206,7 +206,7 @@ impl Server {
             "capabilities": {
                 "general": {
                     "positionEncodings": ["utf-8", "utf-16"],
-                    "staleRequestSupport": {"cancel": true, "retryOnContentModified": crate::session::RETRIED},
+                    "staleRequestSupport": {"cancel": true, "retryOnContentModified": crate::session::retried()},
                 },
                 "window": {"workDoneProgress": true, "showMessage": {"messageActionItem": {"additionalPropertiesSupport": true}}},
                 "workspace": {

@@ -80,6 +80,10 @@ adapter; see Server quirks.
   before. Semantic tokens are asked for the lines in view and as many on both
   sides. A server without ranges is asked for all, and the core keeps them
   until the text changes. What equals what Emacs has is not sent at all.
+- **A busy server is asked again.** One that answers "content modified" or
+  "server cancelled" while it loads a project is asked again by the core, for
+  10 seconds at most. After that Emacs is told of a failure and keeps what it
+  shows; it never gets an empty answer in place of one that did not come.
 - **Honest capabilities towards servers.** The initialize request advertises
   only what is implemented. Unsupported server requests are refused with an
   error, not silently acknowledged.

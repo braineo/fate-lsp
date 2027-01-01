@@ -524,6 +524,7 @@ def rust(work):
     wait("creating the file outside Emacs clears it, with no key pressed", lambda: "extra" not in errors(), 10)
 
     # ---- settings, in the file VS Code uses
+    wait("the inlay hints are back once the project is loaded again", lambda: number("(live-hints)") >= 3, 15)
     before = number("(live-hints)")
     settings = os.path.join(repo, ".vscode/settings.json")
     os.makedirs(os.path.dirname(settings))

@@ -190,6 +190,7 @@ impl Session {
                 .chain(self.pulls.values().copied())
                 .chain(self.diagnostics_due.values().copied())
                 .chain(self.files_due)
+                .chain(self.again_due())
                 .min();
             tokio::select! {
                 event = rx.recv() => match event {
@@ -364,6 +365,7 @@ impl Session {
             self.diagnostics_due.remove(&path);
             self.send_diagnostics(&path, now);
         }
+        self.ask_again(now);
         if self.files_due.is_some_and(|at| at <= now) {
             self.files_due = None;
             let changes = std::mem::take(&mut self.file_changes);

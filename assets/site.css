@@ -105,11 +105,6 @@ canvas { display: block; width: 100%; height: 400px; }
 .node ul { margin: 0; padding-left: 18px; color: var(--quiet); font-size: 15px; }
 .wire { text-align: center; font: 11px var(--mono); color: var(--faint); border-top: 1px dashed var(--border); padding-top: 8px; }
 
-.bento { display: grid; grid-template-columns: repeat(3, 1fr); border: 1px solid var(--border); border-radius: 12px; overflow: hidden; background: var(--border); gap: 1px; }
-.bento div { background: var(--bg); padding: 26px; }
-.bento h3 { font: 500 20px/1.25 var(--display); margin: 0 0 8px; }
-.bento p { margin: 0; color: var(--quiet); font-size: 14.5px; }
-.bento .wide { grid-column: span 2; }
 
 .term { max-width: 760px; margin: 0 auto; }
 .term pre { margin: 0; padding: 24px 22px; overflow-x: auto; font: 14px/1.8 var(--mono); }
@@ -121,9 +116,8 @@ footer.end a { color: var(--quiet); text-decoration: none; } footer.end a:hover 
 footer.end span { margin-left: auto; font-family: var(--mono); font-size: 12px; }
 
 @media (max-width: 860px) {
-  .stats, .two, .bento { grid-template-columns: 1fr; }
+  .stats, .two { grid-template-columns: 1fr; }
   .stats div + div { border-left: 0; border-top: 1px solid var(--border); }
-  .bento .wide { grid-column: auto; }
   .pipe { grid-template-columns: 1fr; gap: 10px; } .wire { border: 0; padding: 0; }
   .r { grid-template-columns: 130px 1fr 48px; font-size: 13px; }
   .nav a.l { display: none; }
@@ -173,12 +167,6 @@ figure { margin: 0; }
 .tl { display: flex; gap: 3px; height: 34px; } .tl i { flex: 1; border-radius: 3px; }
 .tl .k, .legend .k { background: var(--accent); } .tl .w, .legend .w { background: var(--slow); } .tl .d, .legend .d { background: #3d434d; flex: .6; }
 .legend { display: flex; flex-wrap: wrap; gap: 16px; font: 12px var(--mono); color: var(--quiet); } .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; }
-.flow { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; justify-content: center; }
-.flow .n, .stack > div, .stack .pair span { border: 1px solid var(--border); border-radius: 8px; background: var(--panel); padding: 12px 14px; font: 13px var(--mono); text-align: center; }
-.flow .n small, .stack small { display: block; color: var(--faint); font-size: 11px; margin-top: 4px; }
-.flow .core, .hit { border-color: #74c4ff88 !important; background: #101c2c !important; color: var(--accent); }
-.flow .a { font: 11px var(--mono); color: var(--faint); border-top: 1px dashed var(--border); padding-top: 4px; min-width: 56px; text-align: center; }
-.flow .col { display: grid; gap: 8px; } .flow .s { font-size: 12px; padding: 8px 12px; }
 pre.seq { margin: 0; font: 13px/1.75 var(--mono); color: var(--quiet); overflow-x: auto; } pre.seq b { color: var(--fg); font-weight: 500; } pre.seq i { color: var(--faint); } pre.seq u { color: var(--accent); text-decoration: none; }
 .funnel { display: grid; gap: 8px; justify-items: center; } .funnel div { border: 1px solid var(--border); border-radius: 8px; background: var(--panel); padding: 10px; text-align: center; font: 13px var(--mono); color: var(--quiet); }
 .funnel b, .io b { display: block; font: 400 26px var(--display); color: var(--fg); } .funnel .hit b, .io .hit b { color: var(--accent); }
@@ -190,9 +178,6 @@ pre.seq { margin: 0; font: 13px/1.75 var(--mono); color: var(--quiet); overflow-
 .sz .segs { display: flex; gap: 2px; height: 14px; } .sz .segs i { background: #3d434d; border-radius: 3px; } .sz .segs i + i { background: #2b2e34; }
 .sz b { font: 14px var(--mono); text-align: right; font-weight: 400; } .sz em { grid-column: 2 / 4; font: normal 12px var(--mono); color: var(--faint); }
 .sz.me { color: var(--fg); } .sz.me .segs i { background: var(--accent); } .sz.me .segs i + i { background: #74c4ff77; } .sz.me b { color: var(--accent); }
-.tiles { display: flex; flex-wrap: wrap; gap: 6px; }
-.tiles div { border: 1px solid var(--border); border-radius: 8px; background: var(--panel); padding: 12px; min-height: 92px; display: grid; align-content: space-between; }
-.tiles b { font: 500 13px var(--mono); } .tiles span { font: 400 22px var(--display); color: var(--accent); } .tiles i { font: normal 12px var(--body); color: var(--faint); }
 @media (max-width: 860px) { .io { grid-template-columns: 1fr; } .sz { grid-template-columns: 80px 1fr 56px; } }
 
 /* ---- code panels ---- */

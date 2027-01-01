@@ -50,7 +50,7 @@
     <div><div class="n">29<small>%</small></div><p>of one CPU used by Emacs itself while typing. Emacs alone: 26%.</p><em>Eglot: 61%</em></div>
     <div><div class="n">2<small>%</small></div><p>used by Emacs itself while a server sends 10,000 messages a second.</p><em>Eglot: 78%</em></div>
   </div>
-  <p class="fine">Slow keys: fate-lsp 17, no server 15, lsp-bridge 21. Median key: 13, 12 and 14 ms. The CPU of fate-lsp's own helper process is not counted. lsp-mode ran with lsp-ui, file watching off. At this pace the popups of Eglot and lsp-proxy rarely get a turn: they came about two seconds after typing stopped.</p>
+  <p class="fine">fate-lsp's own helper process is not counted.</p>
   <a class="more" href="speed.html">See every number →</a>
 </section>
 
@@ -58,7 +58,7 @@
   <div class="head"><h2>Keep your setup.</h2>
   <p>Corfu, Flymake, Xref, Imenu, ElDoc. Unchanged.</p></div>
   <div class="gallery">
-    <a href="features.html#signature"><figure class="shot"><div class="crop"><img src="assets/shots/signature.png" loading="lazy" width="1136" height="680" alt="Signature help in a popup above a call"></div><figcaption>Signature help</figcaption></figure></a>
+    <a href="features.html#code-lens"><figure class="shot"><div class="crop"><img src="assets/shots/code-lens.png" loading="lazy" width="1136" height="680" alt="Run Test above a Rust test function"></div><figcaption>Run a test from its line</figcaption></figure></a>
     <a href="features.html#peek"><figure class="shot"><div class="crop"><img src="assets/shots/peek.png" loading="lazy" width="1136" height="680" alt="A panel of references under the line of point"></div><figcaption>Peek references</figcaption></figure></a>
     <a href="features.html#calls"><figure class="shot"><div class="crop"><img src="assets/shots/calls.png" loading="lazy" width="1136" height="680" alt="A side window listing callers"></div><figcaption>Who calls this?</figcaption></figure></a>
   </div>

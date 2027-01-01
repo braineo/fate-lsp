@@ -308,7 +308,7 @@ impl Session {
         self.send_request(params.into_iter().map(|p| (server, p)).collect());
     }
 
-    pub(super) fn response(&mut self, server: usize, request: i64, id: u64, message: &Value) {
+    pub(super) fn response(&mut self, server: usize, request: i64, id: u64, message: &mut Value) {
         let Some(pending) = self.requests.iter_mut().find(|r| r.id == id) else {
             return;
         };
@@ -323,7 +323,7 @@ impl Session {
         }
         pending.waiting.retain(|w| *w != (server, request));
         let response = if error.is_null() {
-            Ok(message["result"].clone())
+            Ok(message["result"].take())
         } else {
             let text = error["message"]
                 .as_str()
@@ -407,12 +407,12 @@ impl Session {
         }
         match error {
             Some(error) if responses.is_empty() => self.fail(id, error),
-            _ => self.handle_result(pending, &responses),
+            _ => self.handle_result(pending, responses),
         }
     }
 
     /// Every server has responded: tell Emacs, or go on to what is next.
-    fn handle_result(&mut self, pending: PendingRequest, responses: &[Response]) {
+    fn handle_result(&mut self, pending: PendingRequest, responses: Vec<Response>) {
         let PendingRequest {
             id, request, path, ..
         } = pending;
@@ -420,34 +420,34 @@ impl Session {
         let doc = self.docs.get(&path);
         let mut texts = Texts::new(&self.docs);
         let value = match request {
-            Request::Hover => features::hover(responses),
+            Request::Hover => features::hover(&responses),
             Request::SignatureHelp => first.map_or(Value::Null, |r| digest::signature(&r.result)),
             Request::Definition
             | Request::Declaration
             | Request::TypeDefinition
-            | Request::Implementation => digest::locations(&mut texts, responses),
-            Request::References => features::references(&mut texts, &path, responses),
+            | Request::Implementation => digest::locations(&mut texts, &responses),
+            Request::References => features::references(&mut texts, &path, &responses),
             Request::DocumentHighlight => doc.map_or(json!([]), |doc| {
-                features::document_highlight(doc, responses)
+                features::document_highlight(doc, &responses)
             }),
             Request::DocumentSymbol => first.zip(doc).map_or(json!([]), |(r, doc)| {
                 digest::symbols(doc, &r.result, r.utf8)
             }),
-            Request::WorkspaceSymbol { .. } => features::workspace_symbol(&mut texts, responses),
-            Request::InlayHint => doc.map_or(json!([]), |doc| digest::inlay_hints(doc, responses)),
+            Request::WorkspaceSymbol { .. } => features::workspace_symbol(&mut texts, &responses),
+            Request::InlayHint => doc.map_or(json!([]), |doc| digest::inlay_hints(doc, &responses)),
             Request::SemanticTokens => first.map_or(Value::Null, |r| {
                 self.semantic_tokens(&path, pending.range, r)
             }),
             Request::Formatting(_) | Request::RangeFormatting(_) => {
-                features::formatting(&mut texts, &path, responses)
+                features::formatting(&mut texts, &path, &responses)
             }
             Request::PrepareRename => {
-                match features::prepare_rename(&mut texts, &path, responses) {
+                match features::prepare_rename(&mut texts, &path, &responses) {
                     Ok(value) => value,
                     Err(problem) => return self.fail(id, problem),
                 }
             }
-            Request::Rename { .. } => match features::rename(&mut texts, responses) {
+            Request::Rename { .. } => match features::rename(&mut texts, &responses) {
                 Ok(value) => value,
                 Err(problem) => return self.fail(id, problem),
             },
@@ -467,8 +467,8 @@ impl Session {
                 };
                 return self.send_to(*server, id, request, path, items);
             }
-            Request::IncomingCalls => features::calls(&mut texts, responses, true),
-            Request::OutgoingCalls => features::calls(&mut texts, responses, false),
+            Request::IncomingCalls => features::calls(&mut texts, &responses, true),
+            Request::OutgoingCalls => features::calls(&mut texts, &responses, false),
             Request::CodeAction(args) => {
                 self.list_actions(responses, args.is_some_and(|args| args.peek))
             }
@@ -535,10 +535,16 @@ impl Session {
         value
     }
 
-    fn list_actions(&mut self, responses: &[Response], peek: bool) -> Value {
+    fn list_actions(&mut self, responses: Vec<Response>, peek: bool) -> Value {
         let actions: Vec<(usize, Value)> = responses
-            .iter()
-            .flat_map(|r| r.items().map(|a| (r.server, a.clone())))
+            .into_iter()
+            .flat_map(|r| {
+                let items = match r.result {
+                    Value::Array(items) => items,
+                    _ => vec![],
+                };
+                items.into_iter().map(move |action| (r.server, action))
+            })
             .filter(|(_, action)| action["disabled"].is_null())
             .collect();
         let listed = actions

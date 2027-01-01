@@ -2,6 +2,7 @@
 name = "fate-lsp"
 version = "0.4.0"
 edition = "2024"
+publish = false
 license = "GPL-3.0-or-later"
 description = "LSP client core for Emacs: nothing on the keystroke path waits for a server."
 

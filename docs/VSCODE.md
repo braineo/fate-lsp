@@ -69,6 +69,7 @@ The VS Code extensions for those add client-side logic of their own.
 | Code actions | literal actions, lazy `codeAction/resolve`, edit first and command second, disabled actions hidden |
 | Server commands | the server's `executeCommandProvider` list, static and registered later, can be run by the user (`fate-lsp-run-command`); in VS Code each extension wraps its server's commands in Command Palette entries and builds their arguments in its own code, here a server definition names the argument shape |
 | Server extensions | in VS Code each server ships an extension that runs its own code in the editor; here that code is an adapter in the core, limited to status, show text, open a page, go to a place, ask, and run a command line the user chose. Built: rust-analyzer (its own requests as commands, `experimental/serverStatus`) and ESLint (`workspace/configuration` per file, `eslint/openDoc`, `eslint/status`, `eslint/confirmESLintExecution` approved as for any server) |
+| Editing while a format or a search for references runs | the request is cancelled and nothing comes of it (watched in VS Code 1.151.1 for a format; there moving point ends a search for references too, here only an edit does) |
 | Errors | `RequestCancelled` and `ContentModified` are dropped silently |
 | Restart | restarted after a crash; given up after 5 crashes in 3 minutes; not restarted when `initialize` fails |
 | Exit | `shutdown`, then `exit`, then killed after 2 seconds |
@@ -132,5 +133,10 @@ from VS Code:
 - rust-analyzer keeps the last value of a setting that is no longer sent.
   VS Code always sends every default, so removing a setting there takes
   effect at once; here it takes effect when the server restarts.
+- Code lenses are resolved once and kept until the text changes or the server
+  asks for a refresh, as in VS Code, Neovim and lsp-mode. rust-analyzer asks
+  before it indexes, not after, so a count it gives while it indexes stays:
+  once in 15 cold starts a struct with two implementations said "0
+  implementations" until the next edit.
 - ESLint returns an edit even when formatting changes nothing, so the echo
   area can say a file changed when the text is the same.

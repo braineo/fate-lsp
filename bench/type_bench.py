@@ -5,7 +5,7 @@ usage: BENCH_FILE=/project/src/file.rs BENCH_ANCHOR='fn some_function(' \\
        type_bench.py CLIENT WARMUP_SECS LABEL
 
 CLIENT is fate, eglot, eglot-booster, lsp-mode, lsp-mode-booster, lsp-proxy,
-lsp-bridge, or words: Corfu filled from the
+lsp-bridge, vowls, or words: Corfu filled from the
 buffer's words and no server, the baseline for what the popup itself costs. The session (see `b-script' in
 type-bench.el) is typed on a new line after the first line containing
 BENCH_ANCHOR: prefixes completed with TAB, typos, word and line deletes.
@@ -18,7 +18,20 @@ Reported:
                 screen was redrawn
   TAB           completions accepted / attempted, and how long the wanted
                 candidate took to appear after the prefix was typed
+  longest stall how late a 10 ms timer was at worst: what keeps Emacs busy
+                when no key is there to notice
+  typed text    whether the typed line is there at the end, and what came of
+                the request (an edit takes it back in fate-lsp, as in VS Code)
+  GCs           garbage collections, and their time in all
+  LOST          keys no command ran for, as the client discarded them
   wrong         TABs that inserted something else (repaired, then counted)
+
+BENCH_SCENE plays another scene in its place, two of them from the benchmark
+of vowls.el (github.com/conao3/vowls.el), best in a file of thousands of lines:
+  references  M-? on the character before the end of BENCH_ANCHOR, then typing
+              on the next line without waiting for the answer
+  format      format the file, then the same
+  scroll      pages down, to the end, to the start, and line by line
 
 Environment:
   BENCH_GUI=1        real GUI Emacs with your init; default is `emacs -nw -Q`
@@ -88,30 +101,47 @@ for p in procs:
 if not os.path.exists(out):
     print("%-10s %-10s | NO RESULT" % (client, label))
     sys.exit(1)
-cpu, sent, done, waits, missed, wrong, names = "?", [], [], [], [], [], []
+cpu, gcs, stall, typed = "?", "?", "?", ""
+sent, done, waits, missed, wrong, names = [], [], [], [], [], []
 for line in open(out):
     kind, _, value = line.rstrip("\n").partition(" ")
     if kind == "C": cpu = value
-    elif kind == "S": sent.append(float(value))
-    elif kind == "K": done.append(float(value))
+    elif kind == "G": gcs = "%s in %s ms" % tuple(value.split())
+    elif kind == "L": stall = value
+    elif kind == "T": typed = " | typed text " + value.upper().replace("KEPT", "kept")
+    elif kind == "R": typed += ", " + value
+    elif kind in "SK":
+        at, key = value.split(" ", 1)
+        (sent if kind == "S" else done).append((float(at), key))
     elif kind == "N": names.append(value)
     elif kind == "W": waits.append(float(value) * 1000)
     elif kind == "M": missed.append(value)
     elif kind == "X": wrong.append(value)
-if len(sent) != len(done):
-    print("%-10s %-10s | MISMATCH %d keys injected, %d commands ran" % (client, label, len(sent), len(done)))
+# Each command belongs to the next key of its kind: a client that discards
+# input while it waits has keys that no command ever ran for.
+lat, todo = [], iter(sent)
+for (at, key), name in zip(done, names):
+    for meant, wanted in todo:
+        if wanted == key:
+            lat.append(((at - meant) * 1000, name))
+            break
+lost = len(sent) - len(lat)
+slow = [(ms, name) for ms, name in lat if ms > 50]
+lat = sorted(ms for ms, _ in lat)
+if not lat:
+    print("%-10s %-10s | NO KEY CAME THROUGH" % (client, label))
     sys.exit(1)
-lat = sorted((d - s) * 1000 for s, d in zip(sent, done))
 waits.sort()
 pct = lambda xs, p: xs[min(len(xs) - 1, int(len(xs) * p))] if xs else float("nan")
 messages = open(out + ".msg").read() if os.path.exists(out + ".msg") else ""
 sync = " | core text: " + ("OUT OF SYNC" if "OUT OF SYNC" in messages else "in sync" if "in sync" in messages else "not checked") if client == "fate" else ""
-print("%-10s %-10s | key->screen ms p50 %5.1f p90 %5.1f max %5.1f, >50ms %2d/%d | TAB %2d/%d, wait ms p50 %4.0f max %4.0f%s | emacs cpu %s%%%s"
-      % (client, label, pct(lat, .5), pct(lat, .9), lat[-1], sum(x > 50 for x in lat), len(lat),
-         len(waits), len(waits) + len(missed), pct(waits, .5), waits[-1] if waits else float("nan"),
+tabs = " | TAB %2d/%d, wait ms p50 %4.0f max %4.0f" % (
+    len(waits), len(waits) + len(missed), pct(waits, .5), waits[-1] if waits else float("nan")) if waits or missed else ""
+print("%-10s %-10s | key->screen ms p50 %5.1f p90 %5.1f p99 %5.1f max %5.1f, >50ms %2d/%d%s%s | longest stall %s ms, %s GCs%s%s | emacs cpu %s%%%s"
+      % (client, label, pct(lat, .5), pct(lat, .9), pct(lat, .99), lat[-1], len(slow), len(sent),
+         ", LOST %d" % lost if lost else "", tabs, stall, gcs, typed,
          " | WRONG INSERT %s" % wrong if wrong else "", cpu, sync))
-for s, d, name in zip(sent, done, names):
-    if (d - s) * 1000 > 50:
-        print("%-10s %-10s | %.0f ms: %s" % ("", "", (d - s) * 1000, name))
+for ms, name in slow[:8]:
+    print("%-10s %-10s | %.0f ms: %s" % ("", "", ms, name))
 if missed:
     print("%-10s %-10s | typed by hand after waiting 500 ms: %s" % ("", "", " ".join(missed)))

@@ -16,6 +16,9 @@ pub enum FromEmacs {
         /// Roots pinned in Emacs for this buffer's project.
         #[serde(flatten)]
         pins: crate::config::Pins,
+        /// Milliseconds after an edit in which Emacs would not show diagnostics.
+        #[serde(default)]
+        hold: u64,
     },
     /// Settings files changed: re-read them and tell the servers.
     SettingsChanged,
@@ -164,11 +167,12 @@ pub enum ToEmacs {
     Diagnostics {
         path: String,
         version: i32,
-        items: Vec<Diag>,
+        /// All that each server whose diagnostics changed has now.
+        changed: Vec<(String, Vec<Diag>)>,
     },
+    /// What every server at work is doing: (server, text).
     Progress {
-        server: String,
-        text: Option<String>,
+        servers: Vec<(String, String)>,
     },
     Message {
         level: u8,

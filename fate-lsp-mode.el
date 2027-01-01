@@ -175,6 +175,7 @@ LEVEL is 1 for an error, 2 for a warning; a server that is fine is absent.")
 (defvar fate-lsp-inlay-hints-mode)
 (defvar fate-lsp-semantic-tokens-mode)
 (defvar fate-lsp--tokens)
+(defvar fate-lsp-diagnostics-delay)
 (defvar fate-lsp-highlight-mode)
 (defvar imenu-create-index-function)
 (defvar markdown-ts-hide-markup)
@@ -196,7 +197,8 @@ LEVEL is 1 for an error, 2 for a warning; a server that is fine is absent.")
 (defvar-local fate-lsp--changed nil "Non-nil when the buffer changed during the current command.")
 (defvar-local fate-lsp--completion-id 0)
 (defvar-local fate-lsp--completion nil "(START-MARKER . CANDIDATES) from the latest response.")
-(defvar-local fate-lsp--diagnostics nil)
+(defvar-local fate-lsp--diagnostics nil "Those of all servers.")
+(defvar-local fate-lsp--diagnostics-of nil "Alist of (SERVER . DIAGNOSTICS).")
 (defvar-local fate-lsp--report-fn nil)
 (defvar-local fate-lsp--resolved nil "Label -> resolved completion details for the current candidates.")
 (defvar-local fate-lsp--resolving nil "Label -> callbacks waiting for its details.")
@@ -392,9 +394,12 @@ For commands the user invoked and is waiting on; never for typing."
        ;; would keep showing the old hints until the next key.
        (run-at-time 0 nil #'fate-lsp--idle))
       ("progress"
-       (setf (alist-get (plist-get msg :server) fate-lsp--progress nil 'remove #'equal)
-             (plist-get msg :text))
-       (force-mode-line-update t))
+       (setq fate-lsp--progress (mapcar (lambda (s) (cons (car s) (cadr s))) (plist-get msg :servers)))
+       ;; Only the mode lines that show it.
+       (maphash (lambda (_path buffer)
+                  (when (get-buffer-window buffer t)
+                    (with-current-buffer buffer (force-mode-line-update))))
+                fate-lsp--buffers))
       ("message"
        (message "fate-lsp: %s" (plist-get msg :text)))
       ;; The things a server adapter can ask of an editor.
@@ -444,7 +449,9 @@ For commands the user invoked and is waiting on; never for typing."
        (with-current-buffer buffer (fate-lsp--completion-arrived msg)))
       ("diagnostics"
        (with-current-buffer buffer
-         (setq fate-lsp--diagnostics (plist-get msg :items))
+         (pcase-dolist (`(,server ,items) (plist-get msg :changed))
+           (setf (alist-get server fate-lsp--diagnostics-of nil 'remove #'equal) items))
+         (setq fate-lsp--diagnostics (apply #'append (mapcar #'cdr fate-lsp--diagnostics-of)))
          (fate-lsp--diagnostics-arrived)))
       ("describe"
        (with-current-buffer (get-buffer-create "*fate-lsp*")
@@ -498,11 +505,14 @@ The result is clamped to that line."
 (defun fate-lsp--open ()
   "Send the whole buffer.
 Also the recovery path whenever an edit cannot be described incrementally."
-  (setq fate-lsp--version 0 fate-lsp--before nil fate-lsp--completion nil)
+  (setq fate-lsp--version 0 fate-lsp--before nil fate-lsp--completion nil
+        fate-lsp--diagnostics-of nil)   ; the core starts afresh with these
   (let* ((base (or (locate-dominating-file default-directory ".git") default-directory))
          (absolute (lambda (dir) (directory-file-name (file-local-name (expand-file-name dir base))))))
     (apply #'fate-lsp--send :m "open" :path fate-lsp--path
            :text (save-restriction (widen) (buffer-substring-no-properties (point-min) (point-max)))
+           ;; Diagnostics that would not be shown yet are not sent either.
+           :hold (max 0 (round (* 1000 fate-lsp-diagnostics-delay)))
            (append
             (when fate-lsp-roots
               (list :roots (vconcat (mapcar absolute fate-lsp-roots))))
@@ -877,7 +887,10 @@ are not typing, diagnostics are shown as they arrive.  0 shows them at once."
            fate-lsp-diagnostics-delay nil
            (lambda (buffer)
              (when (buffer-live-p buffer)
-               (with-current-buffer buffer (fate-lsp--report-diagnostics))))
+               (with-current-buffer buffer
+                 (fate-lsp--report-diagnostics)
+                 ;; The idle timer has asked with the ones before.
+                 (fate-lsp--hint-refresh))))
            (current-buffer)))))
 
 (defface fate-lsp-unnecessary '((t :inherit shadow))
@@ -2241,11 +2254,13 @@ numbers, operators) keep the colours of the major mode."
   :type '(alist :key-type string :value-type face))
 
 (defvar-local fate-lsp--tokens nil
-  "The tokens of this buffer.
-A plist: :data VECTOR :types LIST :modifiers LIST :tick N :faces TABLE.")
-(defvar-local fate-lsp--tokens-state nil "What the tokens were asked for.")
+  "The tokens of the lines of this buffer that have been in a window.
+A plist: :state of the text they are of, :parts LIST of (FIRST LAST . VECTOR),
+:types LIST :modifiers LIST :faces TABLE.")
 (defvar-local fate-lsp--tokens-asked nil "What tokens have been asked for and not answered.")
 (defvar-local fate-lsp--tokens-tries 0 "Answers without tokens in a row.")
+(defvar-local fate-lsp--tokens-seen nil "Whether a server has ever had tokens for this buffer.")
+(defvar-local fate-lsp--tokens-timer nil "Set when lines without tokens have been drawn.")
 
 (defun fate-lsp--token-face (tokens type bits)
   "Return the faces of a token with the TYPE index and modifier BITS of TOKENS."
@@ -2267,21 +2282,35 @@ A plist: :data VECTOR :types LIST :modifiers LIST :tick N :faces TABLE.")
                                       modifiers))))
         (puthash key (if base (cons base extra) extra) table)))))
 
+(defun fate-lsp--tokens-part (first last)
+  "Return the part of the tokens that has all the lines FIRST to LAST."
+  (cl-find-if (lambda (part) (and (<= (car part) first) (>= (cadr part) last)))
+              (plist-get fate-lsp--tokens :parts)))
+
 (defun fate-lsp--tokens-fontify (beg end)
   "Colour the tokens between BEG and END.  Called by jit-lock after font-lock.
 Not while the text is newer than the tokens: they would be in the wrong
 places, and the new ones are on their way."
-  (when-let* ((tokens fate-lsp--tokens)
-              ((eql (plist-get tokens :tick) (buffer-chars-modified-tick))))
+  (when (eql (car (plist-get fate-lsp--tokens :state)) (buffer-chars-modified-tick))
     (save-excursion
       (save-restriction
         (widen)
-        (let* ((data (plist-get tokens :data))
-               (count (/ (length data) 5))
+        (let* ((tokens fate-lsp--tokens)
                (line (progn (goto-char beg) (forward-line 0) (1- (line-number-at-pos))))
-               (last (1- (line-number-at-pos end)))
+               (last (+ line (count-lines (point) end)))
                (bytes (position-bytes (point)))
-               (lo 0) (hi count))
+               (part (fate-lsp--tokens-part line (1- last)))
+               (data (cddr part))
+               (lo 0) (hi (/ (length data) 5)) (count hi))
+          ;; Scrolled to: asked for at once, not when Emacs is idle.
+          (unless (or part fate-lsp--tokens-timer)
+            (setq fate-lsp--tokens-timer
+                  (run-at-time 0 nil (lambda (buffer)
+                                       (when (buffer-live-p buffer)
+                                         (with-current-buffer buffer
+                                           (setq fate-lsp--tokens-timer nil)
+                                           (fate-lsp--tokens-refresh))))
+                               (current-buffer))))
           ;; The first token on or after the first line.
           (while (< lo hi)
             (let ((mid (/ (+ lo hi) 2)))
@@ -2299,38 +2328,77 @@ places, and the new ones are on their way."
               (setq lo (1+ lo)))))))
     nil))
 
+(defun fate-lsp--tokens-wanted (state)
+  "Return the (START END) to ask the tokens of, positions for the core.
+That is what a window shows and as much again on both sides; nil when
+the tokens of STATE are there for every window."
+  (cl-loop
+   for window in (get-buffer-window-list nil nil t)
+   for beg = (window-start window) for end = (or (window-end window t) (point-max))
+   for first = (aref (fate-lsp--pos beg) 0) for last = (aref (fate-lsp--pos end) 0)
+   unless (and (equal state (plist-get fate-lsp--tokens :state))
+               (fate-lsp--tokens-part first last))
+   return (save-excursion
+            (save-restriction
+              (widen)
+              (let ((height (1+ (- last first))))
+                (list (progn (goto-char beg) (forward-line (- height)) (fate-lsp--pos (point)))
+                      (progn (goto-char end) (forward-line height) (fate-lsp--pos (line-end-position)))))))))
+
+(defun fate-lsp--tokens-arrived (state first last answer)
+  "Draw ANSWER, the tokens of the lines FIRST to LAST in STATE of the text."
+  (let* ((data (vconcat (plist-get answer :data)))
+         (old (fate-lsp--tokens-part first last))
+         ;; The servers' view changed, and not that of these lines.
+         (same (and old (eql (car state) (car (plist-get fate-lsp--tokens :state)))
+                    (= (car old) first) (= (cadr old) last) (equal (cddr old) data))))
+    (when data (setq fate-lsp--tokens-seen t))
+    (unless (equal state (plist-get fate-lsp--tokens :state))
+      (setq fate-lsp--tokens (list :state state :parts nil
+                                   :types (plist-get answer :types)
+                                   :modifiers (plist-get answer :modifiers)
+                                   :faces (make-hash-table))))
+    (push (cons first (cons last data)) (plist-get fate-lsp--tokens :parts))
+    (unless same
+      (save-restriction
+        (widen)
+        (jit-lock-refontify (fate-lsp--point (list first 0))
+                            (fate-lsp--point (list (1+ last) 0)))))))
+
 (defun fate-lsp--tokens-refresh ()
-  "Ask for the tokens of this buffer if its text or the servers' view changed."
+  "Ask for the tokens of the lines in view that have none, or old ones."
   (when (and (bound-and-true-p fate-lsp-semantic-tokens-mode)
              (fate-lsp--feature-p "semantic-tokens"))
-    (let ((state (list (buffer-chars-modified-tick) fate-lsp--inlay-epoch)))
-      ;; Asked once for each state of the text, however often this is called.
-      (unless (or (equal state fate-lsp--tokens-state) (equal state fate-lsp--tokens-asked))
-        (setq fate-lsp--tokens-asked state)
-        (fate-lsp--request
-         "semantic-tokens"
-         (lambda (tokens failure)
-           (when (equal state fate-lsp--tokens-asked) (setq fate-lsp--tokens-asked nil))
+    (when-let* ((state (list (buffer-chars-modified-tick) fate-lsp--inlay-epoch))
+                (wanted (fate-lsp--tokens-wanted state))
+                (asked (cons state wanted))
+                ;; Asked once, however often this is called.
+                ((not (equal asked fate-lsp--tokens-asked))))
+      (setq fate-lsp--tokens-asked asked)
+      (fate-lsp--request
+       "semantic-tokens"
+       (lambda (tokens failure)
+         ;; Not when something else has been asked since.
+         (when (equal asked fate-lsp--tokens-asked)
+           (setq fate-lsp--tokens-asked nil)
            (cond
             ;; An answer about text that has changed since is of no use.
             ((not (eql (car state) (buffer-chars-modified-tick))))
             ;; A server still loading answers with nothing or an error, and
             ;; an idle Emacs would never ask again.
-            ((or failure (null (plist-get tokens :data)))
+            ((or failure (null tokens)
+                 (not (or (plist-get tokens :data) fate-lsp--tokens-seen)))
              (when (< (cl-incf fate-lsp--tokens-tries) 30)
                (run-with-timer 1 nil (lambda (buffer)
                                        (when (buffer-live-p buffer)
                                          (with-current-buffer buffer (fate-lsp--tokens-refresh))))
                                (current-buffer))))
             (t
-             (setq fate-lsp--tokens-tries 0
-                   fate-lsp--tokens-state state
-                   fate-lsp--tokens (list :data (vconcat (plist-get tokens :data))
-                                          :types (plist-get tokens :types)
-                                          :modifiers (plist-get tokens :modifiers)
-                                          :tick (car state)
-                                          :faces (make-hash-table)))
-             (jit-lock-refontify)))))))))
+             (setq fate-lsp--tokens-tries 0)
+             (fate-lsp--tokens-arrived state (aref (car wanted) 0) (aref (cadr wanted) 0) tokens)
+             ;; Another window may show other lines.
+             (fate-lsp--tokens-refresh)))))
+       :start (car wanted) :end (cadr wanted)))))
 
 (defun fate-lsp--idle ()
   (when (bound-and-true-p fate-lsp-mode)
@@ -2355,8 +2423,8 @@ places, and the new ones are on their way."
 The major mode goes on colouring keywords, strings and comments, and
 everything while you type; see `fate-lsp-semantic-token-faces'."
   :lighter nil
-  (setq fate-lsp--tokens nil fate-lsp--tokens-state nil
-        fate-lsp--tokens-asked nil fate-lsp--tokens-tries 0)
+  (setq fate-lsp--tokens nil fate-lsp--tokens-asked nil
+        fate-lsp--tokens-tries 0 fate-lsp--tokens-seen nil)
   (if fate-lsp-semantic-tokens-mode
       (progn
         ;; After font-lock, which clears the faces of what it colours again.
@@ -2625,7 +2693,7 @@ Done automatically when a settings file is saved from Emacs."
       (kill-local-variable 'xref-show-xrefs-function)
       (kill-local-variable 'xref-show-definitions-function)
       (when fate-lsp--signature (fate-lsp--signature-hide))
-      (setq fate-lsp--diagnostics nil fate-lsp--info nil fate-lsp--references nil
+      (setq fate-lsp--diagnostics nil fate-lsp--diagnostics-of nil fate-lsp--info nil fate-lsp--references nil
             fate-lsp--symbols nil fate-lsp--symbols-tick nil
             fate-lsp--symbols-pending nil fate-lsp--symbols-waiting nil)
       (fate-lsp--report-diagnostics))

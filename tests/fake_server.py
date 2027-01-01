@@ -6,7 +6,8 @@ it; that is how tests check synchronisation. Every message received is
 appended to LOG as JSON. ENCODING is utf-8 or utf-16. While a file LOG.hold
 exists completion and references are slow, and while LOG.incomplete does its list is partial.
 A document whose first line is "MANY n" has n diagnostics after each change,
-and n references, spread over all of it.
+and n references and semantic tokens, spread over all of it. The server
+named in LOG.quiet sends no diagnostics.
 """
 import json, os, re, sys, time
 
@@ -81,12 +82,21 @@ def handle(method, params):
         return {"capabilities": {
             "positionEncoding": encoding, "textDocumentSync": {"openClose": True, "change": 2, "save": {"includeText": True}},
             "hoverProvider": True,
-            "semanticTokensProvider": {"legend": {"tokenTypes": ["variable", "function"], "tokenModifiers": ["deprecated", "readonly"]}, "full": True},
+            "semanticTokensProvider": {"legend": {"tokenTypes": ["variable", "function"], "tokenModifiers": ["deprecated", "readonly"]}, "full": True, "range": name == "lint"},
             "signatureHelpProvider": {"triggerCharacters": ["("], "retriggerCharacters": [","]}, "documentHighlightProvider": True, "documentSymbolProvider": True,
             "completionProvider": {"triggerCharacters": ["."], "allCommitCharacters": ["!"]}, "callHierarchyProvider": "callHierarchy" in params["capabilities"]["textDocument"],  # as typescript-language-server does
             **({"diagnosticProvider": {"interFileDependencies": False, "workspaceDiagnostics": False}} if name == "rusty" else {}), "documentFormattingProvider": True,
             "renameProvider": {"prepareProvider": True}, "referencesProvider": True, "codeActionProvider": True,
             "executeCommandProvider": {"commands": ["fake.applyEdit", "fake.crash", "fake.silent"]}}}
+    if method == "textDocument/semanticTokens/range" or method == "textDocument/semanticTokens/full" and many(uri):
+        # The word a line of a document that has many starts with; a server sends only what was asked for.
+        first, last = (params["range"]["start"]["line"], params["range"]["end"]["line"]) if "range" in params else (0, 1 << 30)
+        data, line = [], 0
+        for n in many(uri) or range(docs[uri].count("\n")):
+            if first <= n <= last:
+                data += [n - line, 0, 3, 1, 0]
+                line = n
+        return {"data": data}
     if method == "textDocument/semanticTokens/full":
         units = lambda s: len(s.encode()) if encoding == "utf-8" else len(s.encode("utf-16-le")) // 2
         # In fake-text: the variable (readonly), print (deprecated), its argument.
@@ -100,6 +110,9 @@ def handle(method, params):
             {"label": "print(what: str)", "documentation": "Prints it.", "parameters": [{"label": "what: str", "documentation": "the text"}]}]}
     if method == "textDocument/hover":
         line = docs[uri].split("\n")[position["line"]]
+        if line.startswith("WORK"):
+            for n in range(20):
+                send({"method": "$/progress", "params": {"token": "t", "value": {"kind": "report", "title": "Working", "message": str(n), "percentage": 5 * n}}})
         if "SLOW" in line:
             time.sleep(0.4)
         if line.startswith("TALK"):
@@ -241,7 +254,8 @@ def dispatch(message):
         for change in params["contentChanges"]:
             docs[uri] = apply(docs[uri], change)
         lines = many(uri)
-        if lines:
+        quiet = os.path.exists(log_path + ".quiet") and open(log_path + ".quiet").read()
+        if lines and quiet != name:
             send({"method": "textDocument/publishDiagnostics", "params": {"uri": uri, "diagnostics": [diagnostic(n, "line %d" % n) for n in lines]}})
     elif method == "initialized":
         request("client/registerCapability", {"registrations": [

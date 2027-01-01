@@ -322,10 +322,18 @@ pub fn inlay_hints(doc: &Document, parts: &[(Value, bool)]) -> Value {
     Value::Array(out)
 }
 
-/// SemanticTokens as {types, modifiers, data}: the names of the server's
-/// legend, and five numbers a token: line, the byte columns where it starts
-/// and ends, the index of its type and the bits of its modifiers.
-pub fn semantic_tokens(doc: &Document, result: &Value, legend: &Value, utf8: bool) -> Value {
+/// Line, start and end byte column, type and modifiers.
+pub type Token = [u32; 5];
+
+/// Those of `tokens`, sorted by line, on the lines `first` to `last`.
+pub fn tokens_between(tokens: &[Token], first: u32, last: u32) -> &[Token] {
+    let from = tokens.partition_point(|t| t[0] < first);
+    let to = tokens.partition_point(|t| t[0] <= last);
+    &tokens[from..to.max(from)]
+}
+
+/// SemanticTokens as they are sent to Emacs, in `legend`'s numbers.
+pub fn semantic_tokens(doc: &Document, result: &Value, utf8: bool) -> Vec<Token> {
     let numbers: Vec<u32> = result["data"]
         .as_array()
         .into_iter()
@@ -333,7 +341,7 @@ pub fn semantic_tokens(doc: &Document, result: &Value, legend: &Value, utf8: boo
         .map(|n| n.as_u64().unwrap_or(0).fit())
         .collect();
     let (mut line, mut start) = (0u32, 0u32);
-    let mut data = Vec::with_capacity(numbers.len());
+    let mut data = Vec::with_capacity(numbers.len() / 5);
     for token in numbers.as_chunks::<5>().0 {
         // Each token is placed relative to the one before it.
         if token[0] > 0 {
@@ -344,14 +352,37 @@ pub fn semantic_tokens(doc: &Document, result: &Value, legend: &Value, utf8: boo
         }
         let from = doc.from_lsp(line, start, utf8);
         let to = doc.from_lsp(line, start + token[2], utf8);
-        data.extend([from.0, from.1, to.1, token[3], token[4]]);
+        data.push([from.0, from.1, to.1, token[3], token[4]]);
     }
-    json!({"types": legend["tokenTypes"], "modifiers": legend["tokenModifiers"], "data": data})
+    data
+}
+
+/// {types, modifiers, data}: the names of the server's legend, and the
+/// numbers of `tokens` one after another.
+pub fn with_legend(tokens: &[Token], legend: &Value) -> Value {
+    json!({"types": legend["tokenTypes"], "modifiers": legend["tokenModifiers"], "data": tokens.as_flattened()})
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tokens_of_some_lines() {
+        let tokens = [1, 1, 4, 7].map(|line| [line, 0, 1, 0, 0]);
+        let count = |first, last| tokens_between(&tokens, first, last).len();
+        assert_eq!(
+            [
+                count(0, 9),
+                count(1, 1),
+                count(2, 3),
+                count(4, 7),
+                count(8, 9),
+                count(5, 2)
+            ],
+            [4, 2, 0, 2, 0, 0]
+        );
+    }
 
     #[test]
     fn columns_and_markup() {

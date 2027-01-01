@@ -409,7 +409,7 @@ impl Session {
             Request::IncomingCalls => features::calls(&mut texts, &responses, true),
             Request::OutgoingCalls => features::calls(&mut texts, &responses, false),
             Request::CodeAction(args) => {
-                self.list_actions(responses, args.is_some_and(|args| args.peek))
+                self.list_actions(responses, args.is_some_and(|args| args.automatic))
             }
             Request::CodeActionResolve { server, action, .. } => {
                 let action = first.map_or(&action, |r| &r.result);

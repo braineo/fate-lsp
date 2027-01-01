@@ -10,7 +10,7 @@ use crate::digest::{self, Response, Texts};
 use crate::wire::ToEmacs;
 
 impl Session {
-    pub(super) fn list_actions(&mut self, responses: Vec<Response>, peek: bool) -> Value {
+    pub(super) fn list_actions(&mut self, responses: Vec<Response>, automatic: bool) -> Value {
         let actions: Vec<(usize, Value)> = responses
             .into_iter()
             .flat_map(|r| {
@@ -27,9 +27,9 @@ impl Session {
             .enumerate()
             .map(|(index, (server, a))| json!({"index": index, "title": a["title"], "kind": a["kind"], "preferred": a["isPreferred"] == true, "server": self.servers[*server].name}))
             .collect();
-        // A look (the hint that a fix exists) must not replace the
+        // Those for the hint that a fix exists must not replace the
         // actions the user is choosing from: they are run by index.
-        if !peek {
+        if !automatic {
             self.actions = actions;
         }
         listed

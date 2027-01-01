@@ -80,9 +80,9 @@ pub(super) enum Request {
 #[derive(Deserialize, Debug, Default)]
 pub(super) struct CodeActionArgs {
     only: Option<Vec<String>>,
-    /// Only to know whether there are any: the user is not choosing yet.
+    /// Asked for by Emacs to know whether there are any, not by the user.
     #[serde(default)]
-    pub peek: bool,
+    pub automatic: bool,
 }
 
 #[derive(Deserialize, Debug)]
@@ -230,8 +230,7 @@ impl Request {
                 json!({"textDocument": document, "options": args.options, "range": to.range()})
             }
             Request::CodeAction(args) => {
-                let only = args.as_ref().and_then(|args| args.only.as_ref());
-                json!({"textDocument": document, "range": to.range(), "context": to.code_action_context(only)})
+                json!({"textDocument": document, "range": to.range(), "context": to.code_action_context(args.as_ref())})
             }
             // What they are about comes from the server.
             Request::IncomingCalls
@@ -302,7 +301,7 @@ impl Recipient<'_> {
         json!({"start": self.start(), "end": self.position(end)})
     }
 
-    fn code_action_context(&self, only: Option<&Vec<String>>) -> Value {
+    fn code_action_context(&self, args: Option<&CodeActionArgs>) -> Value {
         // ponytail: diagnostics keep the range the server last reported;
         // they are not shifted by edits made since.
         let range = self.range();
@@ -316,8 +315,10 @@ impl Recipient<'_> {
                     && key(&d["range"]["end"]) >= key(&range["start"])
             })
             .collect();
-        let context = json!({"diagnostics": overlapping, "triggerKind": 1});
-        match only {
+        let automatic = args.is_some_and(|args| args.automatic);
+        let trigger = if automatic { 2 } else { 1 };
+        let context = json!({"diagnostics": overlapping, "triggerKind": trigger});
+        match args.and_then(|args| args.only.as_ref()) {
             Some(only) => with(context, "only", json!(only)),
             None => context,
         }

@@ -97,6 +97,33 @@ fn is_busy(error: &Value) -> bool {
     matches!(error["code"].as_i64(), Some(-32802 | -32801))
 }
 
+/// What servers are told of that: the methods of the jobs below that `acts` leaves.
+pub const ASKED_AGAIN: &[&str] = &[
+    "callHierarchy/incomingCalls",
+    "callHierarchy/outgoingCalls",
+    "codeAction/resolve",
+    "completionItem/resolve",
+    "textDocument/codeAction",
+    "textDocument/declaration",
+    "textDocument/definition",
+    "textDocument/documentHighlight",
+    "textDocument/documentSymbol",
+    "textDocument/formatting",
+    "textDocument/hover",
+    "textDocument/implementation",
+    "textDocument/inlayHint",
+    "textDocument/prepareCallHierarchy",
+    "textDocument/prepareRename",
+    "textDocument/rangeFormatting",
+    "textDocument/references",
+    "textDocument/rename",
+    "textDocument/semanticTokens/full",
+    "textDocument/semanticTokens/range",
+    "textDocument/signatureHelp",
+    "textDocument/typeDefinition",
+    "workspace/symbol",
+];
+
 /// Jobs that do something, which may have been done in part.
 fn acts(kind: &str) -> bool {
     matches!(kind, "command" | "user-command" | "adapter-command")

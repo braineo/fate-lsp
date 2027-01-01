@@ -135,6 +135,10 @@ class Core(unittest.TestCase):
         pending = self.ids
         time.sleep(0.8)
         self.assertGreater(len(self.logged("textDocument/documentHighlight", "one")), 1)
+        stale = self.logged("initialize", "one")[0]["params"]["capabilities"]["general"]["staleRequestSupport"]
+        self.assertTrue(stale["cancel"])
+        self.assertIn("textDocument/documentHighlight", stale["retryOnContentModified"])
+        self.assertNotIn("workspace/executeCommand", stale["retryOnContentModified"])
         os.remove(busy)
         answer = self.result(pending)
         self.assertIsNone(answer.get("error"))

@@ -3,3 +3,4 @@
 /bench/out
 /tools/vscode-compare/out
 fate-lsp-core-*
+__pycache__/

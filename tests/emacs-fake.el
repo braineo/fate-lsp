@@ -493,6 +493,63 @@
                 (should (fake-wait (lambda () panel))))
             (ignore-errors (delete-file hold))))))))
 
+;; The limit is far above what it takes, some hundredths of a second, and far
+;; below what it took when each place was counted from the top: many seconds.
+(ert-deftest fake-thousands-of-results-do-not-stop-emacs ()
+  "Diagnostics arriving while someone types, and references, in a large file."
+  (let ((fake-text (mapconcat (lambda (n) (format "let żółw%d = 1;\n" n)) (number-sequence 1 50000) ""))
+        (count 3000) (limit 1.0) (longest 0) (rows 0)
+        last timer shown)
+    (fake-with-buffer
+      (cl-flet ((diagnostics () (cl-count-if (lambda (d) (string-match-p "line [0-9]" (flymake-diagnostic-text d)))
+                                             (flymake-diagnostics)))
+                (measure () (setq longest 0 last (float-time))))
+        (unwind-protect
+            (progn
+              (setq timer (run-at-time 0 0.005 (lambda ()
+                                                 (let ((now (float-time)))
+                                                   (setq longest (max longest (- now (or last now))) last now)))))
+              ;; Typing at the end of the file, each key bringing all of them again.
+              (goto-char (point-min))
+              (insert (format "MANY %d\n" count))
+              (goto-char (point-max))
+              (measure)
+              (dotimes (_ 20)
+                (insert "x")
+                (fake-wait #'ignore 0.05))
+              (should (fake-wait (lambda () (= (diagnostics) count)) 30))
+              (message "Longest stop with %d diagnostics: %.0f ms" count (* 1000 longest))
+              (should (< longest limit))
+              ;; They are where the server said.
+              (dolist (d (last (flymake-diagnostics) 5))
+                (should (string-suffix-p (format "line %d" (1- (line-number-at-pos (flymake-diagnostic-beg d))))
+                                         (flymake-diagnostic-text d))))
+              ;; The panel makes the rows in view, not one for each place.
+              (goto-char (point-min))
+              (forward-line 1)
+              (forward-char 5)
+              (let ((fate-lsp--posframe t)
+                    (xref-prompt-for-identifier nil)
+                    (xref-backend-functions (list (lambda () 'fate-lsp)))
+                    (row (symbol-function 'fate-lsp--peek-item-row)))
+                (cl-letf (((symbol-function 'fate-lsp--peek-p) (lambda () t))
+                          ((symbol-function 'posframe-show)
+                           (lambda (_buffer &rest keys) (setq shown (plist-get keys :string))))
+                          ((symbol-function 'posframe-hide) #'ignore)
+                          ((symbol-function 'set-transient-map) #'ignore)
+                          ((symbol-function 'fate-lsp--peek-item-row)
+                           (lambda (item) (cl-incf rows) (funcall row item))))
+                  (measure)
+                  (call-interactively #'xref-find-references)
+                  (should (fake-wait (lambda () shown) 30))
+                  (fake-wait #'ignore 0.05)
+                  (should (string-match-p (format "1 of %d references" count) shown))
+                  (message "Longest stop with %d references: %.0f ms, %d rows made" count (* 1000 longest) rows)
+                  (should (< longest limit))
+                  (should (<= rows (* 2 fate-lsp--peek-rows)))
+                  (fate-lsp--peek-close))))
+          (cancel-timer timer))))))
+
 (ert-deftest fake-peek-shows-places-and-goes-to-the-chosen-one ()
   (fake-with-buffer
     (let ((fate-lsp--posframe t) shown hidden

@@ -5,6 +5,8 @@ It tracks document text, so hover answers with the line as the server sees
 it; that is how tests check synchronisation. Every message received is
 appended to LOG as JSON. ENCODING is utf-8 or utf-16. While a file LOG.hold
 exists completion and references are slow, and while LOG.incomplete does its list is partial.
+A document whose first line is "MANY n" has n diagnostics after each change,
+and n references, spread over all of it.
 """
 import json, os, re, sys, time
 
@@ -62,6 +64,14 @@ def rng(line_no, line, start, end):
 
 def diagnostic(line, message):
     return {"range": {"start": {"line": line, "character": 0}, "end": {"line": line, "character": 3}}, "severity": 2, "message": message}
+
+
+def many(uri):
+    """The lines that have something in a document that asks for many."""
+    first, _, rest = docs[uri].partition("\n")
+    count = int(first.split()[1]) if re.match(r"MANY \d+\b", first) else 0
+    lines = rest.count("\n")
+    return [1 + i * lines // count for i in range(count)]
 
 
 def handle(method, params):
@@ -128,7 +138,7 @@ def handle(method, params):
         while os.path.exists(log_path + ".hold"):
             time.sleep(0.005)
     if method == "textDocument/references":
-        return [{"uri": uri, "range": {"start": {"line": n, "character": 0}, "end": {"line": n, "character": 1}}} for n in (0, 1)]
+        return [{"uri": uri, "range": {"start": {"line": n, "character": 0}, "end": {"line": n, "character": 1}}} for n in many(uri) or (0, 1)]
     if method == "textDocument/completion":
         # The word around the cursor: an insert/replace edit says where it ends.
         line = docs[uri].split("\n")[position["line"]]
@@ -230,6 +240,9 @@ def dispatch(message):
         uri = params["textDocument"]["uri"]
         for change in params["contentChanges"]:
             docs[uri] = apply(docs[uri], change)
+        lines = many(uri)
+        if lines:
+            send({"method": "textDocument/publishDiagnostics", "params": {"uri": uri, "diagnostics": [diagnostic(n, "line %d" % n) for n in lines]}})
     elif method == "initialized":
         request("client/registerCapability", {"registrations": [
             {"id": "w", "method": "workspace/didChangeWatchedFiles", "registerOptions": {"watchers": [{"globPattern": "**/*.fake"}]}},

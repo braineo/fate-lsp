@@ -128,6 +128,13 @@ class Core(unittest.TestCase):
         self.assertEqual(self.result(pending).get("error"), "superseded by an edit")
         self.assertTrue(self.logged("$/cancelRequest"))
 
+    def test_servers_are_told_what_is_used(self):
+        document = self.logged("initialize", "one")[0]["params"]["capabilities"]["textDocument"]
+        self.assertEqual(document["semanticTokens"]["requests"], {"full": True, "range": True})
+        self.assertTrue(document["signatureHelp"]["contextSupport"])
+        for kind in ("publishDiagnostics", "diagnostic"):
+            self.assertEqual(document[kind]["tagSupport"], {"valueSet": [1, 2]})
+
     def test_a_request_a_busy_server_refuses_is_retried(self):
         busy = self.log + ".busy"
         write(busy)
@@ -184,7 +191,8 @@ class Core(unittest.TestCase):
     def test_code_action_command_and_apply_edit_round_trip(self):
         actions = self.ask("code-action", [0, 0], [0, 0])["value"]
         # A look at what is there leaves the actions on offer as they are.
-        looked = self.ask("code-action", [0, 0], [0, 0], args={"peek": True, "only": ["source.organizeImports"]})["value"]
+        looked = self.ask("code-action", [0, 0], [0, 0], args={"automatic": True, "only": ["source.organizeImports"]})["value"]
+        self.assertEqual([m["params"]["context"]["triggerKind"] for m in self.logged("textDocument/codeAction", "one")], [1, 2])
         self.assertEqual([a["kind"] for a in looked], ["source.organizeImports"] * 2)
         self.assertEqual([(a["server"], a["title"]) for a in actions][::2], [("one", "one: insert a line"), ("two", "two: insert a line")])
         self.ask("execute-action", args={"index": 2}, wait=False)

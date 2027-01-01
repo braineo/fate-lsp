@@ -190,6 +190,7 @@ impl Session {
                 .chain(self.pulls.values().copied())
                 .chain(self.diagnostics_due.values().copied())
                 .chain(self.files_due)
+                .chain(self.retry_due())
                 .min();
             tokio::select! {
                 event = rx.recv() => match event {
@@ -364,6 +365,7 @@ impl Session {
             self.diagnostics_due.remove(&path);
             self.send_diagnostics(&path, now);
         }
+        self.send_retries(now);
         if self.files_due.is_some_and(|at| at <= now) {
             self.files_due = None;
             let changes = std::mem::take(&mut self.file_changes);
@@ -1280,7 +1282,7 @@ impl Session {
         }
         let error = &message["error"];
         if error["code"] == -32802 {
-            self.schedule_pull(path); // ServerCancelled: the server asks us to try again
+            self.schedule_pull(path); // ServerCancelled: the server wants a retry
         } else if !error.is_null() {
             self.servers[server].log(format!("textDocument/diagnostic failed: {error}"));
         } else if message["result"]["kind"] != "unchanged" {

@@ -7,8 +7,10 @@
 
 use crate::digest::Fit;
 use std::collections::HashMap;
+use std::time::Duration;
 
 use serde_json::{Value, json};
+use tokio::time::Instant;
 
 use super::Session;
 use crate::caps::feature;
@@ -22,6 +24,12 @@ pub(super) struct Job {
     pub(super) path: String,
     args: Value,
     waiting: Vec<(usize, i64)>,
+    method: String,
+    /// What each server was asked, to retry it.
+    requests: Vec<(usize, Value)>,
+    /// Requests to retry, still in `waiting`, and when.
+    retries: Vec<(Instant, usize, i64)>,
+    tried: u32,
     /// One entry per server that has answered.
     parts: Vec<(usize, Result<Value, String>)>,
 }
@@ -79,9 +87,19 @@ fn format_options(args: &Value) -> Value {
     options
 }
 
-/// Errors that mean "this answer is no longer wanted", not "something broke".
-fn is_cancellation(error: &Value) -> bool {
-    matches!(error["code"].as_i64(), Some(-32802..=-32800))
+/// How long to wait before retrying a request a busy server refused, and how often.
+const RETRY_DELAY: Duration = Duration::from_millis(500);
+const MAX_RETRIES: u32 = 20;
+
+/// ContentModified and ServerCancelled: what the server knows changed while it
+/// was computing, as when a project is loaded again. It expects a retry.
+fn is_busy(error: &Value) -> bool {
+    matches!(error["code"].as_i64(), Some(-32802 | -32801))
+}
+
+/// Jobs that do something, which may have been done in part.
+fn acts(kind: &str) -> bool {
+    matches!(kind, "command" | "user-command" | "adapter-command")
 }
 
 impl Job {
@@ -354,11 +372,11 @@ impl Session {
         requests: Vec<(usize, Value)>,
     ) {
         let waiting = requests
-            .into_iter()
+            .iter()
             .map(|(server, params)| {
                 (
-                    server,
-                    self.servers[server].request(method, params, Pending::Job { id }),
+                    *server,
+                    self.servers[*server].request(method, params.clone(), Pending::Job { id }),
                 )
             })
             .collect();
@@ -368,6 +386,10 @@ impl Session {
             path,
             args,
             waiting,
+            method: method.to_string(),
+            requests,
+            retries: vec![],
+            tried: 0,
             parts: vec![],
         });
     }
@@ -376,9 +398,16 @@ impl Session {
         let Some(job) = self.jobs.iter_mut().find(|j| j.id == id) else {
             return;
         };
-        job.waiting.retain(|w| *w != (server, request));
         let error = &message["error"];
-        let part = if error.is_null() || is_cancellation(error) {
+        // The text is the same, as an edit would have ended the job.
+        if is_busy(error) && !acts(&job.kind) && job.tried < MAX_RETRIES {
+            job.tried += 1;
+            job.retries
+                .push((Instant::now() + RETRY_DELAY, server, request));
+            return;
+        }
+        job.waiting.retain(|w| *w != (server, request));
+        let part = if error.is_null() {
             Ok(message["result"].clone())
         } else {
             let text = error["message"]
@@ -390,6 +419,28 @@ impl Session {
         };
         job.parts.push((server, part));
         self.finish_job_if_done(id);
+    }
+
+    /// When the next request is retried.
+    pub(super) fn retry_due(&self) -> Option<Instant> {
+        self.jobs
+            .iter()
+            .flat_map(|j| j.retries.iter().map(|(at, ..)| *at))
+            .min()
+    }
+
+    pub(super) fn send_retries(&mut self, now: Instant) {
+        for job in &mut self.jobs {
+            for (_, server, old) in job.retries.extract_if(.., |(at, ..)| *at <= now) {
+                let asked = job.requests.iter().find(|(s, _)| *s == server);
+                let slot = job.waiting.iter_mut().find(|w| **w == (server, old));
+                // Not if the server has died since.
+                if let (Some((_, params)), Some(slot)) = (asked, slot) {
+                    let pending = Pending::Job { id: job.id };
+                    slot.1 = self.servers[server].request(&job.method, params.clone(), pending);
+                }
+            }
+        }
     }
 
     /// A server died: its outstanding answers will never come.
@@ -462,8 +513,20 @@ impl Session {
                 }
             }
             "signature-help" => first.map_or(Value::Null, |(_, v, _)| digest::signature(v)),
-            "definition" | "declaration" | "type-definition" | "implementation" | "references" => {
+            "definition" | "declaration" | "type-definition" | "implementation" => {
                 digest::locations(&mut texts, &pairs)
+            }
+            "references" => {
+                let mut places = digest::locations(&mut texts, &pairs);
+                // Servers send the files in any order, and not the same each time.
+                if let Some(places) = places.as_array_mut() {
+                    places.sort_by_cached_key(|p| {
+                        let path = p["path"].as_str().unwrap_or("").to_string();
+                        let at = (p["line"].as_u64(), p["col"].as_u64());
+                        (path != job.path, path, at)
+                    });
+                }
+                places
             }
             "document-symbol" => match (first, self.docs.get(&job.path)) {
                 (Some((_, v, utf8)), Some(doc)) => digest::symbols(doc, v, *utf8),

@@ -245,8 +245,9 @@ functions), Emacs 31.1 or later, and Python 3. `make` formats, lints
 [docs/DESIGN.md](docs/DESIGN.md) explains the structure, says what is built
 and what is not, and ends with the order of the next work.
 
-To release: set the same version in `Cargo.toml` and in
-`fate-lsp-program-version` (fate-lsp-mode.el), and push the tag `vX.Y.Z`.
+To release: set the same version in `Cargo.toml`, in the header of
+fate-lsp-mode.el and in its `fate-lsp-program-version`, and push the tag
+`vX.Y.Z`. Nothing is published when one of them differs from the tag.
 The release workflow builds the core for each system and publishes it with
 its checksums. Do this whenever the messages between Emacs and the core
 change, so that a downloaded core always matches its Lisp.

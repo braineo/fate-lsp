@@ -10,12 +10,24 @@ on:
   # Run by hand: builds everything and publishes nothing.
   workflow_dispatch:
 
-# One job per kind of machine, each building both processors and adding
-# its files to the release. macOS cannot be cross-compiled from Linux: the
-# file watcher links Apple's CoreFoundation and CoreServices, which only
-# an Apple SDK has.
 jobs:
+  # The Lisp downloads the release of its own version: one that is not that
+  # of the tag would fetch another core.
+  version:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check that every version is that of the tag
+        env:
+          TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+        run: tools/check-version.sh "$TAG"
+
+  # One job per kind of machine, each building both processors and adding
+  # its files to the release. macOS cannot be cross-compiled from Linux: the
+  # file watcher links Apple's CoreFoundation and CoreServices, which only
+  # an Apple SDK has.
   build:
+    needs: version
     strategy:
       fail-fast: false
       matrix:

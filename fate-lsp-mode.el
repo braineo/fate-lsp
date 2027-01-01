@@ -2765,12 +2765,15 @@ the tokens of STATE are there for every window."
        :start (car wanted) :end (cadr wanted)))))
 
 (defun fate-lsp--idle ()
-  (when (bound-and-true-p fate-lsp-mode)
-    (fate-lsp--tokens-refresh)
-    (fate-lsp--hint-refresh)
-    (fate-lsp--inlay-refresh)
-    (fate-lsp--lens-refresh)
-    (fate-lsp--highlight-refresh)))
+  ;; The buffer on screen: one shown without a command, as by emacsclient, is
+  ;; not current before the next key.
+  (with-current-buffer (window-buffer)
+    (when (bound-and-true-p fate-lsp-mode)
+      (fate-lsp--tokens-refresh)
+      (fate-lsp--hint-refresh)
+      (fate-lsp--inlay-refresh)
+      (fate-lsp--lens-refresh)
+      (fate-lsp--highlight-refresh))))
 
 (defun fate-lsp--ensure-idle-timer ()
   (unless fate-lsp--idle-timer

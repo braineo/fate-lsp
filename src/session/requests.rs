@@ -205,12 +205,9 @@ impl Session {
         let method = if prepare {
             "textDocument/prepareRename"
         } else if kind == "semantic-tokens" {
-            // shortcut: the whole file, or what changed in it, and no ranges.
-            if doc.tokens.contains_key(&providers[0].0) {
-                "textDocument/semanticTokens/full/delta"
-            } else {
-                "textDocument/semanticTokens/full"
-            }
+            // shortcut: the whole file each time, no deltas and no ranges;
+            // worth changing if files of many thousand lines feel slow.
+            "textDocument/semanticTokens/full"
         } else {
             feat.method
         };
@@ -221,12 +218,7 @@ impl Session {
             let range = json!({"start": at(start), "end": at(end.or(start))});
             let mut params = json!({"textDocument": {"uri": doc.uri.as_str()}});
             match kind.as_str() {
-                "document-symbol" => {}
-                "semantic-tokens" => {
-                    if let Some((result, _)) = doc.tokens.get(&server) {
-                        params["previousResultId"] = json!(result);
-                    }
-                }
+                "document-symbol" | "semantic-tokens" => {}
                 "workspace-symbol" => {
                     params = json!({"query": args["query"].as_str().unwrap_or_default()});
                 }
@@ -391,62 +383,6 @@ impl Session {
         }
     }
 
-    /// Answer with all the tokens, whether the server sent them or what
-    /// changed in the ones it sent before.
-    fn finish_tokens(&mut self, mut job: Job) {
-        let Some((server, part)) = job.parts.pop() else {
-            return self.finish(job.id, Value::Null);
-        };
-        // The numbers in the answer index the names the server gave at start.
-        let options = self.docs.get(&job.path).and_then(|doc| {
-            self.providers(doc, "semantic-tokens")
-                .into_iter()
-                .find(|(id, _, _)| *id == server)
-                .map(|(_, _, options)| options)
-        });
-        let (Some(options), Some(doc)) = (options, self.docs.get_mut(&job.path)) else {
-            return self.finish(job.id, Value::Null);
-        };
-        let result = match part {
-            // Busy or cancelled: what it sent before still stands.
-            Ok(Value::Null) => return self.finish(job.id, Value::Null),
-            Ok(result) => Ok(result),
-            Err(e) => Err(e),
-        };
-        // Those before were kept only if this was asked as what changed since.
-        let before = doc.tokens.remove(&server);
-        let numbers = match &result {
-            Ok(result) if result["edits"].is_array() => before
-                .as_ref()
-                .and_then(|(_, old)| digest::edit_tokens(old, &result["edits"])),
-            Ok(result) => Some(digest::token_numbers(&result["data"])),
-            Err(_) => None,
-        };
-        let Some(numbers) = numbers else {
-            if before.is_some() {
-                // It no longer knows them, or its edits do not fit: all of them again.
-                let params = json!({"textDocument": {"uri": doc.uri.as_str()}});
-                let method = "textDocument/semanticTokens/full";
-                let requests = vec![(server, params)];
-                return self.start_job(job.id, job.kind, job.path, job.args, method, requests);
-            }
-            return self.fail(
-                job.id,
-                result.err().unwrap_or("edits of no tokens".to_string()),
-            );
-        };
-        let utf8 = self.servers[server].utf8;
-        let value = digest::semantic_tokens(doc, &numbers, &options["legend"], utf8);
-        if options["full"]["delta"] == true
-            && let Some(id) = result
-                .ok()
-                .and_then(|r| r["resultId"].as_str().map(String::from))
-        {
-            doc.tokens.insert(server, (id, numbers));
-        }
-        self.finish(job.id, value);
-    }
-
     fn finish_job_if_done(&mut self, id: u64) {
         let Some(index) = self
             .jobs
@@ -460,9 +396,6 @@ impl Session {
             // Merge in the order the language lists its servers, not arrival order.
             job.parts
                 .sort_by_key(|(server, _)| doc.servers.iter().position(|s| s == server));
-        }
-        if job.kind == "semantic-tokens" {
-            return self.finish_tokens(job);
         }
         let mut errors = vec![];
         // (server, result, server uses UTF-8 positions)
@@ -571,6 +504,18 @@ impl Session {
                 .docs
                 .get(&job.path)
                 .map_or(json!([]), |doc| digest::inlay_hints(doc, &pairs)),
+            "semantic-tokens" => match (first, self.docs.get(&job.path)) {
+                (Some((server, result, utf8)), Some(doc)) => {
+                    // The numbers in the answer index the names the server gave at start.
+                    let legend = self
+                        .providers(doc, "semantic-tokens")
+                        .into_iter()
+                        .find(|(id, _, _)| id == server)
+                        .map_or(Value::Null, |(_, _, options)| options["legend"].clone());
+                    digest::semantic_tokens(doc, result, &legend, *utf8)
+                }
+                _ => Value::Null,
+            },
             "rename" => match first {
                 Some((_, edit, _)) if !self.edit_is_current(edit) => {
                     return self.fail(id, "the buffer changed while the server was working");

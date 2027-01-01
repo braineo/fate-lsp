@@ -261,7 +261,7 @@ impl Server {
                     "inlayHint": {"dynamicRegistration": true},
                     "semanticTokens": {
                         "dynamicRegistration": true,
-                        "requests": {"full": {"delta": true}},
+                        "requests": {"full": true},
                         "formats": ["relative"],
                         "augmentsSyntaxTokens": true,
                         "tokenTypes": ["namespace", "type", "class", "enum", "interface", "struct", "typeParameter", "parameter", "variable", "property", "enumMember", "event", "function", "method", "macro", "keyword", "modifier", "comment", "string", "number", "regexp", "operator", "decorator"],

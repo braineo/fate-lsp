@@ -467,14 +467,29 @@ For commands the user invoked and is waiting on; never for typing."
       (vector (1- (line-number-at-pos nil t))
               (- (position-bytes pos) (position-bytes (line-beginning-position)))))))
 
+(defvar-local fate-lsp--near nil
+  "The line `fate-lsp--point' found last, as (TICK LINE POSITION).
+It is right for as long as the text has that `buffer-chars-modified-tick'.")
+
 (defun fate-lsp--point (pos)
   "Return the buffer position of POS, a (LINE BYTE-COLUMN) list.
 The result is clamped to that line."
   (save-excursion
     (save-restriction
       (widen)
-      (goto-char (point-min))
-      (forward-line (car pos))
+      ;; Places come in lists, mostly in order.  Counting the lines from the
+      ;; top for each takes milliseconds far down a large file, and seconds
+      ;; for the diagnostics of one.
+      (let ((line (car pos)) (tick (buffer-chars-modified-tick)) (from 0))
+        (goto-char (point-min))
+        (pcase fate-lsp--near
+          (`(,(pred (eql tick)) ,near ,position)
+           (when (< (abs (- line near)) line)
+             (goto-char position)
+             (setq from near))))
+        ;; The end of the text is not the line asked for.
+        (when (and (zerop (forward-line (- line from))) (bolp))
+          (setq fate-lsp--near (list tick line (point)))))
       (min (or (byte-to-position (+ (position-bytes (point)) (cadr pos))) (point-max))
            (line-end-position)))))
 

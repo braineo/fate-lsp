@@ -57,6 +57,30 @@
         fate-lsp-format-on-save-timeout 10 ; a busy machine is not a failure
         make-backup-files nil auto-save-default nil create-lockfiles nil))
 
+;; The line found last is where the next one is counted from.
+(ert-deftest fake-positions-are-the-same-in-any-order ()
+  (random "positions")
+  (with-temp-buffer
+    (let ((expected (lambda (pos)
+                      (save-excursion
+                        (save-restriction
+                          (widen)
+                          (goto-char (point-min))
+                          (forward-line (car pos))
+                          (min (or (byte-to-position (+ (position-bytes (point)) (cadr pos))) (point-max))
+                               (line-end-position)))))))
+      (dotimes (n 300) (insert (format "%d %s\n" n (make-string (random 9) ?ż))))
+      (insert "no newline at the end")
+      (dotimes (round 2000)
+        ;; Past the last line and the end of a line as well.
+        (let ((pos (list (random 310) (random 30))))
+          (should (= (fate-lsp--point pos) (funcall expected pos))))
+        (pcase (random 20)
+          (0 (goto-char (1+ (random (buffer-size)))) (insert "x\n\n"))
+          (1 (goto-char (1+ (random (buffer-size)))) (delete-region (point) (min (point-max) (+ 9 (point)))))
+          (2 (widen) (narrow-to-region (1+ (random 200)) (+ 300 (random 200))))
+          (3 (widen)))))))
+
 (ert-deftest fake-rename-asks-the-server-first ()
   (fake-with-buffer
     (goto-char (point-min))

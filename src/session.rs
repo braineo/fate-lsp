@@ -2,7 +2,7 @@
 //! time, so there are no locks and no ordering surprises. Servers and Emacs
 //! only ever talk to it through `Event`.
 
-use crate::digest::Fit;
+use crate::digest::{Fit, Response};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::path::Path;
@@ -20,9 +20,9 @@ use crate::document::Document;
 use crate::server::{Pending, Server, State};
 use crate::wire::{Diag, FromEmacs, Pos, ServerInfo, ToEmacs};
 
-mod kinds;
+mod language_features;
 mod requests;
-pub use requests::retried;
+pub use language_features::retried_methods;
 
 pub enum Event {
     Emacs(FromEmacs),
@@ -138,7 +138,7 @@ pub struct Session {
     /// server says them once (rust-analyzer: cargo's), so they are kept for
     /// when the file is opened.
     parked: HashMap<(usize, String), Value>,
-    jobs: Vec<requests::Job>,
+    requests: Vec<requests::PendingRequest>,
     /// The code actions last listed for Emacs, by index.
     actions: Vec<(usize, Value)>,
     applies: requests::Applies,
@@ -181,7 +181,7 @@ impl Session {
             sent_progress: vec![],
             pulls: HashMap::new(),
             parked: HashMap::new(),
-            jobs: vec![],
+            requests: vec![],
             actions: vec![],
             applies: HashMap::new(),
             next_apply: 0,
@@ -291,7 +291,7 @@ impl Session {
                 start,
                 end,
                 args,
-            }) => self.request(id, path, version, kind, start, end, args),
+            }) => self.request(id, path, version, &kind, start, end, args),
             Event::Emacs(FromEmacs::Applied { id, ok }) => self.applied(id, ok),
             Event::Emacs(FromEmacs::Answer { id, choice }) => {
                 match self.asks.remove(&id) {
@@ -600,7 +600,7 @@ impl Session {
             server.notify("textDocument/didChange", json!({"textDocument": {"uri": doc.uri.as_str(), "version": version}, "contentChanges": [change]}));
         }
         self.schedule_pull(path);
-        self.cancel_jobs_for_edit(path);
+        self.cancel_requests_for_edit(path);
     }
 
     fn close(&mut self, path: &str) {
@@ -622,7 +622,7 @@ impl Session {
         if self.round.as_ref().is_some_and(|r| r.path == path) {
             self.end_round();
         }
-        self.cancel_jobs("the buffer was closed", |j| j.path == path);
+        self.cancel_requests_of(path);
         self.diagnostics_due.remove(path);
         self.pulls.remove(path);
     }
@@ -1015,7 +1015,9 @@ impl Session {
                     Some(Pending::Diagnostics { path, version }) => {
                         self.pull_response(id, request, &path, version, &message);
                     }
-                    Some(Pending::Job { id: job }) => self.job_response(id, request, job, &message),
+                    Some(Pending::Request { id: asked }) => {
+                        self.response(id, request, asked, &message);
+                    }
                     // None: cancelled or unknown, the answer is no longer wanted.
                     Some(Pending::Shutdown) | None => {}
                 }
@@ -1156,7 +1158,7 @@ impl Session {
                 doc.tokens = None;
             }
             // An answer on its way may be from before.
-            self.cancel_jobs("superseded", |j| j.is_about("semantic-tokens"));
+            self.cancel_semantic_tokens();
         }
         match method {
             // Emacs asks again for whatever it draws from servers' answers.
@@ -1415,7 +1417,7 @@ impl Session {
             self.schedule_diagnostics(path);
         }
         self.parked.retain(|(server, _), _| *server != id);
-        self.jobs_lost_server(id);
+        self.requests_lost_server(id);
         self.actions.retain(|(server, _)| *server != id);
         if self.progress.remove(&id).is_some() {
             self.schedule_progress();
@@ -1535,7 +1537,11 @@ impl Session {
                 Effect::Goto(value) => {
                     let places = crate::digest::locations(
                         &mut crate::digest::Texts::new(&self.docs),
-                        &[(value, self.servers[server].utf8)],
+                        &[Response {
+                            server,
+                            result: value,
+                            utf8: self.servers[server].utf8,
+                        }],
                     );
                     self.send(ToEmacs::Goto { places });
                 }
@@ -1828,7 +1834,7 @@ impl Session {
         );
         if !candidates.is_empty() {
             let line = match self.formatter(path, &language, &candidates, formatter, false) {
-                Ok(server) => server.map_or(String::new(), |id| self.servers[id].name.clone()),
+                Ok(server) => self.servers[server].name.clone(),
                 Err(Ok(choice)) => format!(
                     "not chosen yet; M-x fate-lsp-choose-formatter offers {}",
                     choice["choose"]["options"]

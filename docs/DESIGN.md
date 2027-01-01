@@ -35,7 +35,8 @@ only the handling of already-parsed messages.
 | `document.rs`   | Text (rope), versions, position conversion.                          |
 | `completion.rs` | Convert, filter, sort, merge and bound completion results.           |
 | `session.rs`    | Routing, coalescing, restart policy, the capability report.          |
-| `session/requests.rs` | Requests made for the user: fan-out, merge, edits, code actions. |
+| `session/language_features.rs` | The requests sent for the user: method, params and result of each. |
+| `session/requests.rs` | What holds for all of those: providers, cancelling, retrying, responses; edits and code actions. |
 | `digest.rs`     | LSP results to editor-shaped values: locations, edits, symbols.      |
 | `config.rs`     | Servers, languages, per-language feature filters.                    |
 
@@ -158,7 +159,7 @@ setup for those clients as likely as of the clients.
 | 1. Typing never waits | Met | Nothing on the typing path waits: completion, diagnostics, ElDoc, inlay hints and edits are asynchronous. Floods are absorbed in the core. Xref, Imenu and the code action menu must return a value to Emacs, so those commands wait for their answer, up to `fate-lsp-sync-timeout`, interruptible with `C-g`. One bounded wait remains near typing: documentation for the selected candidate (0.3 s at most, abandoned on the next key). |
 | 2. Completion is on time | Met | No debounce, one request per word, stale rounds cancelled, answers shown per server as they land. Fuzzy matching in three tiers, `completionItem/resolve` for documentation and auto-import, text edits that start before the prefix. Each character scored (consecutive runs and word starts first), insert/replace edits, commit characters, candidates offered after a trigger character before any letter. |
 | 3. Capabilities are explicit          | Met                             | `fate-lsp-describe` shows state, static or dynamic source, config filters, unimplemented features and logs. Dynamic registration is honoured, with language, scheme and glob selectors. A command that is not on offer says so at once, and one that gets no answer says so after `fate-lsp-sync-timeout`. |
-| 4. Several servers is the normal case | Met | One code path. Verified with tsgo + ESLint, pyright + ruff, and servers with different position encodings in one buffer. Each request kind either merges all providers or takes the first in the language's list (`merged` in `session/requests.rs`). |
+| 4. Several servers is the normal case | Met | One code path. Verified with tsgo + ESLint, pyright + ruff, and servers with different position encodings in one buffer. Each request kind either merges all providers or takes the first in the language's list (`Request::is_for_all_providers` in `session/language_features.rs`). |
 | 5. Standard Emacs interfaces | Met | capf, Flycheck, Flymake, ElDoc, Xref, Imenu. The popup is refreshed on arrival with Corfu, through one of its internal functions; other frontends show the candidates on the next key. Documentation at point is the one thing shown outside these interfaces by default: a popup (`fate-lsp-hover`), because ElDoc's echo area changes height as point moves. |
 
 ## Client design
@@ -392,7 +393,7 @@ which needs path mapping per server.
 | A server with unusual settings                           | The same, with placeholders. No code.                                                                                                                               |
 | A second server for a language, limited to some features | `only` / `except` in the language entry. No code.                                                                                                                   |
 | A server's own requests, settings shape or commands | An adapter: a file under `src/adapter/`, a line in `adapter::by_name`, and `adapter = "NAME"` in the server's definition. No Elisp. |
-| An LSP feature | A row in `caps.rs`, a parameter case and a digest case in `session/requests.rs`, and the Emacs function that shows the result. No new message types. On trial for hover, rename and calls: one `Request` type in `session/kinds.rs` holds the parameters and the digest. |
+| An LSP feature | A row in `caps.rs`, a variant of `Request` in `session/language_features.rs`, for which the compiler then asks the params and the result, and the Emacs function that shows it. No new message types. |
 
 Features that are not request and answer (semantic tokens with deltas, watched
 files, code lens refresh) still need their own state in the session.

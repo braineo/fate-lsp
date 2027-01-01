@@ -533,6 +533,43 @@ class Core(unittest.TestCase):
     def formatted_by(self, **more):
         return self.format(**more)["value"]["changes"][0]["edits"][0]["text"].strip().removeprefix("// formatted by ")
 
+    def test_question_from_a_server(self):
+        self.change([0, 0], [0, 0], "QUESTION\n")
+        def asked(choice):
+            self.ask("hover", [0, 1], wait=False)
+            questions = [self.wait(lambda m: m["m"] == "ask") for _ in range(2)]
+            self.assertEqual(sorted(q["question"] for q in questions), ["one: Restart?", "two: Restart?"])
+            for q in questions:
+                self.assertEqual((q["choices"], q["unprompted"]), (["Yes", "No"], True))
+                self.send(m="answer", id=q["id"], choice=choice)
+            return [json.loads(part) for part in self.result(self.ids)["value"].split("\n\n---\n\n")]
+        # The action goes back with everything the server put in it.
+        self.assertEqual(asked(0), [{"title": "Yes", "data": {"n": 1}}] * 2)
+        self.assertEqual(asked(1), [{"title": "No"}] * 2)
+        # Dismissed, or no such choice: no action, and the server goes on.
+        self.assertEqual(asked(None), [None] * 2)
+        self.assertEqual(asked(7), [None] * 2)
+        # Nothing to choose from is only a message.
+        self.change([0, 0], [0, 8], "QUESTION MUTE")
+        self.assertEqual(self.ask("hover", [0, 1])["value"], "null\n\n---\n\nnull")
+        self.assertTrue(self.wait(lambda m: m["m"] == "message" and m["text"] == "one: Restart?"))
+        self.assertIsNone(self.wait(lambda m: m["m"] == "ask", timeout=0.3))
+
+    def test_question_of_a_server_that_died(self):
+        self.change([0, 0], [0, 0], "QUESTION\n")
+        self.ask("hover", [0, 1], wait=False)
+        questions = [self.wait(lambda m: m["m"] == "ask") for _ in range(2)]
+        self.ask("run-command", args={"command": "fake.crash"}, wait=False)  # server one's
+        self.assertTrue(self.wait(lambda m: m["m"] == "buffer" and [s["state"] for s in m["servers"]] != ["ready"] * 2))
+        self.assertTrue(self.wait(lambda m: m["m"] == "buffer" and [s["state"] for s in m["servers"]] == ["ready"] * 2))
+        for q in questions:
+            self.send(m="answer", id=q["id"], choice=0)
+        self.change([0, 0], [0, 0], "x")
+        self.ask("hover", [1, 0])
+        # Only the one that still waits for it hears the answer.
+        answered = [e["server"] for e in read_log(self.log) if (e["msg"].get("result") or {}) == {"title": "Yes", "data": {"n": 1}}]
+        self.assertEqual(answered, ["two"])
+
     def test_formatter_is_asked_for_or_named_by_emacs(self):
         # Two servers can format and none is named: neither is asked, the user is.
         choice = {"choose": {"options": ["one", "two"], "current": None, "language": "fake"}}

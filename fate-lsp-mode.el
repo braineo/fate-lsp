@@ -428,7 +428,8 @@ For commands the user invoked and is waiting on; never for typing."
          (compile (mapconcat #'shell-quote-argument (plist-get msg :command) " "))))
       ("ask"
        ;; A prompt cannot be read from inside the process filter.
-       (run-at-time 0 nil #'fate-lsp--ask (plist-get msg :id) (plist-get msg :question)
+       (run-at-time 0 nil (if (eq (plist-get msg :unprompted) t) #'fate-lsp--ask-at-pause #'fate-lsp--ask)
+                    (plist-get msg :id) (plist-get msg :question)
                     (append (plist-get msg :choices) nil)))
       ("goto"
        (let ((places (append (plist-get msg :places) nil)))
@@ -2797,8 +2798,25 @@ Done automatically when a settings file is saved from Emacs."
 The core is always answered, with no choice when the user quits."
   (let (choice)
     (unwind-protect
-        (setq choice (cl-position (completing-read (concat question ": ") choices nil t) choices :test #'equal))
-      (fate-lsp--send :m "answer" :id id :choice choice))))
+        (setq choice (cl-position (completing-read (concat question (if (string-match-p "[.:?!]\\'" question) " " ": "))
+                                                   choices nil t)
+                                  choices :test #'equal))
+      (fate-lsp--send :m "answer" :id id :choice (or choice :null)))))
+
+(defun fate-lsp--ask-at-pause (id question choices &optional process)
+  "Ask QUESTION like `fate-lsp--ask', once the user pauses.
+A prompt must not open in the middle of a word, nor over another prompt.
+ID and CHOICES are as there; PROCESS is the core that asked, by default
+the one running.  A question of a core that is gone is dropped."
+  (let ((process (or process fate-lsp--process))
+        (idle (current-idle-time)))
+    (when (and (eq process fate-lsp--process) (process-live-p process))
+      (if (and idle (>= (float-time idle) 0.5) (not (active-minibuffer-window)))
+          ;; Quitting the prompt must not quit what it opened over.
+          (condition-case nil
+              (fate-lsp--ask id question choices)
+            (quit nil))
+        (run-at-time 0.25 nil #'fate-lsp--ask-at-pause id question choices process)))))
 
 (defun fate-lsp--show-text (title text language)
   "Show TEXT in a buffer named after TITLE, in the mode for LANGUAGE if any."

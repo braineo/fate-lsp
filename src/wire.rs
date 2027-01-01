@@ -212,6 +212,8 @@ pub enum ToEmacs {
         id: u64,
         question: String,
         choices: Vec<String>,
+        /// A server came up with it, not the user: Emacs waits for a pause.
+        unprompted: bool,
     },
     /// Places to go to: one is visited, several are listed.
     Goto {

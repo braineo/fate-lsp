@@ -142,14 +142,22 @@ pub struct Session {
     actions: Vec<(usize, Value)>,
     applies: requests::Applies,
     next_apply: u64,
-    /// Questions Emacs has been asked: id -> (server, what each choice does).
-    asks: HashMap<u64, (usize, Vec<Vec<crate::adapter::Effect>>)>,
+    /// Questions Emacs has been asked: id -> (server, what the answer is for).
+    asks: HashMap<u64, (usize, Question)>,
     /// Project roots with a watcher thread.
     watched: std::collections::HashSet<std::path::PathBuf>,
     /// File changes not yet reported to servers, and when they will be.
     file_changes: HashMap<std::path::PathBuf, u8>,
     files_due: Option<Instant>,
     settings: crate::settings::Files,
+}
+
+/// What becomes of the answer to a question.
+enum Question {
+    /// An adapter's: what each choice does.
+    Adapter(Vec<Vec<crate::adapter::Effect>>),
+    /// The server's own request: its id, and the actions to answer with.
+    Server { request: Value, actions: Vec<Value> },
 }
 
 impl Session {
@@ -285,10 +293,18 @@ impl Session {
             }) => self.request(id, path, version, kind, start, end, args),
             Event::Emacs(FromEmacs::Applied { id, ok }) => self.applied(id, ok),
             Event::Emacs(FromEmacs::Answer { id, choice }) => {
-                if let Some((server, mut choices)) = self.asks.remove(&id)
-                    && let Some(chosen) = choice.filter(|c| *c < choices.len())
-                {
-                    self.effects(server, choices.swap_remove(chosen));
+                match self.asks.remove(&id) {
+                    Some((server, Question::Adapter(mut choices))) => {
+                        if let Some(chosen) = choice.filter(|c| *c < choices.len()) {
+                            self.effects(server, choices.swap_remove(chosen));
+                        }
+                    }
+                    Some((server, Question::Server { request, actions })) => {
+                        // The action goes back whole, with whatever the server put in it.
+                        let chosen = choice.and_then(|c| actions.into_iter().nth(c));
+                        self.servers[server].respond(&request, Ok(chosen.unwrap_or_default()));
+                    }
+                    None => {}
                 }
             }
             Event::Emacs(FromEmacs::Verify { path, text }) => match self.docs.get(&path) {
@@ -1058,6 +1074,9 @@ impl Session {
         if method == "workspace/applyEdit" {
             return self.server_apply_edit(id, request, params);
         }
+        if method == "window/showMessageRequest" {
+            return self.server_question(id, request, params);
+        }
         if method == "workspace/configuration" {
             // Each item is answered for the file it names: settings can differ
             // between the packages of one repository.
@@ -1108,10 +1127,6 @@ impl Session {
             "workspace/workspaceFolders" => Ok(
                 json!([{"uri": Url::from_file_path(&server.root).map_or_default(String::from), "name": server.name}]),
             ),
-            // ponytail: the question is shown but no button can be chosen;
-            // answer through Emacs when a server turns out to need the choice.
-            #[allow(clippy::match_same_arms)]
-            "window/showMessageRequest" => Ok(Value::Null),
             _ => {
                 server.unhandled.insert(format!("{method} (request)"));
                 Err((-32601, "method not supported by fate-lsp"))
@@ -1149,9 +1164,6 @@ impl Session {
                 MESSAGE_DELAY,
                 ToEmacs::Refresh { kind: "inlay-hint" },
             ),
-            "window/showMessageRequest" => {
-                self.server_notification(id, "window/showMessage", params);
-            }
             _ => {}
         }
     }
@@ -1378,6 +1390,9 @@ impl Session {
         let was_ready = self.servers[id].state == State::Ready;
         self.servers[id].state = State::Exited;
         self.servers[id].pending.clear();
+        // The next process did not ask what this one asked.
+        self.asks
+            .retain(|_, (server, q)| *server != id || matches!(q, Question::Adapter(_)));
         if let Some(round) = &mut self.round {
             round.parts.retain(|s| s.server != id);
         }
@@ -1540,18 +1555,64 @@ impl Session {
                     });
                 }
                 Effect::Ask { question, choices } => {
-                    // Emacs always answers, with no choice when the user quits.
-                    self.next_apply += 1;
                     let (labels, effects) = choices.into_iter().unzip();
-                    self.asks.insert(self.next_apply, (server, effects));
-                    self.send(ToEmacs::Ask {
-                        id: self.next_apply,
-                        question,
-                        choices: labels,
-                    });
+                    self.ask_user(server, question, labels, false, Question::Adapter(effects));
                 }
             }
         }
+    }
+
+    /// Put a question to the user. Emacs always answers, with no choice when
+    /// the user quits.
+    fn ask_user(
+        &mut self,
+        server: usize,
+        question: String,
+        choices: Vec<String>,
+        unprompted: bool,
+        then: Question,
+    ) {
+        self.next_apply += 1;
+        self.asks.insert(self.next_apply, (server, then));
+        self.send(ToEmacs::Ask {
+            id: self.next_apply,
+            question,
+            choices,
+            unprompted,
+        });
+    }
+
+    /// window/showMessageRequest: the answer goes back once the user has chosen.
+    fn server_question(&mut self, id: usize, request: &Value, params: &Value) {
+        let actions: Vec<Value> = params["actions"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|action| action["title"].is_string())
+            .cloned()
+            .collect();
+        if actions.is_empty() {
+            // Nothing to choose: a message like any other.
+            self.servers[id].respond(request, Ok(Value::Null));
+            return self.server_notification(id, "window/showMessage", params);
+        }
+        let question = format!(
+            "{}: {}",
+            self.servers[id].name,
+            params["message"].as_str().unwrap_or_default()
+        );
+        let titles = actions
+            .iter()
+            .filter_map(|action| action["title"].as_str().map(String::from))
+            .collect();
+        let request = request.clone();
+        self.ask_user(
+            id,
+            question,
+            titles,
+            true,
+            Question::Server { request, actions },
+        );
     }
 
     fn settings_changed(&mut self) {

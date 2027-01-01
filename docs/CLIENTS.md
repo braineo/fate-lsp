@@ -113,7 +113,7 @@ only translates JSON outside Emacs.
 | Settings pulled by the server         | yes           | yes      | yes        | yes         | yes            | yes         |
 | File watching                         | yes           | yes      | yes        | yes         | yes            | yes         |
 | Progress of a loading server          | yes           | yes      | yes        | yes         | yes            | yes         |
-| Questions from a server, with buttons | yes           | no       | no         | yes         | yes            | yes         |
+| Questions from a server, with buttons | yes           | yes      | no         | yes         | yes            | yes         |
 | Server installed for you              | by extensions | no       | no         | many        | no             | no          |
 | Server restarted after a crash        | yes           | yes      | no         | asks        | no             | yes         |
 | Remote files                          | yes           | no       | yes        | yes (TRAMP) | yes (TRAMP)    | yes (TRAMP) |
@@ -121,7 +121,7 @@ only translates JSON outside Emacs.
 
 - lsp-bridge pairs servers through "multiserver" files that say which of two
   answers what; lsp-mode has add-on servers with priorities.
-- fate-lsp answers a server's question with no choice made.
+- fate-lsp asks a server's question in the minibuffer once Emacs is idle.
 
 ## How Emacs is kept responsive
 
@@ -135,8 +135,7 @@ only translates JSON outside Emacs.
 ## What fate-lsp lacks that another Emacs client has
 
 In the order they would be missed: code lens (lsp-mode), type hierarchy
-(Eglot), buttons for a server's questions (lsp-mode,
-Eglot, lsp-proxy), formatting while typing (lsp-mode, Eglot), telling servers
+(Eglot), formatting while typing (lsp-mode, Eglot), telling servers
 of renamed files (lsp-mode, lsp-bridge), remote files, folding and selection
 ranges, document links, colours, linked editing and inline completion
 (lsp-mode).

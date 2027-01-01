@@ -40,18 +40,17 @@
     <a class="pill ghost" href="architecture.html">How it works</a>
   </div>
   <div class="clip" id="clip" aria-label="Recordings of five LSP clients typing the same code in a 53,776-line file, with each key's measured delay drawn as a bar under its recording. Keys slower than 50 milliseconds are red."></div>
-  <p class="cliptext">Same keys, recorded. <b>Red is a key you waited for.</b> Emacs alone has 21.</p>
+  <p class="cliptext">Same 305 keys, recorded. <b>Red is a key over 50 ms.</b> Emacs alone has a few too.</p>
 </div>
 
 <section id="proof">
   <div class="head"><h2>As fast as no server.</h2>
   <p>53,776 lines. 305 keys. One run each.</p></div>
-  <div class="stats">
-    <div><div class="n">23<small>%</small></div><p>Emacs CPU while typing. Emacs alone: 24%.</p><em>Eglot: 52%</em></div>
-    <div><div class="n">7<small> of 7</small></div><p>completions ranked first.</p><em>lsp-mode: 4 of 7</em></div>
-    <div><div class="n">2<small>%</small></div><p>Emacs CPU when a test server sends 10,000 messages a second.</p><em>Eglot: 78%</em></div>
+  <div class="stats two">
+    <div><div class="n">23<small>%</small></div><p>of one CPU used by Emacs itself while typing. Emacs alone: 24%.</p><em>Eglot: 52%</em></div>
+    <div><div class="n">2<small>%</small></div><p>used by Emacs itself while a server sends 10,000 messages a second.</p><em>Eglot: 78%</em></div>
   </div>
-  <p class="fine">lsp-bridge ties on this test and on mid-size projects, and lsp-proxy is close; fate-lsp does it with Corfu and standard Emacs. CPU is Emacs's own: the core's is not counted. lsp-mode ran with lsp-ui and its defaults, and varies most from run to run.</p>
+  <p class="fine">lsp-bridge ties on slow keys, and its median key is quicker: 12 ms to 17. The CPU of fate-lsp's own helper process is not counted. lsp-mode ran with lsp-ui, file watching off.</p>
   <a class="more" href="speed.html">See every number →</a>
 </section>
 
@@ -77,9 +76,13 @@
   <span class="kw">:vc</span> (<span class="kw">:url</span> <span style="color:var(--str)">"https://github.com/braineo/fate-lsp"</span>)
   <span class="kw">:hook</span> ((rust-ts-mode python-ts-mode typescript-ts-mode tsx-ts-mode) . fate-lsp-mode))</pre>
   </div>
-  <p class="fine">It uses the servers you already have and installs none. Python: pyright and ruff. TypeScript: typescript-language-server and eslint. Rust, Go, C and C++, CSS, JSON, YAML and more are set up too.
-  The core is a checksum-verified download on first start, once you say yes: Linux and macOS. Elsewhere, <code>cargo build --release</code>.
-  posframe is installed with it. It binds no global keys: <code>M-x fate-lsp-menu</code> shows everything. More in the <a href="https://github.com/braineo/fate-lsp#readme">README</a>.</p>
+  <ul class="facts">
+    <li><b>No Rust needed.</b> On Linux and macOS it asks once, then downloads its helper program. Elsewhere: <code>cargo build --release</code>.</li>
+    <li><b>It installs no servers.</b> It starts the ones you have: pyright, ruff, typescript-language-server, rust-analyzer and more.</li>
+    <li><b>Worked?</b> The mode line shows a green <code>LSP</code>. <code>M-x fate-lsp-menu</code> shows everything; no global keys are bound.</li>
+    <li><b>To undo,</b> delete the three lines. If you start Eglot in these modes, remove that hook first.</li>
+  </ul>
+  <p class="fine">Early, usable. posframe is installed with it. More in the <a href="https://github.com/braineo/fate-lsp#readme">README</a>.</p>
 </section>
 
 </main>
@@ -104,7 +107,7 @@
   const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
   const RED = css("--slow"), BLUE = css("--accent"), GREY = "#3d434d", TOP = 300;
   root.innerHTML = CLIP.clients.map(c => `<figure class="pane ${c.id === "fate" ? "me" : ""} ${c.id === "words" ? "base" : ""}">
-    <figcaption><b>${c.name}</b><span><i>0</i> slow keys</span></figcaption>
+    <figcaption><b>${c.name}</b><span><i>0</i> ${c.id === "words" ? "slow keys, no server" : "slow keys added"}</span></figcaption>
     ${c.id === "words" ? "" : `<video muted playsinline preload="auto" src="assets/clip/${c.id}.mp4"></video>`}
     <canvas></canvas></figure>`).join("");
   const panes = [...root.children], vids = panes.map(p => p.querySelector("video")).filter(Boolean);

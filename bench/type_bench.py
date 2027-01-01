@@ -41,7 +41,7 @@ Environment:
                      Corfu and whatever the client needs (all but lsp-bridge)
   LSP_PROXY_DIR, LSP_BRIDGE_DIR, LSP_BRIDGE_PYTHON   the other clients
 """
-import fcntl, os, pty, select, struct, subprocess, sys, termios, time
+import difflib, fcntl, os, pty, select, struct, subprocess, sys, termios, time
 
 B = os.path.dirname(os.path.abspath(__file__))
 client, delay, label = sys.argv[1:4]
@@ -119,12 +119,12 @@ for line in open(out):
     elif kind == "X": wrong.append(value)
 # Each command belongs to the next key of its kind: a client that discards
 # input while it waits has keys that no command ever ran for.
-lat, todo = [], iter(sent)
-for (at, key), name in zip(done, names):
-    for meant, wanted in todo:
-        if wanted == key:
-            lat.append(((at - meant) * 1000, name))
-            break
+if len(sent) == len(done):
+    pairs = list(zip(range(len(sent)), range(len(done))))
+else:
+    blocks = difflib.SequenceMatcher(None, [k for _, k in sent], [k for _, k in done], False).get_matching_blocks()
+    pairs = [(b.a + n, b.b + n) for b in blocks for n in range(b.size)]
+lat = [((done[d][0] - sent[s][0]) * 1000, names[d]) for s, d in pairs]
 lost = len(sent) - len(lat)
 slow = [(ms, name) for ms, name in lat if ms > 50]
 lat = sorted(ms for ms, _ in lat)

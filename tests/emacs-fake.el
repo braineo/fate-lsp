@@ -277,6 +277,16 @@
     (fate-lsp-code-lens-mode -1)
     (should-not (fake-lenses))))
 
+(ert-deftest fake-the-buffer-on-screen-is-refreshed ()
+  "A buffer shown without a command, as by emacsclient, is not yet current."
+  (fake-with-buffer
+    (fate-lsp-code-lens-mode 1)
+    (should (fake-wait #'fake-lenses))
+    (setq fate-lsp--lens-state nil)
+    (remove-overlays nil nil 'fate-lsp-lens t)
+    (with-temp-buffer (fate-lsp--idle))
+    (should (fake-wait #'fake-lenses))))
+
 (ert-deftest fake-blocks-are-folded ()
   (fake-with-buffer
     (let ((shown (lambda ()

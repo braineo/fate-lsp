@@ -50,7 +50,7 @@
                         server (concat fake-dir "server.log") server (concat fake-dir "server.log"))
                 nil (concat fake-dir "config.toml") nil 'silent)
   (setq fate-lsp-diagnostics-delay 0)   ; batch Emacs is never idle
-  (setq fate-lsp-server-path (expand-file-name "target/release/fate-lsp")
+  (setq fate-lsp-program (expand-file-name "target/release/fate-lsp")
         fate-lsp-config-file (concat fake-dir "config.toml")
         fate-lsp-diagnostics-frontend 'flymake
         treesit-auto-install-grammar nil ; a question nobody answers
@@ -766,26 +766,31 @@
   "The core comes from a release directory, and a wrong checksum is refused."
   (let* ((release (file-name-as-directory (make-temp-file "fate-lsp-release" t)))
          (fate-lsp--directory (file-name-as-directory (make-temp-file "fate-lsp-package" t)))
-         (fate-lsp-server-url (concat "file://" (directory-file-name release)))
-         (fate-lsp-server-path nil)
-         (asset (expand-file-name (fate-lsp--server-asset)
-                                  (concat release "v" fate-lsp-server-version "/"))))
+         (fate-lsp-program-url (concat "file://" (directory-file-name release)))
+         (fate-lsp-program nil)
+         (asset (expand-file-name (fate-lsp--program-asset)
+                                  (concat release "v" fate-lsp-program-version "/"))))
     (make-directory (file-name-directory asset) t)
     (write-region "#!/bin/sh\n" nil asset nil 'silent)
     (write-region (concat (secure-hash 'sha256 "#!/bin/sh\n") "  x\n") nil (concat asset ".sha256") nil 'silent)
     ;; Nothing there yet, and nobody to ask in batch.
-    (should-error (fate-lsp--server-program) :type 'user-error)
-    (should (equal (fate-lsp-download-server) (fate-lsp--server-file)))
-    (should (file-executable-p (fate-lsp--server-file)))
-    (should (equal (fate-lsp--server-program) (fate-lsp--server-file)))
+    (should-error (fate-lsp--program) :type 'user-error)
+    ;; The names from before 0.4.0 are the same settings and command.
+    (let ((fate-lsp-server-path "/old/name"))
+      (should (equal (fate-lsp--program) "/old/name")))
+    (should (equal fate-lsp-server-url fate-lsp-program-url))
+    (should (eq (symbol-function 'fate-lsp-download-server) 'fate-lsp-download-program))
+    (should (equal (fate-lsp-download-program) (fate-lsp--program-file)))
+    (should (file-executable-p (fate-lsp--program-file)))
+    (should (equal (fate-lsp--program) (fate-lsp--program-file)))
     ;; A file that is not what the checksum names is not installed.
-    (delete-file (fate-lsp--server-file))
+    (delete-file (fate-lsp--program-file))
     (write-region "tampered" nil asset nil 'silent)
-    (should-error (fate-lsp-download-server))
-    (should-not (file-exists-p (fate-lsp--server-file)))
+    (should-error (fate-lsp-download-program))
+    (should-not (file-exists-p (fate-lsp--program-file)))
     ;; A path the user set wins, whatever is in the package.
-    (let ((fate-lsp-server-path "/somewhere/else"))
-      (should (equal (fate-lsp--server-program) "/somewhere/else")))))
+    (let ((fate-lsp-program "/somewhere/else"))
+      (should (equal (fate-lsp--program) "/somewhere/else")))))
 
 (ert-deftest fake-mode-has-a-keymap ()
   "The map the manual tells users to bind keys in exists and is the mode's."

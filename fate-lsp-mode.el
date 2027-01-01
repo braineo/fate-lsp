@@ -1,7 +1,7 @@
 ;;; fate-lsp-mode.el --- LSP client that never blocks typing  -*- lexical-binding: t -*-
 
 ;; Package-Requires: ((emacs "31.1") (posframe "1.4.0"))
-;; Version: 0.2.0
+;; Version: 0.4.0
 ;; SPDX-License-Identifier: GPL-3.0-or-later
 
 ;; This program is free software: you can redistribute it and/or modify it
@@ -44,17 +44,20 @@
 
 (defgroup fate-lsp nil "LSP client that never blocks typing." :group 'tools)
 
-(defcustom fate-lsp-server-path nil
+(define-obsolete-variable-alias 'fate-lsp-server-path 'fate-lsp-program "0.4.0")
+(defcustom fate-lsp-program nil
   "The fate-lsp core executable, or nil to find it.
-With nil, the prebuilt core of `fate-lsp-server-version' in the package
-directory is used (see `fate-lsp-download-server'), else a Cargo release
+With nil, the prebuilt core of `fate-lsp-program-version' in the package
+directory is used (see `fate-lsp-download-program'), else a Cargo release
 build there; when there is neither, you are asked whether to download."
   :type '(choice (const nil) file))
 
-(defconst fate-lsp-server-version "0.2.0"
+(define-obsolete-variable-alias 'fate-lsp-server-version 'fate-lsp-program-version "0.4.0")
+(defconst fate-lsp-program-version "0.4.0"
   "Release whose prebuilt core this Lisp talks to.")
 
-(defcustom fate-lsp-server-url "https://github.com/braineo/fate-lsp/releases/download"
+(define-obsolete-variable-alias 'fate-lsp-server-url 'fate-lsp-program-url "0.4.0")
+(defcustom fate-lsp-program-url "https://github.com/braineo/fate-lsp/releases/download"
   "Where the releases of the prebuilt core are."
   :type 'string)
 
@@ -242,7 +245,7 @@ the lists of calls are not for the panel.")
 
 ;;; The core program
 
-(defun fate-lsp--server-asset ()
+(defun fate-lsp--program-asset ()
   "Return the name of the prebuilt core for this system, as released."
   (let ((arch (pcase (car (split-string system-configuration "-"))
                 ("amd64" "x86_64") ("arm64" "aarch64") (arch arch)))
@@ -252,20 +255,20 @@ the lists of calls are not for the panel.")
                   system-configuration fate-lsp--directory))
     (format "fate-lsp-%s-%s" arch os)))
 
-(defun fate-lsp--server-file ()
+(defun fate-lsp--program-file ()
   "Return where the prebuilt core of this version is kept.
 The version is in the name, so that after an update of the package the
 core of the release before is not taken for the right one."
-  (expand-file-name (concat "fate-lsp-core-" fate-lsp-server-version) fate-lsp--directory))
+  (expand-file-name (concat "fate-lsp-core-" fate-lsp-program-version) fate-lsp--directory))
 
 ;;;###autoload
-(defun fate-lsp-download-server ()
-  "Download the prebuilt core of `fate-lsp-server-version' into the package.
+(defun fate-lsp-download-program ()
+  "Download the prebuilt core of `fate-lsp-program-version' into the package.
 It is checked against the checksum published with it.  Return its file."
   (interactive)
   (require 'url)
-  (let* ((url (format "%s/v%s/%s" fate-lsp-server-url fate-lsp-server-version (fate-lsp--server-asset)))
-         (file (fate-lsp--server-file))
+  (let* ((url (format "%s/v%s/%s" fate-lsp-program-url fate-lsp-program-version (fate-lsp--program-asset)))
+         (file (fate-lsp--program-file))
          (temp (make-temp-file "fate-lsp-core")))
     (unwind-protect
         (progn
@@ -286,21 +289,24 @@ It is checked against the checksum published with it.  Return its file."
       (when (file-exists-p temp) (delete-file temp)))
     file))
 
+;;;###autoload
+(define-obsolete-function-alias 'fate-lsp-download-server #'fate-lsp-download-program "0.4.0")
+
 (defvar fate-lsp--download-declined nil
   "Non-nil once the offer to download the core was turned down, to ask once.")
 
-(defun fate-lsp--server-program ()
+(defun fate-lsp--program ()
   "Return the core executable to start, offering to download it if missing."
-  (or fate-lsp-server-path
+  (or fate-lsp-program
       (seq-find #'file-executable-p
-                (list (fate-lsp--server-file)
+                (list (fate-lsp--program-file)
                       (expand-file-name "target/release/fate-lsp" fate-lsp--directory)))
       (if (and (not noninteractive)
                (not fate-lsp--download-declined)
                (or (yes-or-no-p "Download the prebuilt fate-lsp core? ")
                    (not (setq fate-lsp--download-declined t))))
-          (fate-lsp-download-server)
-        (user-error "No fate-lsp core: run M-x fate-lsp-download-server, or cargo build --release in %s"
+          (fate-lsp-download-program)
+        (user-error "No fate-lsp core: run M-x fate-lsp-download-program, or cargo build --release in %s"
                     fate-lsp--directory))))
 
 (defun fate-lsp--ensure ()
@@ -310,7 +316,7 @@ It is checked against the checksum published with it.  Return its file."
     (setq fate-lsp--process
           (make-process
            :name "fate-lsp" :noquery t :connection-type 'pipe :coding 'utf-8-unix
-           :command `(,(fate-lsp--server-program)
+           :command `(,(fate-lsp--program)
                       ,@(when fate-lsp-config-file
                           (list "--config" (expand-file-name fate-lsp-config-file)))
                       ;; Servers are only told we take snippets if we can expand them.

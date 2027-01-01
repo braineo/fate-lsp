@@ -10,7 +10,7 @@
 
 (require 'fate-lsp-mode)
 (require 'imenu)
-(setq fate-lsp-server-path (expand-file-name "target/release/fate-lsp")
+(setq fate-lsp-program (expand-file-name "target/release/fate-lsp")
       fate-lsp-diagnostics-frontend 'flymake)
 
 (defvar e2e-failures 0)

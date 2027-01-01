@@ -3,7 +3,7 @@
 (dolist (dir (split-string (or (getenv "LIVE_LOAD_PATH") "") ":" t)) (add-to-list 'load-path dir))
 (require 'fate-lsp-mode)
 (require 'server)
-(setq fate-lsp-server-path (expand-file-name "target/release/fate-lsp")
+(setq fate-lsp-program (expand-file-name "target/release/fate-lsp")
       fate-lsp-config-file (getenv "LIVE_CONFIG")
       confirm-kill-processes nil
       make-backup-files nil

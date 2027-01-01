@@ -356,7 +356,7 @@ def rust(work):
 
     # ---- names coloured by what the server says they are
     command("fate-lsp-semantic-tokens-mode")
-    wait("semantic tokens arrive with no key pressed", true("(live-in (and fate-lsp--tokens (> (length (plist-get fate-lsp--tokens :data)) 50)))"), 15)
+    wait("semantic tokens arrive with no key pressed", true("(live-in (and fate-lsp--tokens (> (length (cddar (plist-get fate-lsp--tokens :parts))) 50)))"), 15)
     goto("fn total(a", 0)
     wait("a parameter has the face of its kind", lambda: "font-lock-variable-name-face" in (ev("(live-in (ensure-list (get-text-property (1- (point)) 'face)))") or ""))
 

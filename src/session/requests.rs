@@ -84,6 +84,18 @@ fn is_cancellation(error: &Value) -> bool {
     matches!(error["code"].as_i64(), Some(-32802..=-32800))
 }
 
+impl Job {
+    pub(super) fn is_about(&self, kind: &str) -> bool {
+        self.kind == kind
+    }
+}
+
+/// The lines `args` ask the semantic tokens of; all of them without any.
+fn lines(args: &Value) -> (u32, u32) {
+    let line = |n: usize, all: u32| args["lines"][n].as_u64().map_or(all, Fit::fit);
+    (line(0, 0), line(1, u32::MAX))
+}
+
 impl Session {
     fn finish(&self, id: u64, value: Value) {
         self.send(ToEmacs::Result {
@@ -130,7 +142,7 @@ impl Session {
         kind: String,
         start: Option<Pos>,
         end: Option<Pos>,
-        args: Value,
+        mut args: Value,
     ) {
         self.cancel_jobs("superseded", |j| j.kind == kind && j.path == path);
         let Some(doc) = self.docs.get(&path) else {
@@ -202,11 +214,28 @@ impl Session {
         if prepare && providers[0].2["prepareProvider"] != true {
             return self.finish(id, Value::Null); // the server has no opinion: go ahead
         }
+        // Emacs asks for the lines it shows. A server that can gives no more
+        // than those; what one that cannot has said is kept for the next ones.
+        let mut some_lines = false;
+        if kind == "semantic-tokens"
+            && let (Some(first), Some(last)) = (start, end)
+        {
+            let (server, _, options) = &providers[0];
+            if let Some((from, version, tokens)) = &doc.tokens
+                && (from, *version) == (server, doc.version)
+            {
+                let tokens = digest::tokens_between(tokens, first.0, last.0);
+                return self.finish(id, digest::with_legend(tokens, &options["legend"]));
+            }
+            some_lines = options["range"] == true || options["range"].is_object();
+            args = json!({"lines": [first.0, last.0], "some": some_lines});
+        }
         let method = if prepare {
             "textDocument/prepareRename"
+        } else if some_lines {
+            "textDocument/semanticTokens/range"
         } else if kind == "semantic-tokens" {
-            // shortcut: the whole file each time, no deltas and no ranges;
-            // worth changing if files of many thousand lines feel slow.
+            // shortcut: no deltas: they made no answer come sooner.
             "textDocument/semanticTokens/full"
         } else {
             feat.method
@@ -218,6 +247,7 @@ impl Session {
             let range = json!({"start": at(start), "end": at(end.or(start))});
             let mut params = json!({"textDocument": {"uri": doc.uri.as_str()}});
             match kind.as_str() {
+                "semantic-tokens" if some_lines => params["range"] = range,
                 "document-symbol" | "semantic-tokens" => {}
                 "workspace-symbol" => {
                     params = json!({"query": args["query"].as_str().unwrap_or_default()});
@@ -512,7 +542,18 @@ impl Session {
                         .into_iter()
                         .find(|(id, _, _)| id == server)
                         .map_or(Value::Null, |(_, _, options)| options["legend"].clone());
-                    digest::semantic_tokens(doc, result, &legend, *utf8)
+                    let tokens = digest::semantic_tokens(doc, result, *utf8);
+                    let (first, last) = lines(&job.args);
+                    let shown = digest::tokens_between(&tokens, first, last);
+                    let value = digest::with_legend(shown, &legend);
+                    // Nothing at all is what a server still loading says.
+                    if job.args["some"] == false && !tokens.is_empty() {
+                        let (server, version) = (*server, doc.version);
+                        if let Some(doc) = self.docs.get_mut(&job.path) {
+                            doc.tokens = Some((server, version, tokens));
+                        }
+                    }
+                    return self.finish(id, value);
                 }
                 _ => Value::Null,
             },

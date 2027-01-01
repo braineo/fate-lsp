@@ -3,7 +3,7 @@
 //! only ever talk to it through `Event`.
 
 use crate::digest::Fit;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::path::Path;
 use std::time::Duration;
@@ -34,7 +34,10 @@ pub enum Event {
 
 /// How long noisy server output is collected before one update reaches Emacs.
 const DIAGNOSTICS_DELAY: Duration = Duration::from_millis(150);
-const PROGRESS_DELAY: Duration = Duration::from_millis(250);
+/// Between two messages about the diagnostics of one file.
+const DIAGNOSTICS_INTERVAL: Duration = Duration::from_millis(500);
+const MESSAGE_DELAY: Duration = Duration::from_millis(250);
+const PROGRESS_DELAY: Duration = Duration::from_millis(500);
 /// Quiet time after the last edit before servers are asked for diagnostics.
 const PULL_DELAY: Duration = Duration::from_millis(200);
 /// File changes are collected this long, so a branch switch is one notification.
@@ -120,6 +123,11 @@ pub struct Session {
     reported: std::collections::HashSet<String>,
     /// Coalescing outbox: one pending message per key, newest wins.
     outbox: HashMap<String, (Instant, ToEmacs)>,
+    /// Files whose diagnostics changed, and when Emacs is told.
+    diagnostics_due: HashMap<String, Instant>,
+    /// What each server at work is doing, and what Emacs knows of it.
+    progress: BTreeMap<usize, String>,
+    sent_progress: Vec<(String, String)>,
     /// Documents due a textDocument/diagnostic pull, and when.
     pulls: HashMap<String, Instant>,
     /// Pushed diagnostics of files that are not open, by server and URI. A
@@ -156,6 +164,9 @@ impl Session {
             round: None,
             reported: HashSet::default(),
             outbox: HashMap::new(),
+            diagnostics_due: HashMap::new(),
+            progress: BTreeMap::new(),
+            sent_progress: vec![],
             pulls: HashMap::new(),
             parked: HashMap::new(),
             jobs: vec![],
@@ -177,6 +188,7 @@ impl Session {
                 .values()
                 .map(|(at, _)| *at)
                 .chain(self.pulls.values().copied())
+                .chain(self.diagnostics_due.values().copied())
                 .chain(self.files_due)
                 .min();
             tokio::select! {
@@ -222,7 +234,17 @@ impl Session {
 
     fn handle(&mut self, event: Event) {
         match event {
-            Event::Emacs(FromEmacs::Open { path, text, pins }) => self.open(path, text, pins),
+            Event::Emacs(FromEmacs::Open {
+                path,
+                text,
+                pins,
+                hold,
+            }) => {
+                self.open(path.clone(), text, pins);
+                if let Some(doc) = self.docs.get_mut(&path) {
+                    doc.hold = Duration::from_millis(hold);
+                }
+            }
             Event::Emacs(FromEmacs::SettingsChanged) => self.settings_changed(),
             Event::Emacs(FromEmacs::Change {
                 path,
@@ -324,7 +346,23 @@ impl Session {
             .collect();
         for key in due {
             let (_, message) = self.outbox.remove(&key).expect("key just listed");
+            if let ToEmacs::Progress { servers } = &message {
+                if *servers == self.sent_progress {
+                    continue;
+                }
+                self.sent_progress.clone_from(servers);
+            }
             self.send(message);
+        }
+        let due: Vec<String> = self
+            .diagnostics_due
+            .iter()
+            .filter(|(_, at)| **at <= now)
+            .map(|(path, _)| path.clone())
+            .collect();
+        for path in due {
+            self.diagnostics_due.remove(&path);
+            self.send_diagnostics(&path, now);
         }
         if self.files_due.is_some_and(|at| at <= now) {
             self.files_due = None;
@@ -443,7 +481,11 @@ impl Session {
             diagnostics: HashMap::new(),
             raw_diagnostics: HashMap::new(),
             pulling: HashMap::new(),
-            sent_diagnostics: vec![],
+            sent_diagnostics: HashMap::new(),
+            sent_at: None,
+            edited_at: None,
+            hold: Duration::ZERO,
+            tokens: None,
         };
         // Say it once per server, not on every file; the report keeps the reason.
         for (name, reason) in &doc.unavailable {
@@ -498,6 +540,12 @@ impl Session {
             .collect();
         doc.apply(start, end, text);
         doc.version = version;
+        // Nobody sees them while this goes on: Emacs is not woken to read them.
+        let now = Instant::now();
+        doc.edited_at = Some(now);
+        if let Some(at) = self.diagnostics_due.get_mut(path) {
+            *at = (*at).max(now + doc.hold);
+        }
         if let Some(round) = &mut self.round {
             round.edited(path, start, end, text);
         }
@@ -539,7 +587,7 @@ impl Session {
             self.end_round();
         }
         self.cancel_jobs("the buffer was closed", |j| j.path == path);
-        self.outbox.remove(&format!("diagnostics:{path}"));
+        self.diagnostics_due.remove(path);
         self.pulls.remove(path);
     }
 
@@ -1016,7 +1064,7 @@ impl Session {
             // of date, and not every server says so.
             return self.schedule(
                 "refresh:inlay-hint".into(),
-                PROGRESS_DELAY,
+                MESSAGE_DELAY,
                 ToEmacs::Refresh { kind: "inlay-hint" },
             );
         }
@@ -1068,11 +1116,18 @@ impl Session {
         if method.starts_with("client/") || method == "workspace/diagnostic/refresh" {
             self.push_buffers_of(id);
         }
+        if method == "workspace/semanticTokens/refresh" {
+            for doc in self.docs.values_mut() {
+                doc.tokens = None;
+            }
+            // An answer on its way may be from before.
+            self.cancel_jobs("superseded", |j| j.is_about("semantic-tokens"));
+        }
         match method {
             // Emacs asks again for whatever it draws from servers' answers.
             "workspace/inlayHint/refresh" | "workspace/semanticTokens/refresh" => self.schedule(
                 "refresh:inlay-hint".into(),
-                PROGRESS_DELAY,
+                MESSAGE_DELAY,
                 ToEmacs::Refresh { kind: "inlay-hint" },
             ),
             "window/showMessageRequest" => {
@@ -1101,12 +1156,11 @@ impl Session {
                     }
                     text.trim().to_string()
                 });
-                let name = self.servers[id].name.clone();
-                self.schedule(
-                    format!("progress:{id}"),
-                    PROGRESS_DELAY,
-                    ToEmacs::Progress { server: name, text },
-                );
+                match text {
+                    Some(text) => self.progress.insert(id, text),
+                    None => self.progress.remove(&id),
+                };
+                self.schedule_progress();
             }
             "window/logMessage" => {
                 let line = params["message"].as_str().unwrap_or_default().to_string();
@@ -1121,7 +1175,7 @@ impl Session {
                 let level = params["type"].as_u64().unwrap_or(3).fit();
                 self.schedule(
                     format!("message:{id}"),
-                    PROGRESS_DELAY,
+                    MESSAGE_DELAY,
                     ToEmacs::Message { level, text },
                 );
             }
@@ -1244,31 +1298,59 @@ impl Session {
     }
 
     fn schedule_diagnostics(&mut self, path: &str) {
+        let Some(doc) = self.docs.get(path) else {
+            return;
+        };
+        let at = [
+            Some(Instant::now() + DIAGNOSTICS_DELAY),
+            doc.edited_at.map(|at| at + doc.hold),
+            doc.sent_at.map(|at| at + DIAGNOSTICS_INTERVAL),
+        ];
+        let at = at.into_iter().flatten().max().expect("the first is there");
+        self.diagnostics_due.entry(path.to_string()).or_insert(at);
+    }
+
+    /// Tell Emacs the diagnostics of the servers that have others than it knows.
+    fn send_diagnostics(&mut self, path: &str, now: Instant) {
         let Some(doc) = self.docs.get_mut(path) else {
             return;
         };
-        let mut items: Vec<Diag> = doc
-            .servers
-            .iter()
-            .flat_map(|id| [(*id, false), (*id, true)])
-            .filter_map(|key| doc.diagnostics.get(&key))
-            .flatten()
-            .cloned()
-            .collect();
-        items.sort_by_key(|d| (d.start, d.sev));
-        let key = format!("diagnostics:{path}");
-        if items == doc.sent_diagnostics {
-            return; // Emacs shows them, or the message that says so is queued
+        let mut changed = vec![];
+        for id in &doc.servers {
+            let items: Vec<Diag> = [false, true]
+                .iter()
+                .filter_map(|pulled| doc.diagnostics.get(&(*id, *pulled)))
+                .flatten()
+                .cloned()
+                .collect();
+            if items != *doc.sent_diagnostics.entry(*id).or_default() {
+                doc.sent_diagnostics.insert(*id, items.clone());
+                changed.push((self.servers[*id].name.clone(), items));
+            }
         }
-        // `sent_diagnostics` is updated here, not at flush: the queued message
-        // can only be replaced by a newer one, never lost.
-        doc.sent_diagnostics.clone_from(&items);
+        if changed.is_empty() {
+            return;
+        }
+        doc.sent_at = Some(now);
         let message = ToEmacs::Diagnostics {
             path: path.to_string(),
             version: doc.version,
-            items,
+            changed,
         };
-        self.schedule(key, DIAGNOSTICS_DELAY, message);
+        self.send(message);
+    }
+
+    fn schedule_progress(&mut self) {
+        let servers = self
+            .progress
+            .iter()
+            .map(|(id, text)| (self.servers[*id].name.clone(), text.clone()))
+            .collect();
+        self.schedule(
+            "progress".into(),
+            PROGRESS_DELAY,
+            ToEmacs::Progress { servers },
+        );
     }
 
     fn server_exit(&mut self, id: usize) {
@@ -1295,12 +1377,15 @@ impl Session {
                 doc.raw_diagnostics.remove(&(id, pulled));
             }
             doc.pulling.remove(&id);
+            doc.tokens = None;
             self.schedule_diagnostics(path);
         }
         self.parked.retain(|(server, _), _| *server != id);
         self.jobs_lost_server(id);
         self.actions.retain(|(server, _)| *server != id);
-        self.outbox.remove(&format!("progress:{id}"));
+        if self.progress.remove(&id).is_some() {
+            self.schedule_progress();
+        }
         let (name, root, config, restarts, mut crashes) = {
             let s = &mut self.servers[id];
             (
@@ -1313,10 +1398,6 @@ impl Session {
         };
         crashes.push(std::time::Instant::now());
         crashes.retain(|at| at.elapsed() < CRASH_WINDOW);
-        self.send(ToEmacs::Progress {
-            server: name.clone(),
-            text: None,
-        });
         // A server that died during startup would only die again.
         if was_ready && crashes.len() <= MAX_CRASHES && !paths.is_empty() {
             match Server::spawn(id, &name, root, config, self.events.clone()) {

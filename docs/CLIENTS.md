@@ -61,8 +61,9 @@ only translates JSON outside Emacs.
 - lsp-mode's hover popup and peek are in the separate package lsp-ui; its
   call and type hierarchies are in lsp-treemacs; folding needs lsp-origami.
   lsp-proxy shows hover in a buffer on request.
-- fate-lsp's semantic highlighting asks for the whole file each time;
-  VS Code, lsp-mode and Eglot also use deltas.
+- fate-lsp's semantic highlighting asks for the lines in view where the
+  server can give them, and for the whole file otherwise; VS Code, lsp-mode
+  and Eglot also use deltas.
 
 ## Changing code
 

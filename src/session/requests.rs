@@ -5,7 +5,6 @@
 //! `result` once all of them have responded. Editing the buffer cancels the
 //! requests made for the old text.
 
-use std::collections::HashMap;
 use std::mem::{Discriminant, discriminant};
 use std::time::Duration;
 
@@ -15,7 +14,6 @@ use tokio::time::Instant;
 
 use super::Session;
 use super::language_features::{self as features, Recipient, Request};
-use crate::caps::feature;
 use crate::digest::{self, Response, Texts};
 use crate::server::Pending;
 use crate::wire::{Pos, ToEmacs};
@@ -38,19 +36,6 @@ pub(super) struct PendingRequest {
     tried: u32,
     /// One entry per server that has responded.
     responses: Vec<(usize, Result<Value, String>)>,
-}
-
-/// An edit Emacs has been asked to apply, and what happens once it answers.
-pub(super) enum Apply {
-    /// The server asked with workspace/applyEdit and wants to know the outcome.
-    ServerRequest { server: usize, request: Value },
-    /// A code action's edit; its command, if any, runs afterwards.
-    Action {
-        id: u64,
-        path: String,
-        server: usize,
-        command: Value,
-    },
 }
 
 /// How long to wait before retrying a request a busy server refused, and how often.
@@ -82,7 +67,7 @@ impl PendingRequest {
 }
 
 impl Session {
-    fn finish(&self, id: u64, value: Value) {
+    pub(super) fn finish(&self, id: u64, value: Value) {
         self.send(ToEmacs::Result {
             id,
             error: None,
@@ -90,7 +75,7 @@ impl Session {
         });
     }
 
-    fn fail(&self, id: u64, error: impl Into<String>) {
+    pub(super) fn fail(&self, id: u64, error: impl Into<String>) {
         self.send(ToEmacs::Result {
             id,
             error: Some(error.into()),
@@ -234,52 +219,6 @@ impl Session {
         self.send_request(params);
     }
 
-    /// The server that formats `path`, out of `candidates`, which are not
-    /// empty. `chosen` is the one Emacs is configured with, if any; with
-    /// `choose` the choice is offered even so. `Err(Ok(..))` asks Emacs to let
-    /// the user choose; `Err(Err(..))` says why nobody will format.
-    pub(super) fn formatter(
-        &mut self,
-        path: &str,
-        language: &str,
-        candidates: &[usize],
-        chosen: Option<&str>,
-        choose: bool,
-    ) -> Result<usize, Result<Value, String>> {
-        let names: Vec<&str> = candidates
-            .iter()
-            .map(|id| self.servers[*id].name.as_str())
-            .collect();
-        let choice = Err(Ok(
-            json!({"choose": {"options": names, "current": chosen, "language": language}}),
-        ));
-        if choose {
-            return choice;
-        }
-        if let Some(name) = chosen {
-            let found = candidates.iter().find(|id| self.servers[**id].name == name);
-            return found.copied().ok_or_else(|| Err(format!("the formatter is set to \"{name}\", which does not offer formatting here; the servers that do: {}", names.join(", "))));
-        }
-        // VS Code's own setting, for projects that are already set up for it.
-        // One that names something else (Prettier is not a language server) is ignored.
-        let tree = self.settings_tree(candidates[0], Some(path));
-        let block = &tree[format!("[{language}]")]["editor"]["defaultFormatter"];
-        if let Some(extension) = block
-            .as_str()
-            .or(tree["editor"]["defaultFormatter"].as_str())
-            && let Some(id) = candidates
-                .iter()
-                .find(|id| self.servers[**id].config.vscode_extension.as_deref() == Some(extension))
-        {
-            return Ok(*id);
-        }
-        if candidates.len() == 1 {
-            Ok(candidates[0])
-        } else {
-            choice
-        }
-    }
-
     /// Send the request last added to `requests` to these servers.
     fn send_request(&mut self, params: Vec<(usize, Value)>) {
         let pending = self.requests.last_mut().expect("just added");
@@ -296,7 +235,7 @@ impl Session {
     }
 
     /// Go on with a request to `server`, about something it gave.
-    fn send_to(
+    pub(super) fn send_to(
         &mut self,
         server: usize,
         id: u64,
@@ -378,7 +317,7 @@ impl Session {
         }
     }
 
-    fn finish_if_answered(&mut self, id: u64) {
+    pub(super) fn finish_if_answered(&mut self, id: u64) {
         let Some(index) = self
             .requests
             .iter()
@@ -534,240 +473,4 @@ impl Session {
         }
         value
     }
-
-    fn list_actions(&mut self, responses: Vec<Response>, peek: bool) -> Value {
-        let actions: Vec<(usize, Value)> = responses
-            .into_iter()
-            .flat_map(|r| {
-                let items = match r.result {
-                    Value::Array(items) => items,
-                    _ => vec![],
-                };
-                items.into_iter().map(move |action| (r.server, action))
-            })
-            .filter(|(_, action)| action["disabled"].is_null())
-            .collect();
-        let listed = actions
-            .iter()
-            .enumerate()
-            .map(|(index, (server, a))| json!({"index": index, "title": a["title"], "kind": a["kind"], "preferred": a["isPreferred"] == true, "server": self.servers[*server].name}))
-            .collect();
-        // A look (the hint that a fix exists) must not replace the
-        // actions the user is choosing from: they are run by index.
-        if !peek {
-            self.actions = actions;
-        }
-        listed
-    }
-
-    // ---- completion resolve
-
-    fn resolve_completion(&mut self, id: u64, path: String, label: String) {
-        let candidate = self
-            .round
-            .as_ref()
-            .filter(|r| r.path == path)
-            .and_then(|r| {
-                r.candidates
-                    .iter()
-                    .filter(|c| c.item.label == label)
-                    .min_by(|a, b| a.sort.cmp(&b.sort))
-            });
-        let Some(candidate) = candidate else {
-            return self.fail(id, "no such completion candidate");
-        };
-        let (server, item) = (candidate.server, candidate.raw.clone());
-        let resolves = self.servers[server]
-            .caps
-            .provides(feature(crate::caps::COMPLETION), "", "")
-            .is_some_and(|(_, o)| o["resolveProvider"] == true);
-        let params = if resolves && self.servers[server].state == crate::server::State::Ready {
-            vec![item.clone()]
-        } else {
-            vec![]
-        };
-        let request = Request::CompletionItemResolve {
-            label,
-            server,
-            item,
-        };
-        self.send_to(server, id, request, path, params);
-        self.finish_if_answered(id); // with what is known, if nobody was asked
-    }
-
-    // ---- code actions: resolve, then edit, then command
-
-    fn execute_action(&mut self, id: u64, path: String, index: usize) {
-        let Some((server, action)) = self.actions.get(index).cloned() else {
-            return self.fail(id, "no such code action");
-        };
-        let lazy = action["edit"].is_null() && !action["command"].is_string();
-        let resolves = self.servers[server]
-            .caps
-            .provides(feature("code-action"), "", "")
-            .is_some_and(|(_, o)| o["resolveProvider"] == true);
-        if lazy && resolves {
-            let params = vec![action.clone()];
-            let request = Request::CodeActionResolve {
-                index,
-                server,
-                action,
-            };
-            self.send_to(server, id, request, path, params);
-        } else {
-            self.apply_action(id, path, server, &action);
-        }
-    }
-
-    fn apply_action(&mut self, id: u64, path: String, server: usize, action: &Value) {
-        // A bare Command has its name in "command"; a CodeAction has an object there.
-        let command = if action["command"].is_string() {
-            action.clone()
-        } else {
-            action["command"].clone()
-        };
-        let edit = &action["edit"];
-        if edit.is_null() {
-            return self.run_command(id, path, server, &command);
-        }
-        let mut texts = Texts::new(&self.docs);
-        if let Err(problem) = texts.check_current(edit) {
-            return self.fail(id, problem);
-        }
-        let converted = digest::workspace_edit(&mut texts, edit, self.servers[server].utf8);
-        self.next_apply += 1;
-        self.applies.insert(
-            self.next_apply,
-            Apply::Action {
-                id,
-                path,
-                server,
-                command,
-            },
-        );
-        self.send(ToEmacs::ApplyEdit {
-            id: self.next_apply,
-            label: action["title"]
-                .as_str()
-                .unwrap_or("code action")
-                .to_string(),
-            edit: converted,
-        });
-    }
-
-    /// A command from the buffer's list, run by the user.
-    fn run_user_command(&mut self, id: u64, path: String, name: String, start: Option<Pos>) {
-        use crate::config::Arguments;
-        let doc = &self.docs[&path];
-        let Some(info) = self.commands(doc).into_iter().find(|c| c.id == name) else {
-            return self.fail(id, format!("no server offers the command `{name}` here"));
-        };
-        let Some(server) = doc
-            .servers
-            .iter()
-            .copied()
-            .find(|s| self.servers[*s].name == info.server)
-        else {
-            return;
-        };
-        // An adapter's command is a request of the server's own.
-        let (line, character) = doc.to_lsp(start.unwrap_or((0, 0)), self.servers[server].utf8);
-        let target = crate::adapter::Target {
-            uri: doc.uri.as_str(),
-            start: json!({"line": line, "character": character}),
-        };
-        if let Some((method, params)) = self.servers[server].adapter.run(&name, &target) {
-            let request = Request::Custom {
-                method,
-                server,
-                command: name,
-            };
-            return self.send_to(server, id, request, path, vec![params]);
-        }
-        let shape = self.servers[server]
-            .config
-            .commands
-            .get(&name)
-            .map_or_default(|c| c.arguments);
-        let arguments = match shape {
-            Arguments::None => json!([]),
-            Arguments::Uri => json!([doc.uri.as_str()]),
-            Arguments::Path => json!([doc.path]),
-            Arguments::Document => json!([{"uri": doc.uri.as_str(), "version": doc.version}]),
-            Arguments::TextDocument => json!([{"textDocument": {"uri": doc.uri.as_str()}}]),
-        };
-        // Run by the user, so text it answers with is for the user to read.
-        let params = json!({"command": name, "arguments": arguments});
-        let request = Request::ExecuteCommand {
-            command: name,
-            title: Some(info.title),
-        };
-        self.send_to(server, id, request, path, vec![params]);
-    }
-
-    fn run_command(&mut self, id: u64, path: String, server: usize, command: &Value) {
-        if command.is_null() {
-            return self.finish(id, json!(true));
-        }
-        let params = json!({"command": command["command"], "arguments": command["arguments"]});
-        let request = Request::ExecuteCommand {
-            command: command["command"].as_str().unwrap_or_default().into(),
-            title: None,
-        };
-        self.send_to(server, id, request, path, vec![params]);
-    }
-
-    // ---- workspace edits
-
-    /// workspace/applyEdit: the answer goes back once Emacs has tried.
-    pub(super) fn server_apply_edit(&mut self, server: usize, request: &Value, params: &Value) {
-        if Texts::new(&self.docs)
-            .check_current(&params["edit"])
-            .is_err()
-        {
-            return self.servers[server].respond(
-                request,
-                Ok(json!({"applied": false, "failureReason": "document changed"})),
-            );
-        }
-        let edit = digest::workspace_edit(
-            &mut Texts::new(&self.docs),
-            &params["edit"],
-            self.servers[server].utf8,
-        );
-        self.next_apply += 1;
-        self.applies.insert(
-            self.next_apply,
-            Apply::ServerRequest {
-                server,
-                request: request.clone(),
-            },
-        );
-        self.send(ToEmacs::ApplyEdit {
-            id: self.next_apply,
-            label: params["label"]
-                .as_str()
-                .unwrap_or(&self.servers[server].name)
-                .to_string(),
-            edit,
-        });
-    }
-
-    pub(super) fn applied(&mut self, apply: u64, ok: bool) {
-        match self.applies.remove(&apply) {
-            Some(Apply::ServerRequest { server, request }) => {
-                self.servers[server].respond(&request, Ok(json!({"applied": ok})));
-            }
-            Some(Apply::Action { id, .. }) if !ok => self.fail(id, "the edit could not be applied"),
-            Some(Apply::Action {
-                id,
-                path,
-                server,
-                command,
-            }) => self.run_command(id, path, server, &command),
-            None => {}
-        }
-    }
 }
-
-pub(super) type Applies = HashMap<u64, Apply>;

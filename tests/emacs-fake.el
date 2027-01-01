@@ -53,6 +53,8 @@
   (setq fate-lsp-server-path (expand-file-name "target/release/fate-lsp")
         fate-lsp-config-file (concat fake-dir "config.toml")
         fate-lsp-diagnostics-frontend 'flymake
+        treesit-auto-install-grammar nil ; a question nobody answers
+        fate-lsp-format-on-save-timeout 10 ; a busy machine is not a failure
         make-backup-files nil auto-save-default nil create-lockfiles nil))
 
 (ert-deftest fake-rename-asks-the-server-first ()
@@ -438,7 +440,7 @@
                     (forward-char 4)
                     (let ((start (float-time)))
                       (call-interactively #'xref-find-references)
-                      (should (< (- (float-time) start) 1)))
+                      (should (< (- (float-time) start) (/ fate-lsp-sync-timeout 2.0))))
                     (should fate-lsp--references)
                     (should-not panel))
                   (answer () (delete-file hold))

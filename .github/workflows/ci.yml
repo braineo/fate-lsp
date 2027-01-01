@@ -33,10 +33,35 @@ jobs:
       - name: Test
         run: cargo test --release
 
-      # The core against the fake server. The Emacs suites and the live
-      # sessions need Emacs and real servers; run them with `make test`.
+      # The core against the fake server. The live sessions need a display and
+      # real servers; run them by hand with tests/live.py.
       - name: Core tests
         run: python3 -m unittest tests/core_test.py
 
       - name: Typos
         uses: crate-ci/typos@master
+
+  # Emacs against the core and the fake server.
+  emacs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@nightly
+
+      - uses: Swatinem/rust-cache@v2
+
+      # The version fate-lsp-mode.el asks for in Package-Requires.
+      - uses: purcell/setup-emacs@v8.0
+        with:
+          version: '31.1'
+
+      - name: Build
+        run: cargo build --release
+
+      - name: File operations
+        run: emacs -Q --batch -L . -l tests/file-ops.el
+
+      - name: Emacs client
+        run: emacs -Q --batch -L . -l tests/emacs-fake.el

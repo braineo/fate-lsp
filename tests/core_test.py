@@ -296,44 +296,6 @@ class Core(unittest.TestCase):
         # line, start, end, type, modifiers: "żółw" is seven bytes.
         self.assertEqual(tokens["data"], [0, 4, 11, 0, 2, 1, 0, 5, 1, 1, 1, 6, 13, 0, 0])
 
-    def test_semantic_tokens_ask_only_for_what_changed(self):
-        full, delta, wrong = "textDocument/semanticTokens/full", "textDocument/semanticTokens/full/delta", self.log + ".tokens"
-        fixed = [0, 4, 11, 0, 2, 1, 0, 5, 1, 1, 1, 6, 13, 0, 0]
-        asked = lambda: (len(self.logged(full)), len(self.logged(delta, timeout=0)))
-        tokens = lambda: self.ask("semantic-tokens")["value"]["data"]
-        self.assertEqual((tokens(), asked()), (fixed, (1, 0)))
-        # Nothing changed, something came, came before it, and went.
-        self.assertEqual((tokens(), asked()), (fixed, (1, 1)))
-        self.change([2, 0], [2, 0], "fn a\n\nfn b\n")
-        self.assertEqual((tokens(), asked()), (fixed + [2, 0, 2, 1, 0, 4, 0, 2, 1, 0], (1, 2)))
-        self.change([2, 0], [2, 0], "fn c\n")
-        self.assertEqual((tokens(), asked()), (fixed + [2, 0, 2, 1, 0, 3, 0, 2, 1, 0, 5, 0, 2, 1, 0], (1, 3)))
-        self.change([2, 0], [4, 0], "")
-        self.assertEqual((tokens(), asked()), (fixed + [3, 0, 2, 1, 0], (1, 4)))
-        ids = [m["params"]["previousResultId"] for m in self.logged(delta)]
-        self.assertEqual(len(set(ids)), 4, "each asks about the answer before it")
-        # Edits that do not fit, or an error: all of them again, and deltas after that.
-        for n, problem in enumerate(("edits", "error")):
-            write(wrong, problem)
-            self.assertEqual((tokens(), asked()), (fixed + [3, 0, 2, 1, 0], (2 + n, 5 + 2 * n)))
-            os.remove(wrong)
-            self.assertEqual((tokens(), asked()), (fixed + [3, 0, 2, 1, 0], (2 + n, 6 + 2 * n)))
-        # A file opened again starts again.
-        self.send(m="close", path=self.path)
-        self.open(self.path, TEXT)
-        self.assertEqual((tokens(), asked()), (fixed, (4, 8)))
-
-    def test_semantic_tokens_of_a_server_without_deltas(self):
-        file = os.path.join(self.dir, "a.adp")
-        write(file, TEXT)
-        self.send(m="open", path=file, text=TEXT)
-        self.assertTrue(self.wait(lambda m: m["m"] == "buffer" and m["path"] == file and [s["state"] for s in m["servers"]][:2] == ["ready"] * 2))
-        self.path, self.version = file, 0
-        for _ in range(2):
-            self.assertEqual(len(self.ask("semantic-tokens")["value"]["data"]), 15)
-        self.assertEqual(len(self.logged("textDocument/semanticTokens/full", "lint")), 2)
-        self.assertEqual(self.logged("textDocument/semanticTokens/full/delta", timeout=0), [])
-
     def test_registration_for_a_glob(self):
         self.assertEqual(self.ask("implementation", [0, 4]).get("error"), "no server provides implementation here")
         special = os.path.join(self.dir, "special/b.fake")

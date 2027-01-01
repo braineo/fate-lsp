@@ -61,10 +61,8 @@ only translates JSON outside Emacs.
 - lsp-mode's hover popup and peek are in the separate package lsp-ui; its
   call and type hierarchies are in lsp-treemacs; folding needs lsp-origami.
   lsp-proxy shows hover in a buffer on request.
-- fate-lsp, VS Code, lsp-mode and Eglot ask what changed in the semantic
-  tokens when the server can say. typescript-language-server cannot, and
-  rust-analyzer 1.100.1 sends all of them after an edit to a client with
-  `refreshSupport`; clangd 22 sends only the changes.
+- fate-lsp's semantic highlighting asks for the whole file each time;
+  VS Code, lsp-mode and Eglot also use deltas.
 
 ## Changing code
 

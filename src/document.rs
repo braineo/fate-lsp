@@ -29,9 +29,6 @@ pub struct Document {
     /// textDocument/diagnostic requests in flight: server -> request id.
     pub pulling: HashMap<usize, i64>,
     pub sent_diagnostics: Vec<Diag>,
-    /// The last semantic tokens of each server that can say what changed
-    /// since: their result id, and the numbers as the server sent them.
-    pub tokens: HashMap<usize, (String, Vec<u32>)>,
 }
 
 /// Whether `c` is part of an identifier.
@@ -140,7 +137,6 @@ mod tests {
             raw_diagnostics: HashMap::new(),
             pulling: HashMap::new(),
             sent_diagnostics: vec![],
-            tokens: HashMap::new(),
         }
     }
 

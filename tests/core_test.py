@@ -393,6 +393,31 @@ class Core(unittest.TestCase):
         self.change([2, 0], [2, 0], "b")
         self.assertIsNone(self.diagnostics(timeout=0.9))
 
+    def test_many_diagnostics_are_sent_in_parts_from_the_one_in_view(self):
+        write(self.log + ".quiet", "two")
+        self.open(self.path, "MANY 2000\n" + "a\n" * 4000)
+        self.send(m="view", path=self.path, line=1800)
+        self.change([1, 0], [1, 0], "b")  # the line of an edit is in view
+        self.send(m="view", path=self.path, line=1800)
+
+        def part(timeout=3):
+            found = self.wait(lambda m: m["m"] == "diagnostics" and m["path"] == self.path, timeout)
+            return found and (found["lines"], [d["start"][0] for _, items in found["changed"] for d in items])
+        parts = [part() for _ in range(3)]
+        self.assertIsNone(part(timeout=0.8))
+        self.assertTrue(parts[0][0][0] <= 1800 < parts[0][0][1], parts[0][0])
+        ends = sorted(lines for lines, _ in parts)
+        self.assertEqual([a[1] for a in ends[:-1]], [b[0] for b in ends[1:]], "no line is left out")
+        self.assertEqual(sorted(n for _, found in parts for n in found), [1 + 2 * n for n in range(2000)])
+        for (first, end), found in parts:
+            self.assertTrue(all(first <= n < end for n in found) and len(found) <= 900)
+        # A line more: what is below has moved, what is above has not.
+        self.change([3000, 0], [3000, 0], "x\n")
+        first = part()
+        self.assertGreater(first[0][1], 3000)
+        rest = [p for p in iter(lambda: part(timeout=0.8), None)]
+        self.assertTrue(all(lines[1] > 3000 for lines, _ in rest), rest and rest[0][0])
+
     def test_progress_of_all_servers_is_one_message(self):
         del self.inbox[:]
         self.change([2, 0], [2, 0], "WORK ")

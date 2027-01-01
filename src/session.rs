@@ -37,6 +37,8 @@ pub enum Event {
 const DIAGNOSTICS_DELAY: Duration = Duration::from_millis(150);
 /// Between two messages about the diagnostics of one file.
 const DIAGNOSTICS_INTERVAL: Duration = Duration::from_millis(500);
+/// Between two parts of them, when they are too many for one message.
+const DIAGNOSTICS_PART_INTERVAL: Duration = Duration::from_millis(100);
 const MESSAGE_DELAY: Duration = Duration::from_millis(250);
 const PROGRESS_DELAY: Duration = Duration::from_millis(500);
 /// Quiet time after the last edit before servers are asked for diagnostics.
@@ -245,6 +247,11 @@ impl Session {
                 self.open(path.clone(), text, pins);
                 if let Some(doc) = self.docs.get_mut(&path) {
                     doc.hold = Duration::from_millis(hold);
+                }
+            }
+            Event::Emacs(FromEmacs::View { path, line }) => {
+                if let Some(doc) = self.docs.get_mut(&path) {
+                    doc.view = line;
                 }
             }
             Event::Emacs(FromEmacs::SettingsChanged) => self.settings_changed(),
@@ -486,6 +493,10 @@ impl Session {
             pulling: HashMap::new(),
             sent_diagnostics: HashMap::new(),
             sent_at: None,
+            parts: std::collections::VecDeque::new(),
+            // What Emacs shows from before this was opened is not known.
+            moved: Some(0),
+            view: 0,
             edited_at: None,
             hold: Duration::ZERO,
             tokens: None,
@@ -546,6 +557,11 @@ impl Session {
         // Nobody sees them while this goes on: Emacs is not woken to read them.
         let now = Instant::now();
         doc.edited_at = Some(now);
+        doc.view = start.0;
+        // Parts planned before would be cut by lines that are others now.
+        if start.0 != end.0 || text.contains('\n') {
+            doc.moved_from(start.0);
+        }
         if let Some(at) = self.diagnostics_due.get_mut(path) {
             *at = (*at).max(now + doc.hold);
         }
@@ -1318,28 +1334,27 @@ impl Session {
         let Some(doc) = self.docs.get_mut(path) else {
             return;
         };
-        let mut changed = vec![];
-        for id in &doc.servers {
-            let items: Vec<Diag> = [false, true]
-                .iter()
-                .filter_map(|pulled| doc.diagnostics.get(&(*id, *pulled)))
-                .flatten()
-                .cloned()
-                .collect();
-            if items != *doc.sent_diagnostics.entry(*id).or_default() {
-                doc.sent_diagnostics.insert(*id, items.clone());
-                changed.push((self.servers[*id].name.clone(), items));
-            }
-        }
-        if changed.is_empty() {
+        let Some((lines, changed)) = doc.next_part(now) else {
             return;
-        }
-        doc.sent_at = Some(now);
+        };
         let message = ToEmacs::Diagnostics {
             path: path.to_string(),
             version: doc.version,
-            changed,
+            lines: (lines != (0, u32::MAX)).then_some(lines),
+            changed: changed
+                .into_iter()
+                .map(|(id, items)| (self.servers[id].name.clone(), items))
+                .collect(),
         };
+        // The rest of the round, or what came while it was sent.
+        let next = now + DIAGNOSTICS_PART_INTERVAL;
+        if !doc.parts.is_empty() {
+            self.diagnostics_due.insert(path.to_string(), next);
+        } else if !doc.told() {
+            let round = doc.sent_at.map_or(next, |at| at + DIAGNOSTICS_INTERVAL);
+            self.diagnostics_due
+                .insert(path.to_string(), next.max(round));
+        }
         self.send(message);
     }
 

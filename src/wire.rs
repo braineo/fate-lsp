@@ -20,6 +20,11 @@ pub enum FromEmacs {
         #[serde(default)]
         hold: u64,
     },
+    /// The first line in view: its diagnostics are sent before the others.
+    View {
+        path: String,
+        line: u32,
+    },
     /// Settings files changed: re-read them and tell the servers.
     SettingsChanged,
     Change {
@@ -167,7 +172,10 @@ pub enum ToEmacs {
     Diagnostics {
         path: String,
         version: i32,
-        /// All that each server whose diagnostics changed has now.
+        /// The lines this is about, the last not included; without them, all.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        lines: Option<(u32, u32)>,
+        /// All that each server whose diagnostics changed there has there now.
         changed: Vec<(String, Vec<Diag>)>,
     },
     /// What every server at work is doing: (server, text).

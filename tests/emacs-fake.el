@@ -337,7 +337,7 @@
 (ert-deftest fake-diagnostics-wait-until-typing-pauses ()
   (fake-with-buffer
     (let ((fate-lsp-diagnostics-delay 60) (shown 0))
-      (cl-letf (((symbol-function 'fate-lsp--report-diagnostics) (lambda () (cl-incf shown))))
+      (cl-letf (((symbol-function 'fate-lsp--report-diagnostics) (lambda (_) (cl-incf shown))))
         (fate-lsp--diagnostics-arrived)
         (fate-lsp--diagnostics-arrived)
         (should (= shown 0))
@@ -431,7 +431,7 @@
 (ert-deftest fake-unnecessary-code-is-faded ()
   (fake-with-buffer
     (setq fate-lsp--diagnostics '((:start (0 4) :end (0 11) :sev 2 :msg "unused" :tags (1))))
-    (fate-lsp--draw-tags)
+    (fate-lsp--draw-tags (point-min) (point-max) fate-lsp--diagnostics)
     (should (equal (mapcar (lambda (o) (list (overlay-start o) (overlay-end o) (overlay-get o 'face)))
                            (overlays-in (point-min) (point-max)))
                    '((5 9 fate-lsp-unnecessary))))))
@@ -536,12 +536,44 @@
                 (let ((this-command 'keyboard-quit)) (fate-lsp--post-command))
                 (answer) (settle)
                 (should-not (or panel listed fate-lsp--references))
-                (ask) (insert "x") (answer) (settle)
+                (ask) (insert "x")
+                (should-not fate-lsp--references) ; at once: the answer may be on its way
+                (answer) (settle)
                 (should-not (or panel listed fate-lsp--references))
                 ;; Asked twice, shown once.
                 (ask) (ask) (answer)
                 (should (fake-wait (lambda () panel))))
             (ignore-errors (delete-file hold))))))))
+
+(ert-deftest fake-a-part-of-the-diagnostics-replaces-those-lines-only ()
+  (let ((fake-text (mapconcat (lambda (n) (format "line %d of them\n" n)) (number-sequence 0 99) "")))
+    (fake-with-buffer
+      (let* ((fate-lsp-diagnostics-delay 0)
+             (make (lambda (text &rest places)
+                     (mapcar (pcase-lambda (`(,l ,c ,l2 ,c2 . ,tags))
+                               (list :start (list l c) :end (list l2 c2) :sev 1 :msg text :tags tags))
+                             places)))
+             (arrive (lambda (lines &rest changed)
+                       (fate-lsp--dispatch (list :m "diagnostics" :path fate-lsp--path :version fate-lsp--version
+                                               :lines lines :changed changed))))
+             (shown (lambda ()
+                      (sort (mapcar (lambda (d) (format "%d %s" (1- (line-number-at-pos (flymake-diagnostic-beg d)))
+                                                        (flymake-diagnostic-text d)))
+                                    (flymake-diagnostics)))))
+             (faded (lambda () (cl-count-if (lambda (o) (overlay-get o 'fate-lsp-tag))
+                                            (overlays-in (point-min) (point-max))))))
+        ;; One that reaches into the next part, one that ends where it begins.
+        (funcall arrive nil (list "a" (funcall make "old" '(10 0 10 4 1) '(48 0 52 3 1) '(49 0 50 0) '(60 0 60 4 1)))
+                 (list "b" (funcall make "b" '(70 0 70 4))))
+        (should (equal (funcall shown) '("10 old" "48 old" "49 old" "60 old" "70 b")))
+        (should (= (funcall faded) 3))
+        (funcall arrive '(50 4294967295) (list "a" (funcall make "new" '(50 0 50 4) '(61 0 61 4))))
+        (should (equal (funcall shown) '("10 old" "48 old" "49 old" "50 new" "61 new" "70 b")))
+        (should (= (funcall faded) 2))
+        (funcall arrive '(0 50) (list "a" nil))
+        (should (equal (funcall shown) '("50 new" "61 new" "70 b")))
+        (should (= (funcall faded) 0))
+        (should (= (length fate-lsp--diagnostics) 3))))))
 
 ;; The limit is far above what it takes, some hundredths of a second, and far
 ;; below what it took when each place was counted from the top: many seconds.

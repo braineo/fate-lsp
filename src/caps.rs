@@ -1,161 +1,60 @@
 //! Capability registry: what each server provides, statically (from its
 //! initialize result) or dynamically (client/registerCapability).
 
+use serde::Deserialize;
 use serde_json::Value;
 
-pub struct Feature {
-    pub name: &'static str,
-    pub method: &'static str,
-    /// Key in ServerCapabilities.
-    pub key: &'static str,
-    /// Whether fate-lsp itself implements the feature yet.
-    pub implemented: bool,
+/// Each feature is written once: its variant, its name for the user and
+/// Emacs, its method, and its key in ServerCapabilities.
+macro_rules! features {
+    ($($variant:ident $name:literal $method:literal $key:literal)*) => {
+        /// What fate-lsp supports of what a server can provide.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+        pub enum Feature {
+            $(#[serde(rename = $name)] $variant,)*
+        }
+
+        impl Feature {
+            pub const ALL: &[Feature] = &[$(Feature::$variant),*];
+
+            pub fn name(self) -> &'static str {
+                match self { $(Feature::$variant => $name),* }
+            }
+
+            pub fn method(self) -> &'static str {
+                match self { $(Feature::$variant => $method),* }
+            }
+
+            /// Key in ServerCapabilities.
+            pub fn key(self) -> &'static str {
+                match self { $(Feature::$variant => $key),* }
+            }
+        }
+    };
 }
 
-const fn f(
-    name: &'static str,
-    method: &'static str,
-    key: &'static str,
-    implemented: bool,
-) -> Feature {
-    Feature {
-        name,
-        method,
-        key,
-        implemented,
-    }
-}
-
-pub const COMPLETION: &str = "completion";
-/// Pushed diagnostics need no capability, but can still be filtered per language.
-pub const DIAGNOSTICS: &str = "diagnostics";
-/// Diagnostics the client must ask for. Filtered under the name `diagnostics`.
-pub const PULL_DIAGNOSTICS: &str = "pull-diagnostics";
-
-pub const FEATURES: &[Feature] = &[
-    f(
-        COMPLETION,
-        "textDocument/completion",
-        "completionProvider",
-        true,
-    ),
-    f("hover", "textDocument/hover", "hoverProvider", true),
-    f(
-        "signature-help",
-        "textDocument/signatureHelp",
-        "signatureHelpProvider",
-        true,
-    ),
-    f(
-        "definition",
-        "textDocument/definition",
-        "definitionProvider",
-        true,
-    ),
-    f(
-        "declaration",
-        "textDocument/declaration",
-        "declarationProvider",
-        true,
-    ),
-    f(
-        "type-definition",
-        "textDocument/typeDefinition",
-        "typeDefinitionProvider",
-        true,
-    ),
-    f(
-        "implementation",
-        "textDocument/implementation",
-        "implementationProvider",
-        true,
-    ),
-    f(
-        "references",
-        "textDocument/references",
-        "referencesProvider",
-        true,
-    ),
-    f("rename", "textDocument/rename", "renameProvider", true),
-    f(
-        "code-action",
-        "textDocument/codeAction",
-        "codeActionProvider",
-        true,
-    ),
-    f(
-        "formatting",
-        "textDocument/formatting",
-        "documentFormattingProvider",
-        true,
-    ),
-    f(
-        "range-formatting",
-        "textDocument/rangeFormatting",
-        "documentRangeFormattingProvider",
-        true,
-    ),
-    f(
-        "document-symbol",
-        "textDocument/documentSymbol",
-        "documentSymbolProvider",
-        true,
-    ),
-    f(
-        "workspace-symbol",
-        "workspace/symbol",
-        "workspaceSymbolProvider",
-        true,
-    ),
-    f(
-        "inlay-hint",
-        "textDocument/inlayHint",
-        "inlayHintProvider",
-        true,
-    ),
-    f(
-        PULL_DIAGNOSTICS,
-        "textDocument/diagnostic",
-        "diagnosticProvider",
-        true,
-    ),
-    f(
-        "document-highlight",
-        "textDocument/documentHighlight",
-        "documentHighlightProvider",
-        true,
-    ),
-    f(
-        "semantic-tokens",
-        "textDocument/semanticTokens",
-        "semanticTokensProvider",
-        true,
-    ),
-    f(
-        "code-lens",
-        "textDocument/codeLens",
-        "codeLensProvider",
-        false,
-    ),
-    f(
-        "folding-range",
-        "textDocument/foldingRange",
-        "foldingRangeProvider",
-        false,
-    ),
-    f(
-        "call-hierarchy",
-        "textDocument/prepareCallHierarchy",
-        "callHierarchyProvider",
-        true,
-    ),
-];
-
-pub fn feature(name: &str) -> &'static Feature {
-    FEATURES
-        .iter()
-        .find(|f| f.name == name)
-        .expect("known feature")
+// Diagnostics that are pushed need no capability: the method and the key of
+// `Diagnostics` are for those that must be asked for.
+features! {
+    Completion         "completion"          "textDocument/completion"            "completionProvider"
+    Hover              "hover"               "textDocument/hover"                 "hoverProvider"
+    SignatureHelp      "signature-help"      "textDocument/signatureHelp"         "signatureHelpProvider"
+    Definition         "definition"          "textDocument/definition"            "definitionProvider"
+    Declaration        "declaration"         "textDocument/declaration"           "declarationProvider"
+    TypeDefinition     "type-definition"     "textDocument/typeDefinition"        "typeDefinitionProvider"
+    Implementation     "implementation"      "textDocument/implementation"        "implementationProvider"
+    References         "references"          "textDocument/references"            "referencesProvider"
+    Rename             "rename"              "textDocument/rename"                "renameProvider"
+    CodeAction         "code-action"         "textDocument/codeAction"            "codeActionProvider"
+    Formatting         "formatting"          "textDocument/formatting"            "documentFormattingProvider"
+    RangeFormatting    "range-formatting"    "textDocument/rangeFormatting"       "documentRangeFormattingProvider"
+    DocumentSymbol     "document-symbol"     "textDocument/documentSymbol"        "documentSymbolProvider"
+    WorkspaceSymbol    "workspace-symbol"    "workspace/symbol"                   "workspaceSymbolProvider"
+    InlayHint          "inlay-hint"          "textDocument/inlayHint"             "inlayHintProvider"
+    Diagnostics        "diagnostics"         "textDocument/diagnostic"            "diagnosticProvider"
+    DocumentHighlight  "document-highlight"  "textDocument/documentHighlight"     "documentHighlightProvider"
+    SemanticTokens     "semantic-tokens"     "textDocument/semanticTokens"        "semanticTokensProvider"
+    CallHierarchy      "call-hierarchy"      "textDocument/prepareCallHierarchy"  "callHierarchyProvider"
 }
 
 #[derive(Default)]
@@ -190,13 +89,18 @@ impl Capabilities {
         }
     }
 
-    /// Options for `feat` if this server provides it for a `language` document at `path`.
-    pub fn provides(&self, feat: &Feature, language: &str, path: &str) -> Option<(Source, &Value)> {
-        let fixed = &self.fixed[feat.key];
+    /// Options for `feature` if this server provides it for a `language` document at `path`.
+    pub fn provides(
+        &self,
+        feature: Feature,
+        language: &str,
+        path: &str,
+    ) -> Option<(Source, &Value)> {
+        let fixed = &self.fixed[feature.key()];
         if !fixed.is_null() && fixed != &Value::Bool(false) {
             return Some((Source::Static, fixed));
         }
-        self.registered(feat.method, language, path)
+        self.registered(feature.method(), language, path)
             .map(|options| (Source::Dynamic, options))
     }
 
@@ -211,12 +115,11 @@ impl Capabilities {
             .map(|(_, _, options)| options)
     }
 
-    /// What the server offers that fate-lsp knows nothing of: names from its
-    /// initialize result, and methods it registered. What is in `FEATURES`
-    /// has a line of its own in the report.
+    /// What the server offers that fate-lsp does not support: names from its
+    /// initialize result, and methods it registered.
     pub fn unsupported(&self) -> Vec<&str> {
-        // Used elsewhere, or not an offer.
-        const KNOWN: &[&str] = &[
+        // Supported without being a `Feature`, or not an offer.
+        const NOT_FEATURES: &[&str] = &[
             "executeCommandProvider",
             "experimental",
             "positionEncoding",
@@ -240,8 +143,12 @@ impl Capabilities {
         let dynamic = self.dynamic.iter().map(|(_, method, _)| method.as_str());
         let mut out: Vec<&str> = fixed
             .chain(dynamic)
-            .filter(|name| !KNOWN.contains(name))
-            .filter(|name| !FEATURES.iter().any(|f| f.key == *name || f.method == *name))
+            .filter(|name| !NOT_FEATURES.contains(name))
+            .filter(|name| {
+                !Feature::ALL
+                    .iter()
+                    .any(|f| f.key() == *name || f.method() == *name)
+            })
             .collect();
         out.sort_unstable();
         out.dedup();
@@ -323,24 +230,23 @@ mod tests {
             dynamic: vec![],
         };
         assert_eq!(
-            caps.provides(feature("hover"), "rust", "/a.rs")
-                .map(|p| p.0),
+            caps.provides(Feature::Hover, "rust", "/a.rs").map(|p| p.0),
             Some(Source::Static)
         );
-        assert!(caps.provides(feature("rename"), "rust", "/a.rs").is_none());
+        assert!(caps.provides(Feature::Rename, "rust", "/a.rs").is_none());
         assert!(
-            caps.provides(feature(COMPLETION), "rust", "/a.rs")
+            caps.provides(Feature::Completion, "rust", "/a.rs")
                 .is_none()
         );
 
         caps.register(&json!({"registrations": [{"id": "1", "method": "textDocument/completion",
             "registerOptions": {"documentSelector": [{"language": "python"}], "triggerCharacters": ["."]}}]}));
         assert!(
-            caps.provides(feature(COMPLETION), "rust", "/a.rs")
+            caps.provides(Feature::Completion, "rust", "/a.rs")
                 .is_none()
         );
         let (source, opts) = caps
-            .provides(feature(COMPLETION), "python", "/a.py")
+            .provides(Feature::Completion, "python", "/a.py")
             .unwrap();
         assert_eq!(
             (source, &opts["triggerCharacters"][0]),
@@ -351,7 +257,7 @@ mod tests {
             &json!({"unregisterations": [{"id": "1", "method": "textDocument/completion"}]}),
         );
         assert!(
-            caps.provides(feature(COMPLETION), "python", "/a.py")
+            caps.provides(Feature::Completion, "python", "/a.py")
                 .is_none()
         );
     }
@@ -387,7 +293,7 @@ mod tests {
     #[test]
     fn offers_nobody_takes() {
         let caps = Capabilities {
-            fixed: json!({"hoverProvider": true, "textDocumentSync": 2, "documentLinkProvider": {}, "colorProvider": false,
+            fixed: json!({"hoverProvider": true, "textDocumentSync": 2, "codeLensProvider": {}, "documentLinkProvider": {}, "colorProvider": false,
                 "workspace": {"workspaceFolders": {"supported": true}, "fileOperations": {"willRename": {}}}}),
             dynamic: [
                 "textDocument/foldingRanges",
@@ -400,6 +306,7 @@ mod tests {
         assert_eq!(
             caps.unsupported(),
             [
+                "codeLensProvider",
                 "documentLinkProvider",
                 "fileOperations",
                 "textDocument/foldingRanges"

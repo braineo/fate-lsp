@@ -6,7 +6,7 @@ use std::collections::HashSet;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
-use crate::caps::{COMPLETION, FEATURES, PULL_DIAGNOSTICS};
+use crate::caps::Feature;
 use crate::document::Document;
 use crate::results::{self, Fit, Response, Texts};
 use crate::wire::Pos;
@@ -97,27 +97,27 @@ pub(super) struct FormattingArgs {
 const SEMANTIC_TOKENS_RANGE: &str = "textDocument/semanticTokens/range";
 
 impl Request {
-    /// The name in `caps::FEATURES` of what a server must provide. None: the
+    /// What a server must provide. None: the
     /// server is known already.
-    pub fn feature(&self) -> Option<&'static str> {
+    pub fn feature(&self) -> Option<Feature> {
         Some(match self {
-            Request::Hover => "hover",
-            Request::SignatureHelp => "signature-help",
-            Request::Definition => "definition",
-            Request::Declaration => "declaration",
-            Request::TypeDefinition => "type-definition",
-            Request::Implementation => "implementation",
-            Request::References => "references",
-            Request::DocumentHighlight => "document-highlight",
-            Request::DocumentSymbol => "document-symbol",
-            Request::WorkspaceSymbol { .. } => "workspace-symbol",
-            Request::InlayHint => "inlay-hint",
-            Request::SemanticTokens => "semantic-tokens",
-            Request::CodeAction(_) => "code-action",
-            Request::Formatting(_) => "formatting",
-            Request::RangeFormatting(_) => "range-formatting",
-            Request::PrepareRename | Request::Rename { .. } => "rename",
-            Request::PrepareCallHierarchy { .. } => "call-hierarchy",
+            Request::Hover => Feature::Hover,
+            Request::SignatureHelp => Feature::SignatureHelp,
+            Request::Definition => Feature::Definition,
+            Request::Declaration => Feature::Declaration,
+            Request::TypeDefinition => Feature::TypeDefinition,
+            Request::Implementation => Feature::Implementation,
+            Request::References => Feature::References,
+            Request::DocumentHighlight => Feature::DocumentHighlight,
+            Request::DocumentSymbol => Feature::DocumentSymbol,
+            Request::WorkspaceSymbol { .. } => Feature::WorkspaceSymbol,
+            Request::InlayHint => Feature::InlayHint,
+            Request::SemanticTokens => Feature::SemanticTokens,
+            Request::CodeAction(_) => Feature::CodeAction,
+            Request::Formatting(_) => Feature::Formatting,
+            Request::RangeFormatting(_) => Feature::RangeFormatting,
+            Request::PrepareRename | Request::Rename { .. } => Feature::Rename,
+            Request::PrepareCallHierarchy { .. } => Feature::CallHierarchy,
             Request::IncomingCalls
             | Request::OutgoingCalls
             | Request::CodeActionResolve { .. }
@@ -143,7 +143,7 @@ impl Request {
             Request::CompletionItemResolve { .. } => "completionItem/resolve",
             Request::ExecuteCommand { .. } => "workspace/executeCommand",
             Request::Custom { method, .. } => method,
-            _ => crate::caps::feature(self.feature().expect("the others have one")).method,
+            _ => self.feature().expect("the others have one").method(),
         }
     }
 
@@ -254,12 +254,11 @@ pub(super) fn gives_ranges(options: &Value) -> bool {
 /// What servers are told is sent again when they are busy: every method but
 /// those of requests with effects, and those `requests` does not send.
 pub fn retried_methods() -> Vec<&'static str> {
-    FEATURES
+    use Feature::{Completion, Diagnostics, SemanticTokens};
+    Feature::ALL
         .iter()
-        .filter(|f| {
-            f.implemented && ![COMPLETION, PULL_DIAGNOSTICS, "semantic-tokens"].contains(&f.name)
-        })
-        .map(|f| f.method)
+        .filter(|f| !matches!(f, Completion | Diagnostics | SemanticTokens))
+        .map(|f| f.method())
         .chain([
             "callHierarchy/incomingCalls",
             "callHierarchy/outgoingCalls",
@@ -465,15 +464,15 @@ mod tests {
     #[test]
     fn every_feature_has_a_request() {
         let args = json!({"query": "", "name": "", "tabSize": 2});
-        for feature in FEATURES.iter().filter(|f| f.implemented) {
-            let request = match feature.name {
-                COMPLETION | PULL_DIAGNOSTICS => continue, // not asked for by Emacs as such
-                "call-hierarchy" => Request::PrepareCallHierarchy { incoming: true },
-                name => request(name, Value::Null)
-                    .or_else(|_| request(name, args.clone()))
+        for feature in Feature::ALL {
+            let request = match feature {
+                Feature::Completion | Feature::Diagnostics => continue, // not asked for by Emacs as such
+                Feature::CallHierarchy => Request::PrepareCallHierarchy { incoming: true },
+                _ => request(feature.name(), Value::Null)
+                    .or_else(|_| request(feature.name(), args.clone()))
                     .unwrap(),
             };
-            assert_eq!(request.feature(), Some(feature.name));
+            assert_eq!(request.feature(), Some(*feature));
             let method = request.method(&Value::Null, None);
             assert!(retried_methods().contains(&method), "{method}");
         }

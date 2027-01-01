@@ -3,22 +3,26 @@
 use serde_json::Value;
 
 use super::Session;
-use crate::caps::{COMPLETION, FEATURES, Source, feature};
+use crate::caps::{Feature, Source};
 use crate::document::Document;
 use crate::server::State;
 use crate::wire::{ServerInfo, ToEmacs};
 
 impl Session {
-    /// Servers that provide `feat` for this document right now, in priority order.
-    pub(super) fn providers(&self, doc: &Document, feat: &str) -> Vec<(usize, Source, Value)> {
+    /// Servers that provide `feature` for this document right now, in priority order.
+    pub(super) fn providers(
+        &self,
+        doc: &Document,
+        feature: Feature,
+    ) -> Vec<(usize, Source, Value)> {
         doc.servers
             .iter()
-            .filter(|id| doc.opened_on.contains(id) && doc.allows(**id, feat))
+            .filter(|id| doc.opened_on.contains(id) && doc.allows(**id, feature))
             .filter_map(|id| {
                 let (source, options) =
                     self.servers[*id]
                         .caps
-                        .provides(feature(feat), &doc.language, &doc.path)?;
+                        .provides(feature, &doc.language, &doc.path)?;
                 Some((*id, source, options.clone()))
             })
             .collect()
@@ -37,13 +41,14 @@ impl Session {
                 root: self.servers[*id].root.display().to_string(),
             })
             .collect();
-        let features = FEATURES
+        // Diagnostics come by themselves: Emacs does not ask for them.
+        let features = Feature::ALL
             .iter()
-            .filter(|f| f.implemented && !self.providers(doc, f.name).is_empty())
-            .map(|f| f.name)
+            .filter(|f| **f != Feature::Diagnostics && !self.providers(doc, **f).is_empty())
+            .map(|f| f.name())
             .collect();
         // Characters after which servers want to be asked, per feature.
-        let characters = |feature: &str, keys: &[&str]| {
+        let characters = |feature: Feature, keys: &[&str]| {
             let mut found: Vec<String> = self
                 .providers(doc, feature)
                 .iter()
@@ -59,9 +64,9 @@ impl Session {
             found.dedup();
             found
         };
-        let triggers = characters(COMPLETION, &["triggerCharacters"]);
+        let triggers = characters(Feature::Completion, &["triggerCharacters"]);
         let signature_triggers = characters(
-            "signature-help",
+            Feature::SignatureHelp,
             &["triggerCharacters", "retriggerCharacters"],
         );
         let commands = self.commands(doc);

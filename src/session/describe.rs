@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 use serde_json::Value;
 
 use super::Session;
-use crate::caps::{DIAGNOSTICS, FEATURES, PULL_DIAGNOSTICS, Source, feature};
+use crate::caps::{Feature, Source};
 
 impl Session {
     pub(super) fn describe(&mut self, path: &str, formatter: Option<&str>) -> String {
@@ -67,14 +67,15 @@ impl Session {
             let _ = writeln!(out, "server {name}   NOT STARTED: {reason}");
         }
         let _ = writeln!(out, "\n{:<20}provided by", "feature");
-        for f in FEATURES {
+        // Diagnostics have a line of their own, for they can be pushed.
+        for f in Feature::ALL.iter().filter(|f| **f != Feature::Diagnostics) {
             let providers: Vec<String> = doc
                 .servers
                 .iter()
                 .filter_map(|id| {
                     let s = &self.servers[*id];
-                    let (source, _) = s.caps.provides(f, &doc.language, &doc.path)?;
-                    let how = if !doc.allows(*id, f.name) {
+                    let (source, _) = s.caps.provides(*f, &doc.language, &doc.path)?;
+                    let how = if !doc.allows(*id, *f) {
                         "disabled by config"
                     } else if source == Source::Static {
                         "static"
@@ -89,22 +90,17 @@ impl Session {
             } else {
                 providers.join(", ")
             };
-            let note = if f.implemented || providers.is_empty() {
-                ""
-            } else {
-                "   [not supported by fate-lsp]"
-            };
-            let _ = writeln!(out, "{:<20}{who}{note}", f.name);
+            let _ = writeln!(out, "{:<20}{who}", f.name());
         }
         let pushing: Vec<String> = doc
             .servers
             .iter()
-            .filter(|id| doc.allows(**id, DIAGNOSTICS))
+            .filter(|id| doc.allows(**id, Feature::Diagnostics))
             .map(|id| {
                 let s = &self.servers[*id];
                 let how = if s
                     .caps
-                    .provides(feature(PULL_DIAGNOSTICS), &doc.language, &doc.path)
+                    .provides(Feature::Diagnostics, &doc.language, &doc.path)
                     .is_some()
                 {
                     "pulled"
@@ -117,7 +113,7 @@ impl Session {
         let _ = writeln!(
             out,
             "{:<20}{}",
-            DIAGNOSTICS,
+            Feature::Diagnostics.name(),
             if pushing.is_empty() {
                 "no server".to_string()
             } else {
@@ -197,7 +193,7 @@ impl Session {
         };
         let (language, candidates) = (
             doc.language.clone(),
-            self.providers(doc, "formatting")
+            self.providers(doc, Feature::Formatting)
                 .iter()
                 .map(|p| p.0)
                 .collect::<Vec<_>>(),

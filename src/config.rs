@@ -2,9 +2,10 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use serde::Deserialize;
+use serde::de::Error as _;
+use serde::{Deserialize, Deserializer};
 
-use crate::caps::{DIAGNOSTICS, FEATURES, PULL_DIAGNOSTICS};
+use crate::caps::Feature;
 
 #[derive(Deserialize, Clone, Copy, Debug, Default, PartialEq)]
 #[serde(rename_all = "kebab-case")]
@@ -132,51 +133,50 @@ pub fn fill_placeholders(value: &mut serde_json::Value, root: &Path) {
     );
 }
 
-/// A language's use of a server: just its name, or its name plus the
-/// features it is (or is not) allowed to serve for this language.
+/// A language's use of a server, and the features it is (or is not) allowed
+/// to serve for this language.
 #[derive(Deserialize, Clone, Debug)]
-#[serde(untagged)]
-pub enum ServerRef {
-    Name(String),
-    Filtered {
-        name: String,
-        #[serde(default)]
-        only: Vec<String>,
-        #[serde(default)]
-        except: Vec<String>,
-    },
+pub struct ServerRef {
+    pub name: String,
+    #[serde(default)]
+    only: Vec<Feature>,
+    #[serde(default)]
+    except: Vec<Feature>,
 }
 
 impl ServerRef {
-    pub fn name(&self) -> &str {
-        match self {
-            ServerRef::Name(name) | ServerRef::Filtered { name, .. } => name,
-        }
+    pub fn allows(&self, feature: Feature) -> bool {
+        (self.only.is_empty() || self.only.contains(&feature)) && !self.except.contains(&feature)
     }
+}
 
-    pub fn allows(&self, feature: &str) -> bool {
-        match self {
-            ServerRef::Name(_) => true,
-            ServerRef::Filtered { only, except, .. } => {
-                (only.is_empty() || only.iter().any(|f| f == feature))
-                    && !except.iter().any(|f| f == feature)
+/// Servers, each given as a table or as just its name. Not an untagged enum:
+/// that would not say which feature of a filter is misspelled.
+fn server_refs<'de, D: Deserializer<'de>>(servers: D) -> Result<Vec<ServerRef>, D::Error> {
+    Vec::<toml::Value>::deserialize(servers)?
+        .into_iter()
+        .map(|server| match server {
+            toml::Value::String(name) => Ok(ServerRef {
+                name,
+                only: vec![],
+                except: vec![],
+            }),
+            table => {
+                let name = table.get("name").map(ToString::to_string);
+                table.try_into().map_err(|e: toml::de::Error| {
+                    let name = name.unwrap_or_default();
+                    D::Error::custom(format!("server {name}: {}", e.message()))
+                })
             }
-        }
-    }
-
-    fn features(&self) -> impl Iterator<Item = &String> {
-        let (only, except): (&[String], &[String]) = match self {
-            ServerRef::Name(_) => (&[], &[]),
-            ServerRef::Filtered { only, except, .. } => (only, except),
-        };
-        only.iter().chain(except)
-    }
+        })
+        .collect()
 }
 
 #[derive(Deserialize, Clone, Debug)]
 pub struct Language {
     pub name: String,
     pub extensions: Vec<String>,
+    #[serde(deserialize_with = "server_refs")]
     pub servers: Vec<ServerRef>,
 }
 
@@ -210,21 +210,6 @@ impl Config {
             for lang in user.language {
                 config.languages.retain(|l| l.name != lang.name);
                 config.languages.push(lang);
-            }
-        }
-        // A typo in a filter would silently enable or disable a feature.
-        for lang in &config.languages {
-            for name in lang.servers.iter().flat_map(ServerRef::features) {
-                if name != DIAGNOSTICS
-                    && !FEATURES
-                        .iter()
-                        .any(|f| f.name == name && f.name != PULL_DIAGNOSTICS)
-                {
-                    anyhow::bail!(
-                        "language `{}`: unknown feature `{name}` in a server filter",
-                        lang.name
-                    );
-                }
             }
         }
         Ok(config)
@@ -462,9 +447,20 @@ mod tests {
         )
         .unwrap();
         let servers = &file.language[0].servers;
-        assert!(servers[0].allows("completion"));
-        assert!(servers[1].allows("diagnostics") && !servers[1].allows("completion"));
-        assert!(servers[2].allows("completion") && !servers[2].allows("hover"));
-        assert_eq!(servers[1].name(), "ruff");
+        assert!(servers[0].allows(Feature::Completion));
+        assert!(servers[1].allows(Feature::Diagnostics) && !servers[1].allows(Feature::Completion));
+        assert!(servers[2].allows(Feature::Completion) && !servers[2].allows(Feature::Hover));
+        assert_eq!(servers[1].name, "ruff");
+
+        // A typo would silently turn a feature on or off.
+        let typo = r#"[[language]]
+                      name = "python"
+                      extensions = ["py"]
+                      servers = [{ name = "ruff", only = ["hoover"] }]"#;
+        let error = toml::from_str::<File>(typo).err().unwrap().to_string();
+        assert!(
+            error.contains("server \"ruff\": unknown variant `hoover`"),
+            "{error}"
+        );
     }
 }

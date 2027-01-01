@@ -2630,7 +2630,6 @@ Return how that gap is shown."
   (forward-line -1)
   (while (not (looking-at "feature "))
     (let ((mark (cond ((re-search-forward "no server$" (pos-eol) t) (propertize "  · " 'face 'shadow))
-                      ((re-search-forward "not supported" (pos-eol) t) (propertize "  ○ " 'face 'warning))
                       (t (propertize "  ✓ " 'face 'success)))))
       (put-text-property (pos-bol) (pos-eol) 'line-prefix mark)
       (if (string-search "✓" mark)

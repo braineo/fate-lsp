@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 
 use super::Session;
 use super::language_features::Request;
-use crate::caps::{COMPLETION, feature};
+use crate::caps::Feature;
 use crate::completion::{self, Candidate};
 use crate::results::Fit;
 use crate::server::Pending;
@@ -112,7 +112,7 @@ impl Session {
             .char_idx(pos)
             .checked_sub(1)
             .map(|i| doc.text.char(i).to_string());
-        let providers = self.providers(doc, COMPLETION);
+        let providers = self.providers(doc, Feature::Completion);
         completion
             .providers
             .retain(|s| providers.iter().any(|(server, ..)| *server == s.server));
@@ -316,7 +316,7 @@ impl Session {
         let (server, item) = (candidate.server, candidate.raw.clone());
         let resolves = self.servers[server]
             .caps
-            .provides(feature(crate::caps::COMPLETION), "", "")
+            .provides(Feature::Completion, "", "")
             .is_some_and(|(_, o)| o["resolveProvider"] == true);
         let params = if resolves && self.servers[server].state == crate::server::State::Ready {
             vec![item.clone()]

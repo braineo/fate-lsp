@@ -2677,6 +2677,7 @@ Only text properties: the text stays what the core sent, to copy or search."
         (cond ((looking-at "server ") (fate-lsp--describe-server))
               ((looking-at "    root chosen by: ") (fate-lsp--describe-label "chosen by"))
               ((looking-at "    not handled (.*?): ") (fate-lsp--describe-label "not handled"))
+              ((looking-at "    offered, not supported: ") (fate-lsp--describe-label "unsupported"))
               ((looking-at "    \\(adapter\\|says\\): ") (fate-lsp--describe-label (match-string 1)))
               ((looking-at "\\(language: \\)\\(.*\\)\\(   version: .*\\)")
                (fate-lsp--describe-paint 1 'shadow)

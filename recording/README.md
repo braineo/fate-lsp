@@ -27,7 +27,7 @@ lines, with `tsc --lsp` 7.1.2. Plain code without a mistake and without
 accepting a completion, so that every client gets the same keys at the same
 moments. Three runs each, one client at a time in changing order; the middle
 one is shown. All 18 ended with the same text. 2027-01-01, a 4-core cloud
-machine, Emacs 31.1 at 160 by 50, fate-lsp at commit `50e11d5`.
+machine, Emacs 31.1 at 160 by 50, fate-lsp at commit `09de94c`.
 
 | Setup | Median key ms | 90th pct | Worst | Keys over 50 ms, each run | Emacs CPU |
 |---|---|---|---|---|---|

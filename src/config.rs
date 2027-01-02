@@ -250,6 +250,14 @@ impl Config {
         Ok(Config { servers, languages })
     }
 
+    /// The file name extensions some server answers for.
+    pub fn extensions(&self) -> impl Iterator<Item = &str> {
+        self.languages
+            .iter()
+            .filter(|l| !l.servers.is_empty())
+            .flat_map(|l| l.extensions.iter().map(String::as_str))
+    }
+
     pub fn language_for(&self, path: &Path) -> Option<&Language> {
         let ext = path.extension()?.to_str()?;
         self.languages
@@ -555,6 +563,11 @@ mod tests {
         assert_eq!(servers("x.one"), ("one", vec!["c"]));
         assert_eq!(servers("x.2"), ("two", vec!["b"]));
         assert_eq!(servers("x.3"), ("three", vec!["c"]));
+
+        // A language whose servers are taken away is not answered for.
+        let none = "[[language]]\nname = \"one\"\nservers = []";
+        let config = Config::parse(builtin, none).unwrap();
+        assert_eq!(config.extensions().collect::<Vec<_>>(), ["2"]);
 
         // An entry that is not built in has to be complete, and says so.
         let error = |user| format!("{:#}", Config::parse(builtin, user).err().unwrap());

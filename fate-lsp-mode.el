@@ -273,6 +273,9 @@ The version is in the name, so that after an update of the package the
 core of the release before is not taken for the right one."
   (expand-file-name (concat "fate-lsp-core-" fate-lsp-program-version) fate-lsp--directory))
 
+(defvar fate-lsp--extensions 'unasked
+  "The file name extensions a server is configured for, once asked for.")
+
 ;;;###autoload
 (defun fate-lsp-download-program ()
   "Download the prebuilt core of `fate-lsp-program-version' into the package.
@@ -297,6 +300,7 @@ It is checked against the checksum published with it.  Return its file."
               (error "The fate-lsp core downloaded does not match its checksum"))
             (set-file-modes temp #o755)
             (rename-file temp file t)
+            (setq fate-lsp--extensions 'unasked)
             (message "Installed %s" file)))
       (when (file-exists-p temp) (delete-file temp)))
     file))
@@ -321,6 +325,28 @@ It is checked against the checksum published with it.  Return its file."
         (user-error "No fate-lsp core: run M-x fate-lsp-download-program, or cargo build --release in %s"
                     fate-lsp--directory))))
 
+(defun fate-lsp--config-arguments ()
+  "Return the arguments that give the core the user's configuration."
+  (when fate-lsp-config-file
+    (list "--config" (expand-file-name fate-lsp-config-file))))
+
+(defun fate-lsp--extensions ()
+  "Return the file name extensions a server is configured for.
+The core is asked once, until `fate-lsp-restart'.  When it cannot answer,
+say why and return nil: files must still open."
+  (when (eq fate-lsp--extensions 'unasked)
+    (setq fate-lsp--extensions nil)
+    (condition-case err
+        (with-temp-buffer
+          (setq default-directory fate-lsp--directory)
+          (let ((status (apply #'call-process (fate-lsp--program) nil t nil
+                               "--extensions" (fate-lsp--config-arguments))))
+            (unless (eq status 0)
+              (error "%s" (string-trim (buffer-string))))
+            (setq fate-lsp--extensions (split-string (buffer-string)))))
+      (error (message "fate-lsp: not turned on by itself: %s" (error-message-string err)))))
+  fate-lsp--extensions)
+
 (defun fate-lsp--ensure ()
   "Start the core if it is not running and reopen every managed buffer."
   (unless (process-live-p fate-lsp--process)
@@ -329,8 +355,7 @@ It is checked against the checksum published with it.  Return its file."
           (make-process
            :name "fate-lsp" :noquery t :connection-type 'pipe :coding 'utf-8-unix
            :command `(,(fate-lsp--program)
-                      ,@(when fate-lsp-config-file
-                          (list "--config" (expand-file-name fate-lsp-config-file)))
+                      ,@(fate-lsp--config-arguments)
                       ;; Servers are only told we take snippets if we can expand them.
                       ,@(when (or (featurep 'tempel) (locate-library "tempel"))
                           '("--snippets")))
@@ -3032,6 +3057,7 @@ Done automatically when a settings file is saved from Emacs."
   "Restart the core and every language server."
   (interactive)
   (when (process-live-p fate-lsp--process) (delete-process fate-lsp--process))
+  (setq fate-lsp--extensions 'unasked)
   (fate-lsp--ensure))
 
 (defvar-keymap fate-lsp-mode-map
@@ -3102,6 +3128,18 @@ Done automatically when a settings file is saved from Emacs."
              (setq-local flycheck-checker 'fate-lsp)
              (flycheck-mode 1))
             (t (flymake-mode 1)))))))
+
+(defun fate-lsp--turn-on ()
+  "Turn `fate-lsp-mode' on if a server is configured for the file of this buffer."
+  (when-let* ((file buffer-file-name)
+              ((not (file-remote-p file)))   ; servers run here and read local files
+              (extension (file-name-extension file))
+              ((member extension (fate-lsp--extensions))))
+    (fate-lsp-mode)))
+
+;;;###autoload
+(define-globalized-minor-mode global-fate-lsp-mode fate-lsp-mode fate-lsp--turn-on
+  :group 'fate-lsp)
 
 (defun fate-lsp--ask (id question choices)
   "Ask QUESTION with CHOICES and send the core the answer to ask ID.

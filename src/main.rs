@@ -25,20 +25,28 @@ use session::{Event, Session};
 async fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
     let mut user_config = None;
+    let mut extensions = false;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--config" => user_config = args.next().map(PathBuf::from),
             "--snippets" => drop(server::SNIPPETS.set(true)),
+            "--extensions" => extensions = true,
             "--version" => {
                 println!("{}", env!("CARGO_PKG_VERSION"));
                 return Ok(());
             }
             other => anyhow::bail!(
-                "unknown argument `{other}` (usage: fate-lsp [--config FILE] [--snippets])"
+                "unknown argument `{other}` (usage: fate-lsp [--config FILE] [--snippets | --extensions])"
             ),
         }
     }
     let config = config::Config::load(user_config.as_deref())?;
+    if extensions {
+        for extension in config.extensions() {
+            println!("{extension}");
+        }
+        return Ok(());
+    }
 
     let (events, rx) = unbounded_channel();
     let (out, mut out_rx) = unbounded_channel::<String>();

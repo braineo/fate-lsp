@@ -53,8 +53,13 @@ fate-lsp, lsp-bridge, lsp-mode, Eglot and lsp-proxy side by side.
 ```elisp
 (use-package fate-lsp-mode
   :vc (:url "https://github.com/braineo/fate-lsp")
-  :hook (rust-ts-mode . fate-lsp-mode))
+  :hook (after-init . global-fate-lsp-mode))
 ```
+
+`global-fate-lsp-mode` turns `fate-lsp-mode` on in every local file whose
+extension has a server configured, built in or in your own file (see
+"Configuration"); `servers = []` leaves a language out. To choose by major
+mode instead, put `fate-lsp-mode` on the hooks of those modes.
 
 Needs Emacs 31.1. posframe is installed with it. Documentation is rendered
 by the built-in `markdown-ts-mode`, which needs the `markdown` and

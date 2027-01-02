@@ -57,6 +57,37 @@
         fate-lsp-format-on-save-timeout 10 ; a busy machine is not a failure
         make-backup-files nil auto-save-default nil create-lockfiles nil))
 
+;; The configuration of the core says where the mode goes, not a list of modes.
+(ert-deftest fake-global-mode-follows-the-configuration ()
+  (let* ((on (lambda (name)
+               (let ((file (concat fake-dir name)))
+                 (write-region "text\n" nil file nil 'silent)
+                 (with-current-buffer (find-file-noselect file)
+                   (prog1 fate-lsp-mode (kill-buffer)))))))
+    (unwind-protect
+        (progn
+          (setq fate-lsp--extensions 'unasked)
+          (global-fate-lsp-mode 1)
+          (should (funcall on "global.fake"))      ; the user's file
+          (should (funcall on "global.py"))        ; built in
+          (should-not (funcall on "global.txt"))
+          (should-not (funcall on "fake"))
+          (with-temp-buffer
+            (let ((buffer-file-name "/ssh:nowhere:/a.fake")) (fate-lsp--turn-on))
+            (should-not fate-lsp-mode))
+          ;; Files open where the core cannot be asked, and it is asked once.
+          (let ((fate-lsp-config-file (concat fake-dir "missing.toml")) (said 0))
+            (setq fate-lsp--extensions 'unasked)
+            (cl-letf (((symbol-function 'message)
+                       (lambda (format &rest args)
+                         (when (and format (string-search "missing.toml" (apply #'format format args)))
+                           (cl-incf said)))))
+              (should-not (funcall on "global.fake"))
+              (should-not (funcall on "global.fake")))
+            (should (= said 1))))
+      (global-fate-lsp-mode -1)
+      (setq fate-lsp--extensions 'unasked))))
+
 ;; The line found last is where the next one is counted from.
 (ert-deftest fake-positions-are-the-same-in-any-order ()
   (random "positions")

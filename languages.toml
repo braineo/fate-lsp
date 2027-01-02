@@ -15,14 +15,15 @@ root = "outermost"
 vscode-extension = "rust-lang.rust-analyzer"
 command = "rust-analyzer"
 
+# Not used unless a language names it; ty is.
 [server.pyright]
 roots = ["pyproject.toml", "pyrightconfig.json", "setup.py"]
 vscode-extension = "ms-pyright.pyright"
 command = "pyright-langserver"
 args = ["--stdio"]
 
-# Not used unless a language names it. It asks for its settings once it runs
-# and does not know them at start, hence the options (ty 0.0.24).
+# It finds the .venv of the project by itself. It asks for its settings once it
+# runs and does not know them at start, hence the options (ty 0.0.24).
 [server.ty]
 roots = ["ty.toml", "pyproject.toml", "setup.py"]
 command = "ty"
@@ -59,6 +60,8 @@ roots = ["go.work", "go.mod"]
 vscode-extension = "golang.go"
 command = "gopls"
 
+# For TypeScript before 7, whose tsserver it runs. Not used unless a language
+# names it; tsc is.
 [server.typescript-language-server]
 roots = ["package.json"]
 root = "outermost"
@@ -66,11 +69,12 @@ vscode-extension = "vscode.typescript-language-features"
 command = "typescript-language-server"
 args = ["--stdio"]
 
-# TypeScript 7 is its own language server, and has no tsserver for the one
-# above to run. Not used unless a language names it (tsc 7.1.2).
+# TypeScript 7 is its own language server; the tsc of earlier ones is not
+# (tsc 7.1.2).
 [server.tsc]
 roots = ["package.json"]
 root = "outermost"
+vscode-extension = "vscode.typescript-language-features"
 command = "tsc"
 args = ["--lsp", "--stdio"]
 
@@ -149,7 +153,7 @@ servers = ["rust-analyzer"]
 [[language]]
 name = "python"
 extensions = ["py", "pyi"]
-servers = ["pyright", "ruff"]
+servers = ["ty", "ruff"]
 
 [[language]]
 name = "c"
@@ -169,22 +173,22 @@ servers = ["gopls"]
 [[language]]
 name = "typescript"
 extensions = ["ts", "mts", "cts"]
-servers = ["typescript-language-server", { name = "eslint", only = ["diagnostics", "code-action"] }]
+servers = ["tsc", { name = "eslint", only = ["diagnostics", "code-action"] }]
 
 [[language]]
 name = "typescriptreact"
 extensions = ["tsx"]
-servers = ["typescript-language-server", { name = "eslint", only = ["diagnostics", "code-action"] }]
+servers = ["tsc", { name = "eslint", only = ["diagnostics", "code-action"] }]
 
 [[language]]
 name = "javascript"
 extensions = ["js", "mjs", "cjs"]
-servers = ["typescript-language-server", { name = "eslint", only = ["diagnostics", "code-action"] }]
+servers = ["tsc", { name = "eslint", only = ["diagnostics", "code-action"] }]
 
 [[language]]
 name = "javascriptreact"
 extensions = ["jsx"]
-servers = ["typescript-language-server", { name = "eslint", only = ["diagnostics", "code-action"] }]
+servers = ["tsc", { name = "eslint", only = ["diagnostics", "code-action"] }]
 
 [[language]]
 name = "css"

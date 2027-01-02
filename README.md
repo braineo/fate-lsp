@@ -108,13 +108,18 @@ are merged key by key. A list, such as `args`, `roots` or `servers`, is
 replaced whole; `args = []` is none. A new server needs a `command`, a new
 language its `extensions` and `servers`.
 
-Some servers are defined and not used until a language names them: `ty` for
-Python, and `tsc`, the language server in TypeScript 7:
+Servers are not installed for you: the `command` of each has to be on your
+`PATH`. Python uses [ty](https://docs.astral.sh/ty/) and Ruff; TypeScript and
+JavaScript use `tsc`, which is a language server from TypeScript 7 on, and
+ESLint. Two more are defined and not used until a language names them:
+`pyright`, as above, and `typescript-language-server`, for earlier versions of
+TypeScript. Name it in each of `typescript`, `typescriptreact`, `javascript`
+and `javascriptreact` that you use:
 
 ```toml
 [[language]]
 name = "typescript"
-servers = ["tsc", { name = "eslint", only = ["diagnostics", "code-action"] }]
+servers = ["typescript-language-server", { name = "eslint", only = ["diagnostics", "code-action"] }]
 ```
 
 ## Debugging

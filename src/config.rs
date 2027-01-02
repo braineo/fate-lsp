@@ -4,8 +4,10 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer};
+use serde_json::Value;
 
 use crate::caps::Feature;
+use crate::settings::merge;
 
 #[derive(Deserialize, Clone, Copy, Debug, Default, PartialEq)]
 #[serde(rename_all = "kebab-case")]
@@ -59,7 +61,7 @@ pub struct ServerConfig {
     /// Strings may use ${root}, ${rootUri} and ${rootName}; the string
     /// "${null}" becomes JSON null.
     #[serde(default)]
-    pub settings: serde_json::Value,
+    pub settings: Value,
     /// Files that mark this server's project root, searched from the file
     /// up to the repository root.
     #[serde(default)]
@@ -85,7 +87,7 @@ pub struct ServerConfig {
     pub vscode_extension: Option<String>,
     /// Sent as initializationOptions; `settings` is sent when this is absent.
     #[serde(default, rename = "initialization-options")]
-    pub initialization_options: serde_json::Value,
+    pub initialization_options: Value,
 }
 
 impl ServerConfig {
@@ -102,23 +104,23 @@ impl ServerConfig {
 
 /// Replace ${root}, ${rootUri}, ${rootName} and VS Code's ${workspaceFolder}
 /// in every string; the string "${null}" becomes JSON null.
-pub fn fill_placeholders(value: &mut serde_json::Value, root: &Path) {
+pub fn fill_placeholders(value: &mut Value, root: &Path) {
     let uri = url::Url::from_file_path(root).map_or_default(String::from);
     let name = root
         .file_name()
         .map_or_default(|n| n.to_string_lossy().to_string());
     let path = root.to_str().unwrap_or_default();
-    fn expand(value: &mut serde_json::Value, vars: &[(&str, &str)]) {
+    fn expand(value: &mut Value, vars: &[(&str, &str)]) {
         match value {
             // TOML has no null, and some servers tell null from absent.
-            serde_json::Value::String(s) if s == "${null}" => *value = serde_json::Value::Null,
-            serde_json::Value::String(s) => {
+            Value::String(s) if s == "${null}" => *value = Value::Null,
+            Value::String(s) => {
                 for (key, replacement) in vars {
                     *s = s.replace(key, replacement);
                 }
             }
-            serde_json::Value::Array(items) => items.iter_mut().for_each(|v| expand(v, vars)),
-            serde_json::Value::Object(map) => map.values_mut().for_each(|v| expand(v, vars)),
+            Value::Array(items) => items.iter_mut().for_each(|v| expand(v, vars)),
+            Value::Object(map) => map.values_mut().for_each(|v| expand(v, vars)),
             _ => {}
         }
     }
@@ -180,12 +182,33 @@ pub struct Language {
     pub servers: Vec<ServerRef>,
 }
 
+/// A languages.toml as written: what an entry leaves out is known only once
+/// the files are merged.
 #[derive(Deserialize, Default)]
 struct File {
     #[serde(default)]
-    server: HashMap<String, ServerConfig>,
+    server: HashMap<String, Value>,
     #[serde(default)]
-    language: Vec<Language>,
+    language: Vec<Value>,
+}
+
+impl File {
+    /// Merge the entries of `over` into those of the same name.
+    fn merge(&mut self, over: File) {
+        for (name, server) in over.server {
+            merge(self.server.entry(name).or_default(), &server);
+        }
+        for language in over.language {
+            match self
+                .language
+                .iter_mut()
+                .find(|l| l["name"] == language["name"])
+            {
+                Some(base) => merge(base, &language),
+                None => self.language.push(language),
+            }
+        }
+    }
 }
 
 pub struct Config {
@@ -195,24 +218,36 @@ pub struct Config {
 
 impl Config {
     pub fn load(user: Option<&Path>) -> Result<Config> {
-        let base: File =
-            toml::from_str(include_str!("../languages.toml")).context("built-in languages.toml")?;
-        let mut config = Config {
-            servers: base.server,
-            languages: base.language,
+        let builtin = include_str!("../languages.toml");
+        let Some(path) = user else {
+            return Config::parse(builtin, "").context("built-in languages.toml");
         };
-        if let Some(path) = user {
-            let text = std::fs::read_to_string(path)
-                .with_context(|| format!("reading {}", path.display()))?;
-            let user: File =
-                toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
-            config.servers.extend(user.server);
-            for lang in user.language {
-                config.languages.retain(|l| l.name != lang.name);
-                config.languages.push(lang);
-            }
-        }
-        Ok(config)
+        let text =
+            std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+        Config::parse(builtin, &text).with_context(|| format!("parsing {}", path.display()))
+    }
+
+    fn parse(builtin: &str, user: &str) -> Result<Config> {
+        let mut file: File = toml::from_str(builtin)?;
+        file.merge(toml::from_str(user)?);
+        let servers = file
+            .server
+            .into_iter()
+            .map(|(name, server)| {
+                let server =
+                    serde_json::from_value(server).with_context(|| format!("server {name}"))?;
+                Ok((name, server))
+            })
+            .collect::<Result<_>>()?;
+        let languages = file
+            .language
+            .into_iter()
+            .map(|language| {
+                let name = language["name"].to_string();
+                serde_json::from_value(language).with_context(|| format!("language {name}"))
+            })
+            .collect::<Result<_>>()?;
+        Ok(Config { servers, languages })
     }
 
     pub fn language_for(&self, path: &Path) -> Option<&Language> {
@@ -439,14 +474,15 @@ mod tests {
 
     #[test]
     fn server_filters() {
-        let file: File = toml::from_str(
+        let config = Config::parse(
+            "",
             r#"[[language]]
                name = "python"
                extensions = ["py"]
                servers = ["pyright", { name = "ruff", only = ["diagnostics", "formatting"] }, { name = "x", except = ["hover"] }]"#,
         )
         .unwrap();
-        let servers = &file.language[0].servers;
+        let servers = &config.languages[0].servers;
         assert!(servers[0].allows(Feature::Completion));
         assert!(servers[1].allows(Feature::Diagnostics) && !servers[1].allows(Feature::Completion));
         assert!(servers[2].allows(Feature::Completion) && !servers[2].allows(Feature::Hover));
@@ -457,10 +493,95 @@ mod tests {
                       name = "python"
                       extensions = ["py"]
                       servers = [{ name = "ruff", only = ["hoover"] }]"#;
-        let error = toml::from_str::<File>(typo).err().unwrap().to_string();
+        let error = format!("{:#}", Config::parse("", typo).err().unwrap());
         assert!(
             error.contains("server \"ruff\": unknown variant `hoover`"),
             "{error}"
         );
+    }
+
+    #[test]
+    fn user_entries_merge_into_builtin_ones() {
+        let builtin = r#"
+            [server.a]
+            command = "a"
+            args = ["--stdio"]
+            roots = ["a.toml"]
+            requires-root = true
+            [server.a.settings]
+            a = { check = true, lint = { level = 1, rules = ["x", "y"] } }
+            [server.b]
+            command = "b"
+            [[language]]
+            name = "one"
+            extensions = ["1", "one"]
+            servers = ["a", "b"]
+            [[language]]
+            name = "two"
+            extensions = ["2"]
+            servers = ["b"]"#;
+        let user = r#"
+            [server.a]
+            command = "other-a"
+            [server.a.settings]
+            a = { lint = { rules = ["z"] } }
+            "a.lint.level" = 2
+            [server.c]
+            command = "c"
+            [[language]]
+            name = "one"
+            servers = ["c"]
+            [[language]]
+            name = "three"
+            extensions = ["3"]
+            servers = ["c"]"#;
+        let config = Config::parse(builtin, user).unwrap();
+        // What the user leaves out is as built in; a list is replaced.
+        let a = config.servers["a"].for_root(Path::new("/"));
+        assert_eq!(a.command, "other-a");
+        assert_eq!(a.args, ["--stdio"]);
+        assert_eq!(a.roots, ["a.toml"]);
+        assert!(a.requires_root);
+        assert_eq!(
+            a.settings,
+            serde_json::json!({"a": {"check": true, "lint": {"level": 2, "rules": ["z"]}}})
+        );
+        assert_eq!(config.servers["b"].command, "b");
+        let servers = |file: &str| {
+            let language = config.language_for(Path::new(file)).unwrap();
+            let servers = language.servers.iter().map(|s| s.name.as_str());
+            (language.name.as_str(), servers.collect::<Vec<_>>())
+        };
+        assert_eq!(servers("x.one"), ("one", vec!["c"]));
+        assert_eq!(servers("x.2"), ("two", vec!["b"]));
+        assert_eq!(servers("x.3"), ("three", vec!["c"]));
+
+        // An entry that is not built in has to be complete, and says so.
+        let error = |user| format!("{:#}", Config::parse(builtin, user).err().unwrap());
+        let message = error("[server.new]\nargs = []");
+        assert!(
+            message.contains("server new: missing field `command`"),
+            "{message}"
+        );
+        let message = error("[[language]]\nname = \"new\"\nservers = []");
+        assert!(
+            message.contains("language \"new\": missing field `extensions`"),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn builtin_languages_have_their_servers() {
+        let config = Config::load(None).unwrap();
+        for language in &config.languages {
+            for server in &language.servers {
+                assert!(
+                    config.servers.contains_key(&server.name),
+                    "{}: no server {}",
+                    language.name,
+                    server.name
+                );
+            }
+        }
     }
 }

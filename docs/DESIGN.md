@@ -302,7 +302,7 @@ for key bindings. Nothing is added to a major mode by fate-lsp.
 **Order.** rust-analyzer and ESLint are done. Next jdtls, the heaviest (computed
 command line, `jdt:` documents, client commands that ask questions, status
 notifications). The fwcd Kotlin server needs a small one (`kls:` documents,
-a storage path). GraphQL and Tailwind need none if three generic things
+a storage path). GraphQL needs none and is defined. Tailwind needs none if three generic things
 exist: a root condition "a `package.json` up the tree depends on X", "start
 only when the root file exists", and preferring `node_modules/.bin`.
 

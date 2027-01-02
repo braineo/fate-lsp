@@ -68,7 +68,8 @@ build there; when there is neither, you are asked whether to download."
   "The directory of the package.")
 
 (defcustom fate-lsp-config-file nil
-  "User languages.toml overriding the built-in servers and languages, or nil."
+  "User languages.toml merged into the built-in servers and languages, or nil.
+An entry of the same name changes only the keys it gives."
   :type '(choice (const nil) file))
 
 (defcustom fate-lsp-completion-commands

@@ -83,18 +83,33 @@ the rest of the word after point unless `fate-lsp-completion-replace` is set.
 ## Configuration
 
 Servers and languages are defined in [languages.toml](languages.toml). Point
-`fate-lsp-config-file` at your own file to override entries by name:
+`fate-lsp-config-file` at your own file to change them or add to them:
 
 ```toml
 [server.pyright]
 command = "basedpyright-langserver"
-args = ["--stdio"]
-roots = ["pyproject.toml"]   # see "Project roots"
+
+[server.rust-analyzer.settings.rust-analyzer]
+check = { command = "clippy" }
 
 [[language]]
 name = "python"
-extensions = ["py", "pyi"]
 servers = ["pyright", { name = "ruff", only = ["diagnostics", "formatting"] }]
+```
+
+An entry with the name of a built-in one is merged into it: what you leave
+out stays as built in, here the arguments and roots of pyright, and settings
+are merged key by key. A list, such as `args`, `roots` or `servers`, is
+replaced whole; `args = []` is none. A new server needs a `command`, a new
+language its `extensions` and `servers`.
+
+Some servers are defined and not used until a language names them: `ty` for
+Python, and `tsc`, the language server in TypeScript 7:
+
+```toml
+[[language]]
+name = "typescript"
+servers = ["tsc", { name = "eslint", only = ["diagnostics", "code-action"] }]
 ```
 
 ## Debugging
@@ -133,7 +148,9 @@ ever asked.
 | rust-analyzer | `Cargo.toml` | outermost |
 | pyright, ruff | `pyproject.toml`, `pyrightconfig.json`, `setup.py` | nearest |
 | gopls | `go.work`, `go.mod` | nearest |
-| typescript-language-server, eslint | `package.json` | outermost |
+| ty | `ty.toml`, `pyproject.toml`, `setup.py` | nearest |
+| typescript-language-server, tsc, eslint | `package.json` | outermost |
+| graphql | a GraphQL config (`.graphqlrc*`, `graphql.config.*`) | nearest, required |
 | clangd, css | none | repository root |
 
 To override, set these in the repository's `.dir-locals.el`, with paths

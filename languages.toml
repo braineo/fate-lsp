@@ -1,4 +1,6 @@
-# Built-in defaults. A user file passed with --config overrides entries by name.
+# Built-in defaults. A user file passed with --config is merged into them: an
+# entry of the same name changes only the keys it gives, settings key by key. A
+# list is replaced whole.
 #
 # A language lists its servers in priority order. Each entry is a server name,
 # or a table restricting what that server does for the language:
@@ -18,6 +20,14 @@ roots = ["pyproject.toml", "pyrightconfig.json", "setup.py"]
 vscode-extension = "ms-pyright.pyright"
 command = "pyright-langserver"
 args = ["--stdio"]
+
+# Not used unless a language names it. It asks for its settings once it runs
+# and does not know them at start, hence the options (ty 0.0.24).
+[server.ty]
+roots = ["ty.toml", "pyproject.toml", "setup.py"]
+command = "ty"
+args = ["server"]
+initialization-options = { logLevel = "info" }
 
 [server.ruff]
 roots = ["pyproject.toml", "pyrightconfig.json", "setup.py"]
@@ -55,6 +65,14 @@ root = "outermost"
 vscode-extension = "vscode.typescript-language-features"
 command = "typescript-language-server"
 args = ["--stdio"]
+
+# TypeScript 7 is its own language server, and has no tsserver for the one
+# above to run. Not used unless a language names it (tsc 7.1.2).
+[server.tsc]
+roots = ["package.json"]
+root = "outermost"
+command = "tsc"
+args = ["--lsp", "--stdio"]
 
 [server.eslint]
 adapter = "eslint"
@@ -104,6 +122,19 @@ args = ["--stdio"]
 vscode-extension = "mads-hartmann.bash-ide-vscode"
 command = "bash-language-server"
 args = ["start"]
+
+# The files graphql-config looks for (graphql-language-service-cli 3.5.0); it
+# also takes a "graphql" key in package.json, which is not looked for here.
+[server.graphql]
+roots = [
+  "graphql.config.ts", "graphql.config.cts", "graphql.config.mts", "graphql.config.js", "graphql.config.cjs",
+  "graphql.config.json", "graphql.config.yaml", "graphql.config.yml", "graphql.config.toml",
+  ".graphqlrc", ".graphqlrc.ts", ".graphqlrc.cts", ".graphqlrc.mts", ".graphqlrc.js", ".graphqlrc.cjs",
+  ".graphqlrc.json", ".graphqlrc.yml", ".graphqlrc.yaml", ".graphqlrc.toml",
+]
+requires-root = true
+command = "graphql-lsp"
+args = ["server", "--method=stream"]
 
 [server.taplo]
 vscode-extension = "tamasfe.even-better-toml"
@@ -199,3 +230,8 @@ servers = ["bash"]
 name = "toml"
 extensions = ["toml"]
 servers = ["taplo"]
+
+[[language]]
+name = "graphql"
+extensions = ["graphql", "gql"]
+servers = ["graphql"]
